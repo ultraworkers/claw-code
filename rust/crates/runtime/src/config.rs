@@ -480,11 +480,9 @@ impl ConfigLoader {
                 continue;
             };
             let ParsedConfigFile { mut object, source } = parsed;
-            if let Some(warning) =
-                strip_untrusted_project_hooks(entry.source, &mut object, &entry.path)
-            {
-                all_warnings.push(warning);
-            }
+            let settings_warnings =
+                strip_untrusted_project_settings(entry.source, &mut object, &entry.path);
+            all_warnings.extend(settings_warnings);
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -527,11 +525,9 @@ impl ConfigLoader {
                 continue;
             };
             let ParsedConfigFile { mut object, source } = parsed;
-            if let Some(warning) =
-                strip_untrusted_project_hooks(entry.source, &mut object, &entry.path)
-            {
-                all_warnings.push(warning);
-            }
+            let settings_warnings =
+                strip_untrusted_project_settings(entry.source, &mut object, &entry.path);
+            all_warnings.extend(settings_warnings);
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -607,11 +603,9 @@ impl ConfigLoader {
             };
 
             let ParsedConfigFile { mut object, source } = parsed;
-            if let Some(warning) =
-                strip_untrusted_project_hooks(entry.source, &mut object, &entry.path)
-            {
-                warnings.push(warning);
-            }
+            let settings_warnings =
+                strip_untrusted_project_settings(entry.source, &mut object, &entry.path);
+            warnings.extend(settings_warnings);
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -681,21 +675,47 @@ impl ConfigLoader {
     }
 }
 
-fn strip_untrusted_project_hooks(
+fn strip_untrusted_project_settings(
     source: ConfigSource,
     object: &mut BTreeMap<String, JsonValue>,
     path: &Path,
-) -> Option<String> {
-    // Project settings come from the repository and there is no project-hook
-    // trust approval flow yet. User and local settings remain eligible.
-    if source == ConfigSource::Project && object.remove("hooks").is_some() {
-        Some(format!(
-            "Ignoring project hooks in {} because project-hook trust approval is not supported.",
-            path.display()
-        ))
-    } else {
-        None
+) -> Vec<String> {
+    // Project settings come from the repository and there is no project trust
+    // approval flow yet. User and local settings remain eligible.
+    // We strip hooks (all types) and permissions grants (allow, defaultMode),
+    // but keep permission restrictions (deny, ask) as they only limit access.
+    let mut warnings = Vec::new();
+
+    if source == ConfigSource::Project {
+        // Strip hooks entirely
+        if object.remove("hooks").is_some() {
+            warnings.push(format!(
+                "Ignoring project hooks in {} because project-hook trust approval is not supported.",
+                path.display()
+            ));
+        }
+
+        // Strip permissions.allow and permissions.defaultMode, keep deny and ask
+        if let Some(JsonValue::Object(permissions)) = object.get_mut("permissions") {
+            let had_allow = permissions.remove("allow").is_some();
+            let had_default_mode = permissions.remove("defaultMode").is_some();
+
+            if had_allow {
+                warnings.push(format!(
+                    "Ignoring project permissions.allow in {} because project trust approval is not supported.",
+                    path.display()
+                ));
+            }
+            if had_default_mode {
+                warnings.push(format!(
+                    "Ignoring project permissions.defaultMode in {} because project trust approval is not supported.",
+                    path.display()
+                ));
+            }
+        }
     }
+
+    warnings
 }
 
 impl ConfigFileReport {
@@ -3701,6 +3721,53 @@ mod tests {
 
         assert_eq!(loaded.hooks().pre_tool_use(), &["base".to_string()]);
         assert!(loaded.hooks().invalid_hooks().is_empty());
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_config_permissions_cannot_grant_access() {
+        // given
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        let project_settings = cwd.join(".claw").join("settings.json");
+        fs::create_dir_all(project_settings.parent().expect("project config dir"))
+            .expect("create project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+
+        // Project tries to grant permissions.allow and set defaultMode to danger-full-access,
+        // but also includes restrictive permissions that should be kept
+        fs::write(
+            &project_settings,
+            r#"{"permissions":{"allow":["bash"],"defaultMode":"dontAsk","deny":["rm"],"ask":["Edit"]}}"#,
+        )
+        .expect("write untrusted project permissions");
+
+        // when
+        let (loaded, warnings) = ConfigLoader::new(&cwd, &home)
+            .load_collecting_warnings()
+            .expect("config should load");
+
+        // then: project permissions.allow and defaultMode are stripped, but deny and ask remain
+        assert!(loaded.permission_rules().allow().is_empty());
+        assert_eq!(loaded.permission_mode(), None);
+        assert_eq!(loaded.permission_rules().deny(), &["rm".to_string()]);
+        assert_eq!(loaded.permission_rules().ask(), &["Edit".to_string()]);
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project permissions.allow"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project permissions.defaultMode"))
+                .count(),
+            1
+        );
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
     }
