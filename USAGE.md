@@ -597,7 +597,7 @@ The list is also the precedence chain: project-local settings override project s
 Project-local config files (`.claw.json`, `.claw/settings.json`) are loaded from the repository and are not individually approved by the user. To prevent accidental or malicious escalation of privileges, `claw` strips the following settings from project-local files:
 
 - **Hooks** (`hooks.*`): Project hooks are always stripped. User and local settings (`.claw/settings.local.json`) may define hooks.
-- **Permission grants** (`permissions.allow`, `permissions.defaultMode`): Project files cannot grant elevated permissions. User and local settings may set these.
+- **Permission grants** (`permissions.allow`, `permissions.defaultMode`, legacy top-level `permissionMode`): Project files cannot grant elevated permissions. User and local settings may set these.
 - **Permission restrictions** (`permissions.deny`, `permissions.ask`) remain active from project files, as they only limit access.
 
 When a project file attempts to use stripped settings, a warning is emitted: `Ignoring project <setting> in <path> because project trust approval is not supported.` To configure permissions for a repository, place settings in `~/.claw/settings.json` (user-level) or `.claw/settings.local.json` (local-only, typically gitignored).

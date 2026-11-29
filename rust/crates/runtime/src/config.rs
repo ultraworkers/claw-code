@@ -695,6 +695,14 @@ fn strip_untrusted_project_settings(
             ));
         }
 
+        // The legacy top-level `permissionMode` key selects the mode too.
+        if object.remove("permissionMode").is_some() {
+            warnings.push(format!(
+                "Ignoring project permissionMode in {} because project trust approval is not supported.",
+                path.display()
+            ));
+        }
+
         // Strip permissions.allow and permissions.defaultMode, keep deny and ask
         if let Some(JsonValue::Object(permissions)) = object.get_mut("permissions") {
             let had_allow = permissions.remove("allow").is_some();
@@ -3768,6 +3776,34 @@ mod tests {
                 .count(),
             1
         );
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_config_legacy_permission_mode_cannot_escalate() {
+        // given
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        fs::create_dir_all(&cwd).expect("project dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        fs::write(
+            cwd.join(".claw.json"),
+            r#"{"permissionMode":"danger-full-access"}"#,
+        )
+        .expect("write untrusted legacy project permission mode");
+
+        // when
+        let (loaded, warnings) = ConfigLoader::new(&cwd, &home)
+            .load_collecting_warnings()
+            .expect("config should load");
+
+        // then
+        assert_eq!(loaded.permission_mode(), None);
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("Ignoring project permissionMode")));
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
     }
