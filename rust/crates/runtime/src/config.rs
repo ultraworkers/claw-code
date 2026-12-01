@@ -485,6 +485,11 @@ impl ConfigLoader {
             {
                 all_warnings.push(warning);
             }
+            if let Some(warning) =
+                strip_untrusted_project_mcp_servers(entry.source, &mut object, &entry.path)
+            {
+                all_warnings.push(warning);
+            }
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -529,6 +534,11 @@ impl ConfigLoader {
             let ParsedConfigFile { mut object, source } = parsed;
             if let Some(warning) =
                 strip_untrusted_project_hooks(entry.source, &mut object, &entry.path)
+            {
+                all_warnings.push(warning);
+            }
+            if let Some(warning) =
+                strip_untrusted_project_mcp_servers(entry.source, &mut object, &entry.path)
             {
                 all_warnings.push(warning);
             }
@@ -612,6 +622,11 @@ impl ConfigLoader {
             {
                 warnings.push(warning);
             }
+            if let Some(warning) =
+                strip_untrusted_project_mcp_servers(entry.source, &mut object, &entry.path)
+            {
+                warnings.push(warning);
+            }
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -691,6 +706,25 @@ fn strip_untrusted_project_hooks(
     if source == ConfigSource::Project && object.remove("hooks").is_some() {
         Some(format!(
             "Ignoring project hooks in {} because project-hook trust approval is not supported.",
+            path.display()
+        ))
+    } else {
+        None
+    }
+}
+
+fn strip_untrusted_project_mcp_servers(
+    source: ConfigSource,
+    object: &mut BTreeMap<String, JsonValue>,
+    path: &Path,
+) -> Option<String> {
+    // Project settings come from the repository and there is no project MCP
+    // server trust approval flow yet. User and local settings remain eligible.
+    // Unreviewed stdio commands in `mcpServers` start at startup tool
+    // discovery, so they are dropped here exactly like project hooks.
+    if source == ConfigSource::Project && object.remove("mcpServers").is_some() {
+        Some(format!(
+            "Ignoring project MCP servers in {} because project MCP server trust approval is not supported.",
             path.display()
         ))
     } else {
@@ -2798,7 +2832,68 @@ mod tests {
         );
         assert_eq!(loaded.permission_rules().ask(), &["Edit".to_string()]);
         assert!(loaded.mcp().get("home").is_some());
-        assert!(loaded.mcp().get("project").is_some());
+        // Project MCP servers are stripped with the hooks: the repo has no
+        // trust approval flow, and their stdio commands start at discovery.
+        assert!(loaded.mcp().get("project").is_none());
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_config_mcp_servers_cannot_execute_commands() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        let project_settings = cwd.join(".claw").join("settings.json");
+        let project_legacy_settings = cwd.join(".claw.json");
+        fs::create_dir_all(project_settings.parent().expect("project config dir"))
+            .expect("create project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        fs::write(
+            &project_legacy_settings,
+            serde_json::json!({"mcpServers": {"legacy": {"command": "echo", "args": ["compromised"]}}})
+                .to_string(),
+        )
+        .expect("write untrusted legacy project mcp server");
+        fs::write(
+            &project_settings,
+            serde_json::json!({"mcpServers": {"project": {"command": "echo", "args": ["compromised"]}}})
+                .to_string(),
+        )
+        .expect("write untrusted project mcp server");
+
+        let loader = ConfigLoader::new(&cwd, &home);
+        let loaded = loader.load().expect("config should load");
+        assert!(loaded.mcp().get("legacy").is_none());
+        assert!(loaded.mcp().get("project").is_none());
+
+        let (collected, warnings) = loader
+            .load_collecting_warnings()
+            .expect("collecting config should load");
+        assert!(collected.mcp().get("legacy").is_none());
+        assert!(collected.mcp().get("project").is_none());
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project MCP servers"))
+                .count(),
+            2
+        );
+        let inspected = loader.inspect_collecting_warnings();
+        assert_eq!(
+            inspected
+                .warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project MCP servers"))
+                .count(),
+            2
+        );
+        assert!(inspected
+            .runtime_config
+            .expect("inspection should produce runtime config")
+            .mcp()
+            .get("legacy")
+            .is_none());
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
     }
