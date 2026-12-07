@@ -402,6 +402,32 @@ curl -sS "https://api.impact-relay.com/v1/models" \
 
 See the [Impact Relay docs](https://impact-relay.com/docs) for keys and account setup.
 
+## Infer
+
+[Infer](https://infer.flow7.org) is a prepaid OpenAI-compatible API for GPT, Claude, Gemini, Grok and other models, with up to four routes per model. Set `OPENAI_BASE_URL` to `https://infer.flow7.org/v1` and `OPENAI_API_KEY` to your Infer key.
+
+```bash
+export INFER_API_KEY="your-infer-api-key"
+export OPENAI_BASE_URL="https://infer.flow7.org/v1"
+export OPENAI_API_KEY="$INFER_API_KEY"
+claw --model "local/infer/gpt-6.2-sol:low-cost" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Infer ids are `infer/<model>:<route>` (`infer/gpt-6.2-sol:low-cost`, `infer/claude-sonnet-5-5:low-cost`, `infer/grok-4.7:low-cost`). The suffix picks the route: `:low-cost`, `:balanced`, `:stable` or `:official` (see the [routes table](https://infer.flow7.org/docs)). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the catalog id goes out unchanged, `infer/` prefix included.
+
+Claw asks for up to 64,000 output tokens on these routes, or 32,000 when the id contains `opus`. The three ids above allow 128,000 or more. Each model's limit is the last column of the catalog command below.
+
+Claw sends no reasoning setting unless you pass `--reasoning-effort`. It does not send Infer's `reasoning_details` record back after a tool call, so tool sessions with reasoning turned on were not checked.
+
+The public catalog does not need a key:
+
+```bash
+curl -sS "https://infer.flow7.org/api/public/catalog" \
+  | jq -r '.models[] | select(.kind | endswith("generation") | not) | .runtime as $r | .tiers[] | select(.available) | "\(.selector)\t\($r.max_context_tokens)\t\($r.max_output_tokens)"'
+```
+
+See the [Infer docs](https://infer.flow7.org/docs) for keys and account setup.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
