@@ -428,6 +428,28 @@ curl -sS "https://infer.flow7.org/api/public/catalog" \
 
 See the [Infer docs](https://infer.flow7.org/docs) for keys and account setup.
 
+## TopxAI
+
+[TopxAI](https://api.topxai.xyz) provides the TopxAI text models `topx-pip` (fast), `topx-arc` (balanced) and `topx-orb` (most capable) through an OpenAI-compatible API, billed in USD per model from prepaid credit or a monthly plan. Set `OPENAI_BASE_URL` to `https://api.topxai.xyz/v1` and `OPENAI_API_KEY` to your TopxAI key.
+
+```bash
+export TOPXAI_API_KEY="your-topxai-api-key"
+export OPENAI_BASE_URL="https://api.topxai.xyz/v1"
+export OPENAI_API_KEY="$TOPXAI_API_KEY"
+claw --model "local/topx-arc" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+TopxAI ids are bare names without a vendor prefix (`topx-pip`, `topx-arc`, `topx-orb`). Put `local/` in front of every one: the hatch selects the OpenAI-compatible transport and is removed, so the id goes out unchanged. Without it, Claw rejects a bare hosted id that has no `provider/` prefix and no dot or colon tag.
+
+Claw asks for up to 64,000 output tokens on these routes. All three models allow 128,000 output tokens and a 1,000,000-token context window, listed by the public price feed, which does not need a key:
+
+```bash
+curl -sS "https://api.topxai.xyz/api/pricing" \
+  | jq -r '.data[] | "\(.model_name)\t\(.context_window)\t\(.max_output)"'
+```
+
+`GET /v1/models` with your key lists the ids that key can call. See the [TopxAI API key guide](https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route) for keys and [pricing](https://api.topxai.xyz/pricing) for prices.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
