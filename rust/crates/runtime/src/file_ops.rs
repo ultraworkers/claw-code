@@ -680,6 +680,14 @@ pub fn edit_file(
             "old_string and new_string must differ",
         ));
     }
+    // An empty pattern "matches" everywhere: replace() would insert the new
+    // text between every character and replacen() would prepend it.
+    if target.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "old_string must not be empty; use write_file to create or overwrite a file",
+        ));
+    }
     if !original_file.contains(&target) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -1267,6 +1275,22 @@ mod tests {
         let output = edit_file(path.to_string_lossy().as_ref(), "alpha", "omega", true)
             .expect("edit should succeed");
         assert!(output.replace_all);
+    }
+
+    #[test]
+    fn edit_rejects_empty_old_string_and_leaves_file_unchanged() {
+        let path = temp_path("edit-empty-old.txt");
+        std::fs::write(&path, "abc\n").expect("initial write should succeed");
+
+        for replace_all in [false, true] {
+            let error = edit_file(path.to_string_lossy().as_ref(), "", "X", replace_all)
+                .expect_err("empty old_string should be rejected");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(
+                std::fs::read_to_string(&path).expect("file should still be readable"),
+                "abc\n"
+            );
+        }
     }
 
     #[test]
