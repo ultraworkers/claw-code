@@ -474,6 +474,29 @@ curl -sS "https://api.bf16.ai/v1/models" \
 
 See the [bf16.ai docs](https://bf16.ai/docs) for setup details, [API Keys](https://bf16.ai/dashboard/keys) to create a key, and [pricing](https://bf16.ai/pricing) for per-model rates.
 
+## Lunomi
+
+[Lunomi](https://lunomi.io) provides an OpenAI-compatible API at `https://api.lunomi.io/v1` (plus an Anthropic Messages endpoint at `https://api.lunomi.io` without `/v1`) for 1M-context uncensored open-weight models (`deepseek-v4.1-flash-uncensored`, `deepseek-v4.1-flash-uncensored-nothink`, `qwen4-35b-a3b-uncensored`, and `qwen4-35b-a3b-uncensored-nothink`), billed pay-per-token in USD from prepaid credit. Set `OPENAI_BASE_URL` to `https://api.lunomi.io/v1` and `OPENAI_API_KEY` to your Lunomi key.
+
+```bash
+export LUNOMI_API_KEY="your-lunomi-api-key"
+export OPENAI_BASE_URL="https://api.lunomi.io/v1"
+export OPENAI_API_KEY="$LUNOMI_API_KEY"
+claw --model "local/deepseek-v4.1-flash-uncensored" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Lunomi model ids are bare names without a vendor prefix (`deepseek-v4.1-flash-uncensored`, `deepseek-v4.1-flash-uncensored-nothink`, `qwen4-35b-a3b-uncensored`, `qwen4-35b-a3b-uncensored-nothink`). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the exact id goes out unchanged (without `local/`, Claw rejects bare hosted ids such as `qwen4-35b-a3b-uncensored` that have no `provider/` prefix and no dot or colon tag).
+
+All four models support a 1,048,576-token context window and up to 32,768 output tokens. `GET /v1/models` requires your API key and lists the available model ids:
+
+```bash
+curl -sS "https://api.lunomi.io/v1/models" \
+  -H "Authorization: Bearer $LUNOMI_API_KEY" \
+  | jq -r '.data[].id'
+```
+
+See the [Lunomi docs](https://lunomi.io/docs) for setup details, [API Keys](https://lunomi.io/keys) to create a key, and [pricing](https://lunomi.io/pricing) for per-model rates.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
