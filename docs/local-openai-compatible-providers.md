@@ -450,6 +450,30 @@ curl -sS "https://api.topxai.xyz/api/pricing" \
 
 `GET /v1/models` with your key lists the ids that key can call. See the [TopxAI API key guide](https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route) for keys and [pricing](https://api.topxai.xyz/pricing) for prices.
 
+## bf16.ai
+
+[bf16.ai](https://bf16.ai) provides an OpenAI-compatible API at `https://api.bf16.ai/v1` (plus an Anthropic Messages endpoint at `https://api.bf16.ai` without `/v1`) for 1M-context uncensored open-weight models and smart-router aliases, billed pay-per-token in USD from prepaid credit. Set `OPENAI_BASE_URL` to `https://api.bf16.ai/v1` and `OPENAI_API_KEY` to your bf16.ai key (`sk-bf16-v1-...`).
+
+```bash
+export BF16_API_KEY="sk-bf16-v1-..."
+export OPENAI_BASE_URL="https://api.bf16.ai/v1"
+export OPENAI_API_KEY="$BF16_API_KEY"
+claw --model "local/deepseek/deepseek-v4.1-flash-uncensored" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+bf16.ai model ids are slash-prefixed (`deepseek/deepseek-v4.1-flash-uncensored`, `deepseek/deepseek-v4.1-flash-uncensored-fast`, `zai-org/glm-5.3-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`, `qwen/qwen4-35b-a3b-uncensored`, `bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw`), along with smart-router aliases (`bf16/auto`, `bf16/auto:fast`, `bf16/auto:coding`, `bf16/auto:reasoning`). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the exact catalog id goes out unchanged.
+
+Claw asks for up to 64,000 output tokens on these routes. Every model and router alias in the bf16.ai catalog has a 1,048,576-token context window and an output limit of at least 65,536 tokens (`65,536` for `bf16/auto*` and `bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw`, `130,000` for `deepseek/deepseek-v4.1-flash-uncensored*`, and `131,072` for `zai-org/*`, `moonshotai/*`, and `qwen/*`).
+
+The public model list does not need a key:
+
+```bash
+curl -sS "https://api.bf16.ai/v1/models" \
+  | jq -r '.data[] | "\(.id)\t\(.context_length)\t\(.max_output_tokens)"'
+```
+
+See the [bf16.ai docs](https://bf16.ai/docs) for setup details, [API Keys](https://bf16.ai/dashboard/keys) to create a key, and [pricing](https://bf16.ai/pricing) for per-model rates.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
