@@ -175,6 +175,9 @@ async fn execute_bash_async(
     detect_and_emit_ship_prepared(&input.command);
 
     let mut command = prepare_tokio_command(&input.command, &cwd, &sandbox_status, true);
+    // Dropping the `output()` future on timeout must also stop the shell;
+    // tokio leaves the child running by default.
+    command.kill_on_drop(true);
 
     let output_result = if let Some(timeout_ms) = input.timeout {
         if let Ok(result) = timeout(Duration::from_millis(timeout_ms), command.output()).await {
@@ -461,6 +464,45 @@ mod tests {
         let structured = output.structured_content.expect("structured content");
         assert_eq!(structured[0]["event"], "test.hung");
         assert_eq!(structured[0]["data"]["provenance"], "bash.timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_command_is_killed_instead_of_left_running() {
+        let marker = std::env::temp_dir().join(format!(
+            "claw-bash-timeout-kill-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time should be after epoch")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&marker);
+
+        let output = execute_bash(BashCommandInput {
+            command: format!("sleep 1 && touch '{}'", marker.display()),
+            timeout: Some(200),
+            description: None,
+            run_in_background: Some(false),
+            dangerously_disable_sandbox: Some(true),
+            namespace_restrictions: None,
+            isolate_network: None,
+            filesystem_mode: None,
+            allowed_mounts: None,
+        })
+        .expect("bash command should return structured timeout");
+        assert!(output.interrupted);
+
+        // If the shell survived the timeout it would create the marker about
+        // one second after starting.
+        std::thread::sleep(std::time::Duration::from_millis(2_000));
+        let survived = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            !survived,
+            "command reported as timed out kept running and touched {}",
+            marker.display()
+        );
     }
 
     #[test]
