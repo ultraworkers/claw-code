@@ -497,6 +497,29 @@ curl -sS "https://api.lunomi.io/v1/models" \
 
 See the [Lunomi docs](https://lunomi.io/docs) for setup details, [API Keys](https://lunomi.io/keys) to create a key, and [pricing](https://lunomi.io/pricing) for per-model rates.
 
+## Atlara
+
+[Atlara](https://atlara.ai) is a local-first, OpenAI-compatible AI API: the Atlara desktop app runs open models on your own computer, and `https://api.atlara.ai/v1` serves open and proprietary models in the cloud with one key. Set `OPENAI_BASE_URL` to `https://api.atlara.ai/v1` and `OPENAI_API_KEY` to your Atlara key.
+
+```bash
+export ATLARA_API_KEY="your-atlara-api-key"
+export OPENAI_BASE_URL="https://api.atlara.ai/v1"
+export OPENAI_API_KEY="$ATLARA_API_KEY"
+claw --model "local/DeepSeek-V4.1-Flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Atlara model ids are mostly bare names (`DeepSeek-V4.1-Flash`, `GLM-5.3`, `claude-haiku-5.5`), with a few vendor-prefixed ones (`deepseek/deepseek-v4-flash`). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the exact id goes out unchanged.
+
+Claw asks for up to 64,000 output tokens on these routes, or 32,000 when the id contains `opus`. For ids that start with `deepseek-v4` after the last slash (case-insensitive, so `DeepSeek-V4.1-Flash` too), Claw also sends `thinking: {"type": "enabled"}` and echoes `reasoning_content` in later turns; Atlara accepts both.
+
+`GET /v1/models` requires your API key and lists the available model ids. The list also includes some image, embedding and audio models; use a chat model with Claw:
+
+```bash
+curl -sS "https://api.atlara.ai/v1/models"   -H "Authorization: Bearer $ATLARA_API_KEY"   | jq -r '.data[].id'
+```
+
+See the [Atlara API docs](https://cloud.atlara.ai/docs) for setup details; keys are created in the [Atlara dashboard](https://cloud.atlara.ai).
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
