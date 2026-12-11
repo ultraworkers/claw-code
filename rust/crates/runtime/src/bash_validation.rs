@@ -207,7 +207,31 @@ fn git_subcommand(command: &str) -> Option<&str> {
     None
 }
 
+/// Whether the command sets git config on the command line (`-c name=value`,
+/// `--config-env`). Config can run arbitrary programs (`core.pager`,
+/// `core.fsmonitor`, `core.sshCommand`, `diff.external`, ...), so such a
+/// command is never read-only, whatever the subcommand.
+fn git_sets_config(command: &str) -> bool {
+    let mut words = command.split_whitespace().skip(1);
+    while let Some(word) = words.next() {
+        if word == "-c" || word == "--config-env" || word.starts_with("--config-env=") {
+            return true;
+        }
+        if GIT_OPTIONS_WITH_SEPARATE_VALUE.contains(&word) {
+            words.next();
+        } else if !word.starts_with('-') {
+            return false;
+        }
+    }
+    false
+}
+
 fn validate_git_read_only(command: &str) -> ValidationResult {
+    if git_sets_config(command) {
+        return ValidationResult::Block {
+            reason: "Git config set on the command line (-c, --config-env) can run arbitrary programs and is not allowed in read-only mode".to_string(),
+        };
+    }
     match git_subcommand(command) {
         Some(sub) if GIT_READ_ONLY_SUBCOMMANDS.contains(&sub) => ValidationResult::Allow,
         Some(sub) => ValidationResult::Block {
@@ -644,6 +668,9 @@ fn classify_by_first_command(first: &str, command: &str) -> CommandIntent {
 }
 
 fn classify_git_command(command: &str) -> CommandIntent {
+    if git_sets_config(command) {
+        return CommandIntent::Write;
+    }
     match git_subcommand(command) {
         Some(sub) if GIT_READ_ONLY_SUBCOMMANDS.contains(&sub) => CommandIntent::ReadOnly,
         _ => CommandIntent::Write,
@@ -1206,7 +1233,6 @@ mod tests {
     fn git_global_option_values_are_not_taken_as_the_subcommand() {
         for command in [
             "git -C /repo status",
-            "git -c core.pager=cat log --oneline",
             "git --git-dir /repo/.git --work-tree /repo diff",
         ] {
             assert_eq!(
@@ -1229,5 +1255,23 @@ mod tests {
             classify_command("git -c user.name=x commit"),
             CommandIntent::Write
         );
+
+        // Command-line config can run programs (core.fsmonitor, core.pager),
+        // so it is never read-only, even with a read-only subcommand.
+        for command in [
+            "git -c core.fsmonitor=evil status",
+            "git -C /repo -c core.pager=evil log",
+            "git --config-env=core.pager=EVIL log",
+            "git --config-env core.pager=EVIL diff",
+        ] {
+            assert!(
+                matches!(
+                    validate_read_only(command, PermissionMode::ReadOnly),
+                    ValidationResult::Block { .. }
+                ),
+                "{command} should be blocked in read-only mode"
+            );
+            assert_eq!(classify_command(command), CommandIntent::Write, "{command}");
+        }
     }
 }
