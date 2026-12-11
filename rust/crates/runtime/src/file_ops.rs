@@ -897,9 +897,17 @@ fn grep_search_impl(
 
         filenames.push(file_path.to_string_lossy().into_owned());
         if output_mode == "content" {
+            // Context windows of nearby matches overlap; print each line once, as rg does.
+            let mut next_unprinted = 0;
             for index in matched_lines {
-                let start = index.saturating_sub(input.before.unwrap_or(context));
-                let end = (index + input.after.unwrap_or(context) + 1).min(lines.len());
+                let start = index
+                    .saturating_sub(input.before.unwrap_or(context))
+                    .max(next_unprinted);
+                let end = index
+                    .saturating_add(input.after.unwrap_or(context))
+                    .saturating_add(1)
+                    .min(lines.len());
+                next_unprinted = next_unprinted.max(end);
                 for (current, line) in lines.iter().enumerate().take(end).skip(start) {
                     let prefix = if input.line_numbers.unwrap_or(true) {
                         format!("{}:{}:", file_path.to_string_lossy(), current + 1)
@@ -1696,6 +1704,56 @@ mod tests {
         })
         .expect("grep should succeed");
         assert!(grep_output.content.unwrap_or_default().contains("hello"));
+    }
+
+    #[test]
+    fn grep_content_prints_overlapping_context_lines_once() {
+        let dir = temp_path("grep-context-overlap");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "one\nhit two\nhit three\nfour\nfive\n").unwrap();
+        let grep = |after: Option<usize>, context: Option<usize>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from("hit"),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from("content")),
+                before: None,
+                after,
+                context_short: None,
+                context,
+                line_numbers: Some(false),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline: None,
+            })
+            .expect("grep should succeed")
+        };
+        // grep reports canonical paths (`\\?\` on Windows), so strip that form.
+        let shown = file.canonicalize().expect("file should canonicalize");
+        let prefix = format!("{}:", shown.to_string_lossy());
+        let lines = |output: super::GrepSearchOutput| -> Vec<String> {
+            output
+                .content
+                .unwrap_or_default()
+                .lines()
+                .map(|line| line.strip_prefix(&prefix).unwrap_or(line).to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            lines(grep(None, Some(1))),
+            vec!["one", "hit two", "hit three", "four"]
+        );
+        // A huge `after` reads to the end of the file instead of overflowing.
+        assert_eq!(
+            lines(grep(Some(usize::MAX), None)),
+            vec!["hit two", "hit three", "four", "five"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
