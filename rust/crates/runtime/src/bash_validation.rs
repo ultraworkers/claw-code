@@ -340,13 +340,61 @@ pub fn validate_sed(command: &str, mode: PermissionMode) -> ValidationResult {
     }
 
     // In read-only mode, block sed -i (in-place editing).
-    if mode == PermissionMode::ReadOnly && command.contains(" -i") {
+    if mode == PermissionMode::ReadOnly && sed_edits_in_place(command) {
         return ValidationResult::Block {
             reason: "sed -i (in-place editing) is not allowed in read-only mode".to_string(),
         };
     }
 
     ValidationResult::Allow
+}
+
+/// Whether a sed command line edits files in place: `-i`, `-i.bak`, `--in-place`,
+/// `--in-place=.bak`, or `i` inside a cluster of short options such as `-ni` or
+/// `-Ei.bak`, which a plain `" -i"` substring check missed.
+///
+/// Every `sed` word starts a new scan, so `--` (end of options) only covers its
+/// own invocation: in `sed -n p -- f && sed -i s/a/b/ g` the second sed still
+/// counts.
+fn sed_edits_in_place(command: &str) -> bool {
+    let mut in_options = false;
+    let mut skip_next = false;
+    for word in command.split_whitespace() {
+        if word == "sed" {
+            in_options = true;
+            skip_next = false;
+            continue;
+        }
+        if !in_options || std::mem::take(&mut skip_next) {
+            continue;
+        }
+        if word == "--" {
+            in_options = false;
+            continue;
+        }
+        if word == "--in-place" || word.starts_with("--in-place=") {
+            return true;
+        }
+        let Some(flags) = word.strip_prefix('-') else {
+            continue;
+        };
+        if flags.starts_with('-') {
+            continue;
+        }
+        for (idx, flag) in flags.char_indices() {
+            match flag {
+                'i' => return true,
+                // -e script, -f file and -l N take a value: the rest of the word,
+                // or the next word when the flag is last.
+                'e' | 'f' | 'l' => {
+                    skip_next = idx + 1 == flags.len();
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +880,41 @@ mod tests {
                     ValidationResult::Block { .. }
                 ),
                 "{command} should be blocked in read-only mode"
+            );
+        }
+    }
+
+    #[test]
+    fn blocks_combined_and_long_sed_in_place_flags_in_read_only() {
+        for command in [
+            "sed -i 's/a/b/' f",
+            "sed -ni 's/a/b/p' f",
+            "sed -Ei.bak 's/a+/b/' f",
+            "sed --in-place 's/a/b/' f",
+            "sed --in-place=.bak 's/a/b/' f",
+            "sed -e 's/a/b/' -i f",
+            // `--` ends options for the first sed only.
+            "sed -n p -- f && sed -i 's/a/b/' g",
+        ] {
+            assert!(
+                matches!(
+                    validate_sed(command, PermissionMode::ReadOnly),
+                    ValidationResult::Block { .. }
+                ),
+                "{command} edits in place and should be blocked"
+            );
+        }
+        for command in [
+            "sed -n 's/a/b/p' f",
+            "sed -e s/x/i/ f",
+            "sed -f script.sed f",
+            "sed -E 's/a/b/' f",
+            "sed -n p -- -i",
+        ] {
+            assert_eq!(
+                validate_sed(command, PermissionMode::ReadOnly),
+                ValidationResult::Allow,
+                "{command} does not edit in place"
             );
         }
     }
