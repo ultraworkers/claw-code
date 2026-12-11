@@ -884,10 +884,36 @@ fn grep_search_impl(
 
         let lines: Vec<&str> = file_contents.lines().collect();
         let mut matched_lines = Vec::new();
-        for (index, line) in lines.iter().enumerate() {
-            if regex.is_match(line) {
+        if input.multiline.unwrap_or(false) {
+            // A multiline pattern can span lines, so match the whole file and
+            // report every line a match touches.
+            let line_starts: Vec<usize> = std::iter::once(0)
+                .chain(
+                    file_contents
+                        .match_indices('\n')
+                        .map(|(offset, _)| offset + 1),
+                )
+                .collect();
+            let line_of = |offset: usize| {
+                (line_starts.partition_point(|&start| start <= offset) - 1)
+                    .min(lines.len().saturating_sub(1))
+            };
+            for found in regex.find_iter(&file_contents) {
                 total_matches += 1;
-                matched_lines.push(index);
+                let first =
+                    line_of(found.start()).max(matched_lines.last().map_or(0, |last| last + 1));
+                let last = line_of(found.end().saturating_sub(1).max(found.start()));
+                matched_lines.extend(first..=last);
+            }
+            if lines.is_empty() {
+                matched_lines.clear();
+            }
+        } else {
+            for (index, line) in lines.iter().enumerate() {
+                if regex.is_match(line) {
+                    total_matches += 1;
+                    matched_lines.push(index);
+                }
             }
         }
 
@@ -1738,6 +1764,44 @@ mod tests {
         let filenames = grep(dir.join("node_modules"));
         assert_eq!(filenames.len(), 1, "{filenames:?}");
         assert!(Path::new(&filenames[0]).ends_with("node_modules/pkg/notes.txt"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grep_multiline_matches_patterns_that_span_lines() {
+        let dir = temp_path("grep-multiline");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("demo.rs");
+        std::fs::write(&file, "struct Foo {\n    bar: u8,\n}\nfn other() {}\n").unwrap();
+        let grep = |output_mode: &str, multiline: Option<bool>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from(r"struct Foo \{.*?\}"),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from(output_mode)),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: Some(true),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline,
+            })
+            .expect("grep should succeed")
+        };
+
+        assert_eq!(grep("files_with_matches", Some(true)).num_files, 1);
+        let path = file.to_string_lossy();
+        assert_eq!(
+            grep("content", Some(true)).content.unwrap_or_default(),
+            format!("{path}:1:struct Foo {{\n{path}:2:    bar: u8,\n{path}:3:}}")
+        );
+        // Without multiline, matching stays line by line.
+        assert_eq!(grep("files_with_matches", None).num_files, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
