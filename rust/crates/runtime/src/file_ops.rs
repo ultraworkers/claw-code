@@ -651,6 +651,9 @@ pub fn write_file(path: &str, content: &str) -> io::Result<WriteFileOutput> {
     }
 
     let absolute_path = normalize_path_allow_missing(path)?;
+    // A file that is not valid UTF-8 has no text to show, but it still existed
+    // and is being overwritten, so the write is an update, not a create.
+    let existed = absolute_path.is_file();
     let original_file = fs::read_to_string(&absolute_path).ok();
     if let Some(parent) = absolute_path.parent() {
         fs::create_dir_all(parent)?;
@@ -658,7 +661,7 @@ pub fn write_file(path: &str, content: &str) -> io::Result<WriteFileOutput> {
     fs::write(&absolute_path, content)?;
 
     Ok(WriteFileOutput {
-        kind: if original_file.is_some() {
+        kind: if existed {
             String::from("update")
         } else {
             String::from("create")
@@ -1953,6 +1956,20 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_file_over_non_utf8_file_is_an_update() {
+        let path = temp_path("write-non-utf8.bin");
+        std::fs::write(&path, [0xff, 0xfe, 0x00, 0x01]).unwrap();
+
+        let output =
+            write_file(path.to_string_lossy().as_ref(), "text\n").expect("write should succeed");
+
+        assert_eq!(output.kind, "update");
+        assert_eq!(output.original_file, None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "text\n");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
