@@ -182,14 +182,35 @@ const GIT_READ_ONLY_SUBCOMMANDS: &[&str] = &[
     "config",
 ];
 
-fn validate_git_read_only(command: &str) -> ValidationResult {
-    let parts: Vec<&str> = command.split_whitespace().collect();
-    // Skip past "git" and any flags (e.g., "git -C /path")
-    let subcommand = parts.iter().skip(1).find(|p| !p.starts_with('-'));
+/// Git global options that take their value as the next word, as in
+/// `git -C /path status` or `git -c core.pager=cat log`.
+const GIT_OPTIONS_WITH_SEPARATE_VALUE: &[&str] = &[
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+];
 
-    match subcommand {
-        Some(&sub) if GIT_READ_ONLY_SUBCOMMANDS.contains(&sub) => ValidationResult::Allow,
-        Some(&sub) => ValidationResult::Block {
+/// Returns the git subcommand: the first word after "git" that is neither a
+/// global option nor the value of one.
+fn git_subcommand(command: &str) -> Option<&str> {
+    let mut words = command.split_whitespace().skip(1);
+    while let Some(word) = words.next() {
+        if GIT_OPTIONS_WITH_SEPARATE_VALUE.contains(&word) {
+            words.next();
+        } else if !word.starts_with('-') {
+            return Some(word);
+        }
+    }
+    None
+}
+
+fn validate_git_read_only(command: &str) -> ValidationResult {
+    match git_subcommand(command) {
+        Some(sub) if GIT_READ_ONLY_SUBCOMMANDS.contains(&sub) => ValidationResult::Allow,
+        Some(sub) => ValidationResult::Block {
             reason: format!(
                 "Git subcommand '{sub}' modifies repository state and is not allowed in read-only mode"
             ),
@@ -623,10 +644,8 @@ fn classify_by_first_command(first: &str, command: &str) -> CommandIntent {
 }
 
 fn classify_git_command(command: &str) -> CommandIntent {
-    let parts: Vec<&str> = command.split_whitespace().collect();
-    let subcommand = parts.iter().skip(1).find(|p| !p.starts_with('-'));
-    match subcommand {
-        Some(&sub) if GIT_READ_ONLY_SUBCOMMANDS.contains(&sub) => CommandIntent::ReadOnly,
+    match git_subcommand(command) {
+        Some(sub) if GIT_READ_ONLY_SUBCOMMANDS.contains(&sub) => CommandIntent::ReadOnly,
         _ => CommandIntent::Write,
     }
 }
@@ -1181,5 +1200,34 @@ mod tests {
     #[test]
     fn extracts_plain_command() {
         assert_eq!(extract_first_command("grep -r pattern ."), "grep");
+    }
+
+    #[test]
+    fn git_global_option_values_are_not_taken_as_the_subcommand() {
+        for command in [
+            "git -C /repo status",
+            "git -c core.pager=cat log --oneline",
+            "git --git-dir /repo/.git --work-tree /repo diff",
+        ] {
+            assert_eq!(
+                validate_read_only(command, PermissionMode::ReadOnly),
+                ValidationResult::Allow,
+                "{command}"
+            );
+            assert_eq!(
+                classify_command(command),
+                CommandIntent::ReadOnly,
+                "{command}"
+            );
+        }
+
+        assert!(matches!(
+            validate_read_only("git -C /repo push", PermissionMode::ReadOnly),
+            ValidationResult::Block { reason } if reason.contains("'push'")
+        ));
+        assert_eq!(
+            classify_command("git -c user.name=x commit"),
+            CommandIntent::Write
+        );
     }
 }
