@@ -749,35 +749,43 @@ fn glob_search_impl(
     if let Some(root) = canonical_root.as_deref() {
         validate_workspace_boundary(&base_dir, root)?;
     }
-    let search_pattern = if Path::new(pattern).is_absolute() {
-        pattern.to_owned()
-    } else {
-        base_dir.join(pattern).to_string_lossy().into_owned()
-    };
-
-    #[cfg(windows)]
-    let search_pattern = normalize_for_comparison(Path::new(&search_pattern))
-        .to_string_lossy()
-        .replace('\\', "/");
-
     // The `glob` crate does not support brace expansion ({a,b,c}).
     // Expand braces into multiple patterns so patterns like
-    // `Assets/**/*.{cs,uxml,uss}` work correctly.
-    let expanded = expand_braces(&search_pattern);
+    // `Assets/**/*.{cs,uxml,uss}` work correctly. A relative pattern is
+    // expanded before it is joined to `base_dir`, and `base_dir` is escaped,
+    // so a directory named like `app/[id]` or `{a,b}` is matched literally.
+    let expanded: Vec<(String, PathBuf)> = if Path::new(pattern).is_absolute() {
+        expand_braces(&glob_pattern_string(Path::new(pattern)))
+            .into_iter()
+            .map(|pat| {
+                let walk_root = derive_glob_walk_root(&pat);
+                (pat, walk_root)
+            })
+            .collect()
+    } else {
+        let glob_base = glob_pattern_string(&base_dir);
+        let escaped_base = Pattern::escape(&glob_base);
+        expand_braces(pattern)
+            .into_iter()
+            .map(|alt| {
+                let pat = glob_pattern_string(&Path::new(&escaped_base).join(&alt));
+                (pat, Path::new(&glob_base).join(literal_glob_prefix(&alt)))
+            })
+            .collect()
+    };
 
     let mut seen = HashSet::new();
     let mut matches = Vec::new();
-    for pat in &expanded {
+    for (pat, walk_root) in &expanded {
         let compiled = Pattern::new(pat)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-        let walk_root = derive_glob_walk_root(pat);
         if let Some(root) = canonical_root.as_deref() {
             let canonical_walk_root = walk_root
                 .canonicalize()
                 .unwrap_or_else(|_| walk_root.clone());
             validate_workspace_boundary(&canonical_walk_root, root)?;
         }
-        let entries = WalkDir::new(&walk_root)
+        let entries = WalkDir::new(walk_root)
             .into_iter()
             .filter_entry(|entry| !should_skip_glob_dir(entry));
         for entry in entries.flatten() {
@@ -1027,6 +1035,28 @@ fn should_skip_glob_dir(entry: &DirEntry) -> bool {
             .file_name()
             .to_str()
             .is_some_and(|name| GLOB_SEARCH_IGNORED_DIRS.contains(&name))
+}
+
+/// The pattern text for a path, with Windows separators turned into `/`.
+fn glob_pattern_string(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        normalize_for_comparison(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+/// The leading components of a relative pattern that hold no glob syntax.
+fn literal_glob_prefix(pattern: &str) -> PathBuf {
+    Path::new(pattern)
+        .components()
+        .take_while(|component| !component_contains_glob(&component.as_os_str().to_string_lossy()))
+        .collect()
 }
 
 fn derive_glob_walk_root(pattern: &str) -> PathBuf {
@@ -1993,6 +2023,36 @@ mod tests {
         let result = glob_search("**/AGENTS.md", Some(inside.to_str().unwrap()))
             .expect("glob should succeed");
         assert_eq!(result.num_files, 1, "{:?}", result.filenames);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_search_matches_base_dir_with_glob_characters_literally() {
+        let dir = temp_path("glob-literal-base");
+        for sub in ["app/[id]", "app/{a,b}"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("page.tsx"), "export {}").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("app/i")).unwrap();
+        std::fs::write(dir.join("app/i/page.tsx"), "export {}").unwrap();
+
+        for sub in ["app/[id]", "app/{a,b}"] {
+            let base = dir.join(sub);
+            let found = glob_search("*.tsx", Some(base.to_string_lossy().as_ref()))
+                .expect("glob should succeed");
+            assert_eq!(found.num_files, 1, "{sub}: {:?}", found.filenames);
+            // Compare the parent directory's name: the reported path can use a
+            // different form of the temp directory on Windows.
+            let parent = Path::new(&found.filenames[0])
+                .parent()
+                .and_then(Path::file_name);
+            assert_eq!(parent, Path::new(sub).file_name(), "{:?}", found.filenames);
+
+            let found = glob_search("**/page.{tsx,ts}", Some(base.to_string_lossy().as_ref()))
+                .expect("glob should succeed");
+            assert_eq!(found.num_files, 1, "{sub}: {:?}", found.filenames);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
