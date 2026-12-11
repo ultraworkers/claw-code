@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.22] - 2026-12-11
+
+### Fixed
+
+- usage: cumulative token counts saturate instead of overflowing in long sessions (#3449)
+- bash validation: git global option values (git -C /repo status) are no longer taken as the subcommand, and git -c / --config-env is never treated as read-only (#3450)
+- compaction: a stray </analysis> before the analysis block no longer keeps the block in the summary (#3452)
+
 ## [0.1.21] - 2026-12-11
 
 ### Fixed
