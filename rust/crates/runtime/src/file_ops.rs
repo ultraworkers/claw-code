@@ -427,6 +427,14 @@ fn extract_merge_conflicts(lines: &[&str]) -> Vec<ConflictBlock> {
             while j < lines.len() {
                 let current = lines[j];
 
+                // A new start marker before any separator means the earlier
+                // block was never finished; let the outer scan restart there
+                // instead of swallowing the next block into this one.
+                if separator_line.is_none() && extract_marker_label(current, OURS_PREFIX).is_some()
+                {
+                    break;
+                }
+
                 // Check for base marker (3-way)
                 if let Some(label) = extract_marker_label(current, BASE_PREFIX) {
                     if base_line.is_none() {
@@ -2185,6 +2193,27 @@ mod tests {
         // Should have line ranges
         assert!(text.contains("L1-5"), "missing L1-5: {}", text);
         assert!(text.contains("L7-11"), "missing L7-11: {}", text);
+    }
+
+    #[test]
+    fn read_with_selector_conflicts_skips_unterminated_start_marker() {
+        let path = temp_path("conflicts-stray-start.txt");
+        let content =
+            "<<<<<<< stale\nleftover\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feat\ntail";
+        write_file(path.to_string_lossy().as_ref(), content).expect("write should succeed");
+
+        let output = super::read_file_with_selector(
+            path.to_string_lossy().as_ref(),
+            None,
+            None,
+            Some("conflicts"),
+        )
+        .expect("read with conflicts selector should succeed");
+
+        let text = &output.file.content;
+        assert!(text.contains("1 unresolved conflict"), "text: {}", text);
+        assert!(text.contains("L3-7"), "missing L3-7: {}", text);
+        assert!(text.contains("- ours = HEAD"), "wrong ours label: {}", text);
     }
 
     #[test]
