@@ -434,9 +434,12 @@ fn extract_file_candidates(content: &str) -> Vec<String> {
     content
         .split_whitespace()
         .filter_map(|token| {
-            let candidate = token.trim_matches(|char: char| {
-                matches!(char, ',' | '.' | ':' | ';' | ')' | '(' | '"' | '\'' | '`')
-            });
+            // Only trim `.` at the end (sentence punctuation): a leading `.`
+            // belongs to `./src/x.rs` or `../x.rs`, and stripping it turned
+            // those relative paths into absolute-looking `/src/x.rs`.
+            let candidate = token
+                .trim_start_matches(['(', '"', '\'', '`'])
+                .trim_end_matches([',', '.', ':', ';', ')', '"', '\'', '`']);
             if candidate.contains('/') && has_interesting_extension(candidate) {
                 Some(candidate.to_string())
             } else {
@@ -757,6 +760,21 @@ mod tests {
         )]);
         assert!(files.contains(&"rust/crates/runtime/src/compact.rs".to_string()));
         assert!(files.contains(&"rust/crates/rusty-claude-cli/src/main.rs".to_string()));
+    }
+
+    #[test]
+    fn key_files_keep_relative_path_prefixes() {
+        let files = collect_key_files(&[ConversationMessage::user_text(
+            "Edit ./src/lib.rs, then (../shared/util.ts) and `docs/guide.md`.",
+        )]);
+        assert_eq!(
+            files,
+            vec![
+                "../shared/util.ts".to_string(),
+                "./src/lib.rs".to_string(),
+                "docs/guide.md".to_string(),
+            ]
+        );
     }
 
     /// Regression: compaction must not split an assistant(ToolUse) /
