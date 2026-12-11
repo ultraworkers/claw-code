@@ -126,7 +126,15 @@ fn read_recent_commits(cwd: &Path) -> Vec<GitCommitEntry> {
 
 fn read_staged_files(cwd: &Path) -> Vec<String> {
     let output = Command::new("git")
-        .args(["--no-optional-locks", "diff", "--cached", "--name-only"])
+        // `-z` prints raw NUL-separated paths; without it git quotes names that
+        // hold non-ASCII or control characters ("caf\303\251.txt").
+        .args([
+            "--no-optional-locks",
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+        ])
         .current_dir(cwd)
         .output()
         .ok();
@@ -136,11 +144,10 @@ fn read_staged_files(cwd: &Path) -> Vec<String> {
     if !output.status.success() {
         return Vec::new();
     }
-    let stdout = String::from_utf8(output.stdout).unwrap_or_default();
-    stdout
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.trim().to_string())
+    String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
@@ -236,6 +243,31 @@ mod tests {
 
         // then
         assert_eq!(context.staged_files, vec!["staged.txt"]);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn detects_staged_files_with_non_ascii_names() {
+        // given
+        let _guard = env_lock();
+        ensure_valid_cwd();
+        let root = temp_dir("staged-non-ascii");
+        fs::create_dir_all(&root).expect("create dir");
+        git(&root, &["init", "--quiet", "--initial-branch=main"]);
+        git(&root, &["config", "user.email", "tests@example.com"]);
+        git(&root, &["config", "user.name", "Git Context Tests"]);
+        git(&root, &["config", "core.quotepath", "true"]);
+        fs::write(root.join("init.txt"), "init\n").expect("write init");
+        git(&root, &["add", "init.txt"]);
+        git(&root, &["commit", "-m", "initial", "--quiet"]);
+        fs::write(root.join("caf\u{e9} notes.txt"), "staged\n").expect("write staged");
+        git(&root, &["add", "--all"]);
+
+        // when
+        let context = GitContext::detect(&root).expect("should detect git repo");
+
+        // then
+        assert_eq!(context.staged_files, vec!["caf\u{e9} notes.txt"]);
         fs::remove_dir_all(root).expect("cleanup");
     }
 
