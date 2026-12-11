@@ -3686,7 +3686,9 @@ fn summarize_web_fetch(
 
 fn extract_title(content: &str, raw_body: &str, content_type: &str) -> Option<String> {
     if content_type.contains("html") {
-        let lowered = raw_body.to_lowercase();
+        // ASCII-only lowercasing keeps byte offsets aligned with `raw_body`;
+        // full Unicode lowercasing can change a character's UTF-8 length.
+        let lowered = raw_body.to_ascii_lowercase();
         if let Some(start) = lowered.find("<title>") {
             let after = start + "<title>".len();
             if let Some(end_rel) = lowered[after..].find("</title>") {
@@ -3706,6 +3708,31 @@ fn extract_title(content: &str, raw_body: &str, content_type: &str) -> Option<St
         }
     }
     None
+}
+
+#[cfg(test)]
+mod extract_title_tests {
+    use super::extract_title;
+
+    #[test]
+    fn title_offsets_survive_characters_that_change_length_when_lowercased() {
+        // U+0130 is two bytes but lowercases to three, which used to shift
+        // every offset found in the lowercased copy.
+        let body = "<html><head>\u{130}\u{130}\u{130}<title>Hello World</title></head></html>";
+        assert_eq!(
+            extract_title("", body, "text/html"),
+            Some("Hello World".to_string())
+        );
+    }
+
+    #[test]
+    fn title_tag_is_matched_case_insensitively() {
+        let body = "<HTML><TITLE>Upper</TITLE></HTML>";
+        assert_eq!(
+            extract_title("", body, "text/html"),
+            Some("Upper".to_string())
+        );
+    }
 }
 
 fn html_to_text(html: &str) -> String {
