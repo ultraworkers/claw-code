@@ -862,6 +862,10 @@ fn grep_search_impl(
         // `count` and `multiline` match the whole file at once; keep `^` and `$`
         // anchored to each line there, as they are in the line-by-line search.
         .multi_line(true)
+        // In a CRLF file `$` must also match before `\r\n`, or `;$` misses
+        // every line in the whole-file modes while line mode (which strips
+        // the `\r`) finds them.
+        .crlf(true)
         .build()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
@@ -1970,6 +1974,40 @@ mod tests {
         assert_eq!(output.original_file, None);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "text\n");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn grep_end_anchor_matches_crlf_lines_in_count_and_multiline_modes() {
+        let dir = temp_path("grep-crlf-anchors");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("demo.rs");
+        std::fs::write(&file, "use a;\r\nuse b;\r\nfn main() {}\r\n").unwrap();
+        let grep = |output_mode: &str, multiline: Option<bool>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from(";$"),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from(output_mode)),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: Some(true),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline,
+            })
+            .expect("grep should succeed")
+        };
+
+        // Line mode strips the `\r`, so it already sees both lines.
+        assert_eq!(grep("content", None).num_lines, Some(2));
+        assert_eq!(grep("count", None).num_matches, Some(2));
+        assert_eq!(grep("content", Some(true)).num_lines, Some(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
