@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.23] - 2026-12-11
+
+### Fixed
+
+- WebFetch: plain http to the IPv6 loopback [::1] is no longer upgraded to https (#3453)
+- WebFetch: HTML entities are decoded once, so escaped text such as &amp;lt; stays &lt; (#3455)
+- PDF text extraction: TJ strings after an escaped open paren are no longer dropped (#3456)
+
 ## [0.1.22] - 2026-12-11
 
 ### Fixed
