@@ -676,10 +676,15 @@ fn extract_sudo_inner(command: &str) -> &str {
 }
 
 /// Find the end of a value in `KEY=value rest` (handles basic quoting).
+///
+/// The returned offset is into `s` itself. An empty value (`KEY= cmd`) ends right
+/// away, so the word after the space is the command, as in the shell.
 fn find_end_of_value(s: &str) -> Option<usize> {
-    let s = s.trim_start();
-    if s.is_empty() {
+    if s.trim_start().is_empty() {
         return None;
+    }
+    if s.starts_with(char::is_whitespace) {
+        return Some(0);
     }
 
     let first = s.as_bytes()[0];
@@ -990,6 +995,23 @@ mod tests {
     }
 
     // --- extract_first_command ---
+
+    #[test]
+    fn extracts_command_after_an_empty_env_value() {
+        // `FOO= rm -rf x` runs rm with FOO set to "", so the command is rm, not "m".
+        assert_eq!(extract_first_command("FOO= rm -rf x"), "rm");
+        assert_eq!(extract_first_command("A= B=1 rm x"), "rm");
+        assert_eq!(extract_first_command("FOO=   ls"), "ls");
+        assert_eq!(extract_first_command("FOO= "), "");
+        assert!(matches!(
+            validate_read_only("FOO= rm -rf x", PermissionMode::ReadOnly),
+            ValidationResult::Block { .. }
+        ));
+        assert_eq!(
+            classify_command("LANG= rm -rf build"),
+            classify_command("rm -rf build")
+        );
+    }
 
     #[test]
     fn extracts_command_from_env_prefix() {
