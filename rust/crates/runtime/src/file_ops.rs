@@ -1731,7 +1731,9 @@ mod tests {
             })
             .expect("grep should succeed")
         };
-        let prefix = format!("{}:", file.to_string_lossy());
+        // grep reports canonical paths (`\\?\` on Windows), so strip that form.
+        let shown = file.canonicalize().expect("file should canonicalize");
+        let prefix = format!("{}:", shown.to_string_lossy());
         let lines = |output: super::GrepSearchOutput| -> Vec<String> {
             output
                 .content
