@@ -654,25 +654,74 @@ fn extract_first_command(command: &str) -> String {
         .to_string()
 }
 
-/// Extract the command following "sudo" (skip sudo flags).
+/// Extract the command following "sudo" (skip sudo options and their arguments).
 fn extract_sudo_inner(command: &str) -> &str {
-    let parts: Vec<&str> = command.split_whitespace().collect();
-    let sudo_idx = parts.iter().position(|&p| p == "sudo");
-    match sudo_idx {
-        Some(idx) => {
-            // Skip flags after sudo.
-            let rest = &parts[idx + 1..];
-            for &part in rest {
-                if !part.starts_with('-') {
-                    // Found the inner command — return from here to end.
-                    let offset = command.find(part).unwrap_or(0);
-                    return &command[offset..];
-                }
+    // Words with their byte offsets, so the inner command is sliced at its own
+    // position rather than at the first earlier occurrence of the same text.
+    let mut words = Vec::new();
+    let mut start = None;
+    for (idx, ch) in command.char_indices() {
+        match (ch.is_whitespace(), start) {
+            (true, Some(begin)) => {
+                words.push((begin, &command[begin..idx]));
+                start = None;
             }
-            ""
+            (false, None) => start = Some(idx),
+            _ => {}
         }
-        None => "",
     }
+    if let Some(begin) = start {
+        words.push((begin, &command[begin..]));
+    }
+
+    let Some(sudo_idx) = words.iter().position(|&(_, word)| word == "sudo") else {
+        return "";
+    };
+    let mut rest = words[sudo_idx + 1..].iter();
+    while let Some(&(offset, word)) = rest.next() {
+        if word == "--" {
+            return rest.next().map_or("", |&(offset, _)| &command[offset..]);
+        }
+        if !word.starts_with('-') || word == "-" {
+            return &command[offset..];
+        }
+        if sudo_option_takes_separate_argument(word) {
+            // `-u root`, `--user root`: the next word is the option's value.
+            rest.next();
+        }
+    }
+    ""
+}
+
+/// Whether a sudo option word expects its value in the next word, like `-u root`
+/// or `--user root` (but not `-uroot` or `--user=root`).
+fn sudo_option_takes_separate_argument(word: &str) -> bool {
+    const SHORT_WITH_ARGUMENT: &[char] = &['C', 'D', 'g', 'h', 'p', 'R', 'r', 'T', 't', 'U', 'u'];
+    const LONG_WITH_ARGUMENT: &[&str] = &[
+        "--chdir",
+        "--chroot",
+        "--close-from",
+        "--command-timeout",
+        "--group",
+        "--host",
+        "--other-user",
+        "--prompt",
+        "--role",
+        "--type",
+        "--user",
+    ];
+    if word.starts_with("--") {
+        return LONG_WITH_ARGUMENT.contains(&word);
+    }
+    // A cluster such as `-Eu`: the first option that takes a value consumes the
+    // rest of the word, or the next word when it is last.
+    let flags = &word[1..];
+    for (idx, flag) in flags.char_indices() {
+        if SHORT_WITH_ARGUMENT.contains(&flag) {
+            return idx + flag.len_utf8() == flags.len();
+        }
+    }
+    false
 }
 
 /// Find the end of a value in `KEY=value rest` (handles basic quoting).
@@ -758,6 +807,33 @@ mod tests {
             validate_read_only("grep -r pattern .", PermissionMode::ReadOnly),
             ValidationResult::Allow
         );
+    }
+
+    #[test]
+    fn skips_sudo_option_arguments_when_finding_the_inner_command() {
+        assert_eq!(extract_sudo_inner("sudo -u root rm -rf x"), "rm -rf x");
+        assert_eq!(extract_sudo_inner("sudo --user root rm x"), "rm x");
+        assert_eq!(extract_sudo_inner("sudo -Eu root rm x"), "rm x");
+        assert_eq!(extract_sudo_inner("sudo -uroot rm x"), "rm x");
+        assert_eq!(extract_sudo_inner("sudo --user=root rm x"), "rm x");
+        assert_eq!(extract_sudo_inner("sudo -n -- rm x"), "rm x");
+        assert_eq!(extract_sudo_inner("sudo -E rm x"), "rm x");
+        assert_eq!(extract_sudo_inner("sudo -u"), "");
+        // The inner command is sliced at its own position, not at an earlier match.
+        assert_eq!(extract_sudo_inner("sudo do x"), "do x");
+        for command in [
+            "sudo -u root rm -rf x",
+            "sudo -g wheel tee /etc/x",
+            "sudo -Eu root rm x",
+        ] {
+            assert!(
+                matches!(
+                    validate_read_only(command, PermissionMode::ReadOnly),
+                    ValidationResult::Block { .. }
+                ),
+                "{command} should be blocked in read-only mode"
+            );
+        }
     }
 
     #[test]
