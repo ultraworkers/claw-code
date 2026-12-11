@@ -1312,8 +1312,18 @@ fn expand_braces(pattern: &str) -> Vec<String> {
         }
     }
     let Some(close) = close else {
-        // Unmatched brace — treat as literal.
-        return vec![pattern.to_owned()];
+        // This `{` is never closed, so it is literal. A later group with
+        // alternatives can still be complete (`a{b/*.{rs,toml}`), so expand it
+        // as a shell would; otherwise keep the whole pattern literal.
+        let rest = expand_braces(&pattern[open + 1..]);
+        if rest.len() < 2 {
+            return vec![pattern.to_owned()];
+        }
+        let literal = &pattern[..=open];
+        return rest
+            .into_iter()
+            .map(|rest| format!("{literal}{rest}"))
+            .collect();
     };
     let prefix = &pattern[..open];
     let suffix = &pattern[close + 1..];
@@ -1899,6 +1909,15 @@ mod tests {
     #[test]
     fn expand_braces_no_braces() {
         assert_eq!(expand_braces("*.rs"), vec!["*.rs"]);
+    }
+
+    #[test]
+    fn expand_braces_expands_groups_after_an_unclosed_brace() {
+        let mut result = expand_braces("src/a{b/*.{rs,toml}");
+        result.sort();
+        assert_eq!(result, vec!["src/a{b/*.rs", "src/a{b/*.toml"]);
+        assert_eq!(expand_braces("a{b"), vec!["a{b"]);
+        assert_eq!(expand_braces("{{x,y}"), vec!["{x", "{y"]);
     }
 
     #[test]
