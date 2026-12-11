@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
-use glob::Pattern;
+use glob::{MatchOptions, Pattern};
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use walkdir::{DirEntry, WalkDir};
@@ -746,6 +746,14 @@ pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOu
     glob_search_impl(pattern, path, None)
 }
 
+/// `*` and `?` stay inside one path component, as in a shell or ripgrep, so
+/// `*.rs` lists only the top-level files and `**/*.rs` is needed to recurse.
+const GLOB_MATCH_OPTIONS: MatchOptions = MatchOptions {
+    case_sensitive: true,
+    require_literal_separator: true,
+    require_literal_leading_dot: false,
+};
+
 fn glob_search_impl(
     pattern: &str,
     path: Option<&str>,
@@ -802,7 +810,7 @@ fn glob_search_impl(
         for entry in entries.flatten() {
             let candidate = entry.path();
             if entry.file_type().is_file()
-                && compiled.matches_path(candidate)
+                && compiled.matches_path_with(candidate, GLOB_MATCH_OPTIONS)
                 && seen.insert(candidate.to_path_buf())
             {
                 if let Some(root) = canonical_root.as_deref() {
@@ -1954,6 +1962,36 @@ mod tests {
             grep("^fn main", "files_with_matches", Some(true)).num_files,
             1
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_star_does_not_cross_directories() {
+        let dir = temp_path("glob-star-depth");
+        std::fs::create_dir_all(dir.join("sub")).expect("directories should be created");
+        std::fs::write(dir.join("top.rs"), "").unwrap();
+        std::fs::write(dir.join("sub").join("nested.rs"), "").unwrap();
+        let names = |pattern: &str| {
+            let mut names = glob_search(pattern, Some(dir.to_string_lossy().as_ref()))
+                .expect("glob should succeed")
+                .filenames
+                .iter()
+                .map(|name| {
+                    Path::new(name)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+
+        assert_eq!(names("*.rs"), vec!["top.rs"]);
+        assert_eq!(names("**/*.rs"), vec!["nested.rs", "top.rs"]);
+        assert_eq!(names("sub/*.rs"), vec!["nested.rs"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
