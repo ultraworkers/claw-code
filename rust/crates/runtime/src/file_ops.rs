@@ -1918,7 +1918,12 @@ mod tests {
             let found = glob_search("*.tsx", Some(base.to_string_lossy().as_ref()))
                 .expect("glob should succeed");
             assert_eq!(found.num_files, 1, "{sub}: {:?}", found.filenames);
-            assert!(Path::new(&found.filenames[0]).starts_with(&base));
+            // Compare the parent directory's name: the reported path can use a
+            // different form of the temp directory on Windows.
+            let parent = Path::new(&found.filenames[0])
+                .parent()
+                .and_then(Path::file_name);
+            assert_eq!(parent, Path::new(sub).file_name(), "{:?}", found.filenames);
 
             let found = glob_search("**/page.{tsx,ts}", Some(base.to_string_lossy().as_ref()))
                 .expect("glob should succeed");
