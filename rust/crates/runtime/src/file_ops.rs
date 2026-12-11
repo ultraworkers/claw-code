@@ -591,7 +591,13 @@ fn apply_line_selector(
             let mut selected_indices = std::collections::BTreeSet::new();
             for range in ranges {
                 let (start_zero, end_zero) = range.zero_indexed();
-                for i in start_zero..=end_zero.min(lines.len().saturating_sub(1)) {
+                // Ranges that start past the last line select nothing. An
+                // empty file has no last line, so clamping the end to
+                // `len - 1` would otherwise select a nonexistent line 1.
+                if start_zero >= lines.len() {
+                    continue;
+                }
+                for i in start_zero..=end_zero.min(lines.len() - 1) {
                     selected_indices.insert(i);
                 }
             }
@@ -1891,6 +1897,25 @@ mod tests {
         assert_eq!(output.file.content, "line2");
         assert_eq!(output.file.start_line, 2);
         assert_eq!(output.file.num_lines, 1);
+    }
+
+    #[test]
+    fn read_with_selector_on_empty_file_returns_no_lines() {
+        let path = temp_path("selector-empty.txt");
+        write_file(path.to_string_lossy().as_ref(), "").expect("write should succeed");
+
+        for selector in ["1", "1-5", "1+3", "2,4"] {
+            let output = super::read_file_with_selector(
+                path.to_string_lossy().as_ref(),
+                None,
+                None,
+                Some(selector),
+            )
+            .expect("read with selector should succeed");
+            assert_eq!(output.file.content, "", "selector {selector}");
+            assert_eq!(output.file.num_lines, 0, "selector {selector}");
+            assert_eq!(output.file.total_lines, 0, "selector {selector}");
+        }
     }
 
     #[test]
