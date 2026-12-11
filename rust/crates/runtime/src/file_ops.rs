@@ -856,6 +856,9 @@ fn grep_search_impl(
     let regex = RegexBuilder::new(&input.pattern)
         .case_insensitive(input.case_insensitive.unwrap_or(false))
         .dot_matches_new_line(input.multiline.unwrap_or(false))
+        // `count` and `multiline` match the whole file at once; keep `^` and `$`
+        // anchored to each line there, as they are in the line-by-line search.
+        .multi_line(true)
         .build()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
@@ -1910,6 +1913,44 @@ mod tests {
         );
         // Without multiline, matching stays line by line.
         assert_eq!(grep("files_with_matches", None).num_files, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grep_anchors_match_each_line_in_count_and_multiline_modes() {
+        let dir = temp_path("grep-anchors");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("demo.rs");
+        std::fs::write(&file, "use a;\nuse b;\nfn main() {}\n").unwrap();
+        let grep = |pattern: &str, output_mode: &str, multiline: Option<bool>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from(pattern),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from(output_mode)),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: Some(true),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline,
+            })
+            .expect("grep should succeed")
+        };
+
+        // Line-by-line content search already sees both `use` lines.
+        assert_eq!(grep("^use ", "content", None).num_lines, Some(2));
+        assert_eq!(grep("^use ", "count", None).num_matches, Some(2));
+        assert_eq!(grep(";$", "count", None).num_matches, Some(2));
+        assert_eq!(
+            grep("^fn main", "files_with_matches", Some(true)).num_files,
+            1
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
