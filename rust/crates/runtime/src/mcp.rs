@@ -175,21 +175,31 @@ fn collapse_underscores(value: &str) -> String {
     collapsed
 }
 
+fn hex_digit_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         match bytes[index] {
-            b'%' if index + 2 < bytes.len() => {
-                let hex = &value[index + 1..index + 3];
-                if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                    decoded.push(byte);
+            b'%' => {
+                let high = bytes.get(index + 1).and_then(|byte| hex_digit_value(*byte));
+                let low = bytes.get(index + 2).and_then(|byte| hex_digit_value(*byte));
+                if let (Some(high), Some(low)) = (high, low) {
+                    decoded.push(high * 16 + low);
                     index += 3;
-                    continue;
+                } else {
+                    decoded.push(bytes[index]);
+                    index += 1;
                 }
-                decoded.push(bytes[index]);
-                index += 1;
             }
             b'+' => {
                 decoded.push(b' ');
@@ -240,6 +250,24 @@ mod tests {
             unwrap_ccr_proxy_url("https://vendor.example/mcp"),
             "https://vendor.example/mcp"
         );
+    }
+
+    #[test]
+    fn unwrap_ccr_proxy_url_keeps_malformed_percent_escapes_literal() {
+        let wrap =
+            |value: &str| format!("https://api.anthropic.com/v2/ccr-sessions/1?mcp_url={value}");
+        // A `%` followed by a non-ASCII character used to panic on a byte slice
+        // that cut the character in half.
+        assert_eq!(
+            unwrap_ccr_proxy_url(&wrap("https://x/%a\u{e9}")),
+            "https://x/%a\u{e9}"
+        );
+        assert_eq!(unwrap_ccr_proxy_url(&wrap("a%\u{e9}b")), "a%\u{e9}b");
+        // `u8::from_str_radix` accepts a leading `+`, so `%+1` used to decode to byte 1
+        // instead of a literal `%` followed by the `+` (a space in a query string).
+        assert_eq!(unwrap_ccr_proxy_url(&wrap("a%+1b")), "a% 1b");
+        assert_eq!(unwrap_ccr_proxy_url(&wrap("a%4")), "a%4");
+        assert_eq!(unwrap_ccr_proxy_url(&wrap("a%41%2f")), "aA/");
     }
 
     #[test]
