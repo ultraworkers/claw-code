@@ -352,16 +352,25 @@ pub fn validate_sed(command: &str, mode: PermissionMode) -> ValidationResult {
 /// Whether a sed command line edits files in place: `-i`, `-i.bak`, `--in-place`,
 /// `--in-place=.bak`, or `i` inside a cluster of short options such as `-ni` or
 /// `-Ei.bak`, which a plain `" -i"` substring check missed.
+///
+/// Every `sed` word starts a new scan, so `--` (end of options) only covers its
+/// own invocation: in `sed -n p -- f && sed -i s/a/b/ g` the second sed still
+/// counts.
 fn sed_edits_in_place(command: &str) -> bool {
-    let mut words = command.split_whitespace().skip_while(|word| *word != "sed");
-    words.next();
+    let mut in_options = false;
     let mut skip_next = false;
-    for word in words {
-        if std::mem::take(&mut skip_next) {
+    for word in command.split_whitespace() {
+        if word == "sed" {
+            in_options = true;
+            skip_next = false;
+            continue;
+        }
+        if !in_options || std::mem::take(&mut skip_next) {
             continue;
         }
         if word == "--" {
-            return false;
+            in_options = false;
+            continue;
         }
         if word == "--in-place" || word.starts_with("--in-place=") {
             return true;
@@ -884,6 +893,8 @@ mod tests {
             "sed --in-place 's/a/b/' f",
             "sed --in-place=.bak 's/a/b/' f",
             "sed -e 's/a/b/' -i f",
+            // `--` ends options for the first sed only.
+            "sed -n p -- f && sed -i 's/a/b/' g",
         ] {
             assert!(
                 matches!(
@@ -898,6 +909,7 @@ mod tests {
             "sed -e s/x/i/ f",
             "sed -f script.sed f",
             "sed -E 's/a/b/' f",
+            "sed -n p -- -i",
         ] {
             assert_eq!(
                 validate_sed(command, PermissionMode::ReadOnly),
