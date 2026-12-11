@@ -3717,13 +3717,33 @@ fn html_to_text(html: &str) -> String {
 }
 
 fn decode_html_entities(input: &str) -> String {
+    // "&amp;" goes last: decoding it first would turn the escaped text
+    // "&amp;lt;" into "&lt;" and then into "<", decoding it twice.
     input
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod decode_html_entities_tests {
+    use super::decode_html_entities;
+
+    #[test]
+    fn an_escaped_entity_is_decoded_only_once() {
+        assert_eq!(decode_html_entities("a &lt;b&gt; &amp; c"), "a <b> & c");
+        assert_eq!(
+            decode_html_entities("write &amp;lt;div&amp;gt; for &amp;quot;"),
+            "write &lt;div&gt; for &quot;"
+        );
+        assert_eq!(
+            decode_html_entities("https://e.com/?a=1&amp;amp;b=2"),
+            "https://e.com/?a=1&amp;b=2"
+        );
+    }
 }
 
 fn collapse_whitespace(input: &str) -> String {
