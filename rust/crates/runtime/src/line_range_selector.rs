@@ -159,7 +159,10 @@ fn parse_single_range(range_str: &str) -> Result<LineRange, ParseError> {
             ));
         }
 
-        return Ok(LineRange::new(start, start + count - 1));
+        // A count that runs past usize::MAX still means "read to the end";
+        // plain addition overflows (a panic in debug builds, a wrapped,
+        // empty range in release builds).
+        return Ok(LineRange::new(start, start.saturating_add(count - 1)));
     }
 
     // Try "50-200" format (start-end)
@@ -213,7 +216,7 @@ fn merge_ranges(ranges: Vec<LineRange>) -> Vec<LineRange> {
     for range in ranges {
         if let Some(last) = merged.last_mut() {
             // If ranges overlap or are adjacent, merge them
-            if range.start_line <= last.end_line + 1 {
+            if range.start_line <= last.end_line.saturating_add(1) {
                 last.end_line = last.end_line.max(range.end_line);
             } else {
                 merged.push(range);
@@ -229,6 +232,32 @@ fn merge_ranges(ranges: Vec<LineRange>) -> Vec<LineRange> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_count_saturates_instead_of_overflowing() {
+        let max = usize::MAX;
+        assert_eq!(
+            parse_selector(&format!("2+{max}")).unwrap(),
+            LineRangeSelector::Lines(vec![LineRange::new(2, max)])
+        );
+        assert_eq!(
+            parse_selector(&format!("{max}+2")).unwrap(),
+            LineRangeSelector::Lines(vec![LineRange::new(max, max)])
+        );
+    }
+
+    #[test]
+    fn merging_a_range_that_ends_at_usize_max_does_not_overflow() {
+        let max = usize::MAX;
+        assert_eq!(
+            parse_selector(&format!("1-{max},5")).unwrap(),
+            LineRangeSelector::Lines(vec![LineRange::new(1, max)])
+        );
+        assert_eq!(
+            parse_selector(&format!("3+{max},10-20")).unwrap(),
+            LineRangeSelector::Lines(vec![LineRange::new(3, max)])
+        );
+    }
 
     #[test]
     fn test_parse_raw() {
