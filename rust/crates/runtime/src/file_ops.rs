@@ -1795,7 +1795,9 @@ mod tests {
         };
 
         assert_eq!(grep("files_with_matches", Some(true)).num_files, 1);
-        let path = file.to_string_lossy();
+        // grep reports canonical paths (`\\?\` on Windows), so compare with that form.
+        let shown = file.canonicalize().expect("file should canonicalize");
+        let path = shown.to_string_lossy();
         assert_eq!(
             grep("content", Some(true)).content.unwrap_or_default(),
             format!("{path}:1:struct Foo {{\n{path}:2:    bar: u8,\n{path}:3:}}")
