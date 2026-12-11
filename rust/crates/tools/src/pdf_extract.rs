@@ -152,6 +152,14 @@ fn is_newline_show_operator(trimmed: &str) -> bool {
 /// Pull the text from the first `(…)` group, handling escaped parens and
 /// common PDF escape sequences.
 fn extract_parenthesized_string(input: &str) -> Option<String> {
+    parse_parenthesized_string(input).map(|(text, _)| text)
+}
+
+/// Like [`extract_parenthesized_string`], also returning the byte index just
+/// past the closing paren, so a caller can continue after the string without
+/// re-scanning it (a re-scan that ignores escapes would mistake `\(` for an
+/// opening paren).
+fn parse_parenthesized_string(input: &str) -> Option<(String, usize)> {
     let open = input.find('(')?;
     let bytes = input.as_bytes();
     let mut depth = 0;
@@ -169,7 +177,7 @@ fn extract_parenthesized_string(input: &str) -> Option<String> {
             b')' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(result);
+                    return Some((result, i + 1));
                 }
                 result.push(')');
             }
@@ -227,21 +235,9 @@ fn extract_tj_array(input: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'(' {
             // Reconstruct the parenthesized string and extract it.
-            if let Some(s) = extract_parenthesized_string(&inner[i..]) {
+            if let Some((s, end)) = parse_parenthesized_string(&inner[i..]) {
                 result.push_str(&s);
-                // Skip past the closing paren.
-                let mut depth = 0u32;
-                for &b in &bytes[i..] {
-                    i += 1;
-                    if b == b'(' {
-                        depth += 1;
-                    } else if b == b')' {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                }
+                i += end;
                 continue;
             }
         }
@@ -449,6 +445,14 @@ mod tests {
 
         // then
         assert_eq!(text, "Hello World");
+    }
+
+    #[test]
+    fn tj_array_keeps_strings_after_an_escaped_open_paren() {
+        // `\(` inside a TJ string is a literal paren, not a nested string; it
+        // must not swallow the strings that follow it in the array.
+        assert_eq!(extract_tj_array(r"[ (f\(x) -120 ( = 1) ] TJ"), "f(x = 1");
+        assert_eq!(extract_tj_array(r"[ (a\)b) (c) ] TJ"), "a)bc");
     }
 
     #[test]
