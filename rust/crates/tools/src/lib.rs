@@ -3604,8 +3604,10 @@ fn build_http_client() -> Result<Client, String> {
 fn normalize_fetch_url(url: &str) -> Result<String, String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
     if parsed.scheme() == "http" {
+        // host_str() keeps the brackets around an IPv6 address, so the IPv6
+        // loopback is "[::1]", not "::1".
         let host = parsed.host_str().unwrap_or_default();
-        if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+        if host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
             let mut upgraded = parsed;
             upgraded
                 .set_scheme("https")
@@ -3614,6 +3616,26 @@ fn normalize_fetch_url(url: &str) -> Result<String, String> {
         }
     }
     Ok(parsed.to_string())
+}
+
+#[cfg(test)]
+mod normalize_fetch_url_tests {
+    use super::normalize_fetch_url;
+
+    #[test]
+    fn plain_http_to_a_loopback_host_is_not_upgraded() {
+        for url in [
+            "http://localhost:8080/a",
+            "http://127.0.0.1:8080/a",
+            "http://[::1]:8080/a",
+        ] {
+            assert_eq!(normalize_fetch_url(url).unwrap(), url);
+        }
+        assert_eq!(
+            normalize_fetch_url("http://example.com/a").unwrap(),
+            "https://example.com/a"
+        );
+    }
 }
 
 fn build_search_url(query: &str) -> Result<reqwest::Url, String> {
