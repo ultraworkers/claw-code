@@ -1221,15 +1221,41 @@ fn expand_braces(pattern: &str) -> Vec<String> {
     let Some(open) = pattern.find('{') else {
         return vec![pattern.to_owned()];
     };
-    let Some(close) = pattern[open..].find('}').map(|i| open + i) else {
+    // Find the `}` that closes this `{`, and the commas at this nesting
+    // level, so a group such as `{rs,{toml,md}}` splits into `rs` and
+    // `{toml,md}` instead of stopping at the inner `}`.
+    let mut depth = 0usize;
+    let mut close = None;
+    let mut commas = Vec::new();
+    for (offset, ch) in pattern[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + offset);
+                    break;
+                }
+            }
+            ',' if depth == 1 => commas.push(open + offset),
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
         // Unmatched brace — treat as literal.
         return vec![pattern.to_owned()];
     };
     let prefix = &pattern[..open];
     let suffix = &pattern[close + 1..];
-    let alternatives = &pattern[open + 1..close];
+    let mut start = open + 1;
+    let mut alternatives = Vec::with_capacity(commas.len() + 1);
+    for comma in commas {
+        alternatives.push(&pattern[start..comma]);
+        start = comma + 1;
+    }
+    alternatives.push(&pattern[start..close]);
     alternatives
-        .split(',')
+        .into_iter()
         .flat_map(|alt| expand_braces(&format!("{prefix}{alt}{suffix}")))
         .collect()
 }
@@ -1736,6 +1762,29 @@ mod tests {
     }
 
     #[test]
+    fn expand_braces_nested_groups() {
+        let mut result = expand_braces("src/*.{rs,{toml,md}}");
+        result.sort();
+        assert_eq!(result, vec!["src/*.md", "src/*.rs", "src/*.toml"]);
+
+        let mut result = expand_braces("{crates/{api,runtime},docs}/**/*.md");
+        result.sort();
+        assert_eq!(
+            result,
+            vec![
+                "crates/api/**/*.md",
+                "crates/runtime/**/*.md",
+                "docs/**/*.md"
+            ]
+        );
+    }
+
+    #[test]
+    fn expand_braces_unmatched_outer_group_is_literal() {
+        assert_eq!(expand_braces("foo.{a,{b}"), vec!["foo.{a,{b}"]);
+    }
+
+    #[test]
     fn expand_braces_unmatched() {
         assert_eq!(expand_braces("foo.{bar"), vec!["foo.{bar"]);
     }
@@ -1753,6 +1802,24 @@ mod tests {
         assert_eq!(
             result.num_files, 2,
             "should match .rs and .toml but not .txt"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_search_with_nested_braces_finds_files() {
+        let dir = temp_path("glob-nested-braces");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.join("b.toml"), "[package]").unwrap();
+        std::fs::write(dir.join("c.md"), "# c").unwrap();
+        std::fs::write(dir.join("d.txt"), "hello").unwrap();
+
+        let result = glob_search("*.{rs,{toml,md}}", Some(dir.to_str().unwrap()))
+            .expect("glob should succeed");
+        assert_eq!(
+            result.num_files, 3,
+            "should match .rs, .toml and .md but not .txt"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
