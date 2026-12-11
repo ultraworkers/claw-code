@@ -487,8 +487,15 @@ fn extract_tag_block(content: &str, tag: &str) -> Option<String> {
 fn strip_tag_block(content: &str, tag: &str) -> String {
     let start = format!("<{tag}>");
     let end = format!("</{tag}>");
-    if let (Some(start_index), Some(end_index_rel)) = (content.find(&start), content.find(&end)) {
-        let end_index = end_index_rel + end.len();
+    // Look for the closing tag only after the opening one: a stray closing tag
+    // earlier in the text used to be paired with it, keeping the block and
+    // repeating the text in between.
+    let Some(start_index) = content.find(&start) else {
+        return content.to_string();
+    };
+    let after_start = start_index + start.len();
+    if let Some(end_index_rel) = content[after_start..].find(&end) {
+        let end_index = after_start + end_index_rel + end.len();
         let mut stripped = String::new();
         stripped.push_str(&content[..start_index]);
         stripped.push_str(&content[end_index..]);
@@ -860,5 +867,17 @@ mod tests {
         ]);
         assert_eq!(pending.len(), 1);
         assert!(pending[0].contains("Next: update tests"));
+    }
+
+    #[test]
+    fn format_compact_summary_ignores_closing_tag_before_analysis_block() {
+        let summary = "Note: the tag </analysis> came up earlier.\n<analysis>scratch notes</analysis>\n<summary>Kept work</summary>";
+
+        let formatted = format_compact_summary(summary);
+
+        assert_eq!(
+            formatted,
+            "Note: the tag </analysis> came up earlier.\n\nSummary:\nKept work"
+        );
     }
 }
