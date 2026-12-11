@@ -435,9 +435,10 @@ fn extract_merge_conflicts(lines: &[&str]) -> Vec<ConflictBlock> {
                     break;
                 }
 
-                // Check for base marker (3-way)
+                // Check for base marker (3-way). The base section sits between
+                // ours and the separator, so a `|||||||` line in theirs is content.
                 if let Some(label) = extract_marker_label(current, BASE_PREFIX) {
-                    if base_line.is_none() {
+                    if base_line.is_none() && separator_line.is_none() {
                         base_line = Some(j + 1);
                         base_label = if label.is_empty() {
                             None
@@ -2389,6 +2390,26 @@ mod tests {
         assert!(text.contains("1 unresolved conflict"), "text: {}", text);
         assert!(text.contains("L3-7"), "missing L3-7: {}", text);
         assert!(text.contains("- ours = HEAD"), "wrong ours label: {}", text);
+    }
+
+    #[test]
+    fn read_with_selector_conflicts_ignores_base_marker_after_separator() {
+        let path = temp_path("conflicts-late-base.txt");
+        let content = "<<<<<<< HEAD\nours\n=======\n||||||| not a marker here\n>>>>>>> feat\ntail";
+        write_file(path.to_string_lossy().as_ref(), content).expect("write should succeed");
+
+        let output = super::read_file_with_selector(
+            path.to_string_lossy().as_ref(),
+            None,
+            None,
+            Some("conflicts"),
+        )
+        .expect("read with conflicts selector should succeed");
+
+        let text = &output.file.content;
+        assert!(text.contains("1 unresolved conflict"), "text: {}", text);
+        assert!(!text.contains("3-way"), "wrongly marked 3-way: {}", text);
+        assert!(!text.contains("- base ="), "wrong base label: {}", text);
     }
 
     #[test]
