@@ -32,7 +32,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
     let cases = [
         ScenarioCase {
             name: "streaming_text",
-            permission_mode: "read-only",
+            permission_mode: Some("read-only"),
             allowed_tools: None,
             stdin: None,
             prepare: prepare_noop,
@@ -42,7 +42,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "read_file_roundtrip",
-            permission_mode: "read-only",
+            permission_mode: Some("read-only"),
             allowed_tools: Some("read_file"),
             stdin: None,
             prepare: prepare_read_fixture,
@@ -52,7 +52,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "grep_chunk_assembly",
-            permission_mode: "read-only",
+            permission_mode: Some("read-only"),
             allowed_tools: Some("grep_search"),
             stdin: None,
             prepare: prepare_grep_fixture,
@@ -62,7 +62,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "write_file_allowed",
-            permission_mode: "workspace-write",
+            permission_mode: Some("workspace-write"),
             allowed_tools: Some("write_file"),
             stdin: None,
             prepare: prepare_noop,
@@ -72,7 +72,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "write_file_denied",
-            permission_mode: "read-only",
+            permission_mode: Some("read-only"),
             allowed_tools: Some("write_file"),
             stdin: None,
             prepare: prepare_noop,
@@ -82,7 +82,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "multi_tool_turn_roundtrip",
-            permission_mode: "read-only",
+            permission_mode: Some("read-only"),
             allowed_tools: Some("read_file,grep_search"),
             stdin: None,
             prepare: prepare_multi_tool_fixture,
@@ -92,7 +92,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "bash_stdout_roundtrip",
-            permission_mode: "danger-full-access",
+            permission_mode: Some("danger-full-access"),
             allowed_tools: Some("bash"),
             stdin: None,
             prepare: prepare_noop,
@@ -102,7 +102,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "bash_permission_prompt_approved",
-            permission_mode: "workspace-write",
+            permission_mode: Some("workspace-write"),
             allowed_tools: Some("bash"),
             stdin: Some("y\n"),
             prepare: prepare_noop,
@@ -112,7 +112,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "bash_permission_prompt_denied",
-            permission_mode: "workspace-write",
+            permission_mode: Some("workspace-write"),
             allowed_tools: Some("bash"),
             stdin: Some("n\n"),
             prepare: prepare_noop,
@@ -122,7 +122,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "plugin_tool_roundtrip",
-            permission_mode: "workspace-write",
+            permission_mode: Some("workspace-write"),
             allowed_tools: None,
             stdin: None,
             prepare: prepare_plugin_fixture,
@@ -132,7 +132,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "auto_compact_triggered",
-            permission_mode: "read-only",
+            permission_mode: Some("read-only"),
             allowed_tools: None,
             stdin: None,
             prepare: prepare_noop,
@@ -142,7 +142,7 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
         },
         ScenarioCase {
             name: "token_cost_reporting",
-            permission_mode: "read-only",
+            permission_mode: Some("read-only"),
             allowed_tools: None,
             stdin: None,
             prepare: prepare_noop,
@@ -250,26 +250,31 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
 
 #[test]
 fn explicit_default_requires_a_matching_user_grant_for_write() {
-    assert_user_write_policy("default", &["write_file"], true);
-    assert_user_write_policy("default", &["read_file"], false);
+    assert_user_write_policy(Some("default"), &["write_file"], true);
+    assert_user_write_policy(Some("default"), &["read_file"], false);
 }
 
 #[test]
 fn explicit_read_only_denies_user_allowed_write() {
-    assert_user_write_policy("read-only", &["write_file"], false);
+    assert_user_write_policy(Some("read-only"), &["write_file"], false);
 }
 
 #[test]
 fn explicit_plan_denies_user_allowed_write() {
-    assert_user_write_policy("plan", &["write_file"], false);
+    assert_user_write_policy(Some("plan"), &["write_file"], false);
 }
 
-fn assert_user_write_policy(permission_mode: &'static str, allow: &[&str], expect_write: bool) {
+#[test]
+fn project_plan_denies_user_allowed_write_without_cli_override() {
+    assert_user_write_policy(None, &["write_file"], false);
+}
+
+fn assert_user_write_policy(cli_mode: Option<&'static str>, allow: &[&str], expect_write: bool) {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should build");
     let server = runtime
         .block_on(MockAnthropicService::spawn())
         .expect("mock service should start");
-    let mut workspace = HarnessWorkspace::new(unique_temp_dir(permission_mode));
+    let mut workspace = HarnessWorkspace::new(unique_temp_dir(cli_mode.unwrap_or("project-plan")));
     // User .claw.json is resolved relative to the parent of CLAW_CONFIG_HOME.
     workspace.config_home = workspace.home.join(".claw");
     workspace.create().expect("workspace should exist");
@@ -281,13 +286,21 @@ fn assert_user_write_policy(permission_mode: &'static str, allow: &[&str], expec
         .to_string(),
     )
     .expect("write user settings");
+    if cli_mode.is_none() {
+        fs::create_dir_all(workspace.root.join(".claw")).expect("create project config");
+        fs::write(
+            workspace.root.join(".claw/settings.local.json"),
+            r#"{"permissions":{"defaultMode":"plan"}}"#,
+        )
+        .expect("write project plan settings");
+    }
     let case = ScenarioCase {
         name: if expect_write {
             "write_file_allowed"
         } else {
             "write_file_denied"
         },
-        permission_mode,
+        permission_mode: cli_mode,
         allowed_tools: Some("write_file"),
         stdin: None,
         prepare: prepare_noop,
@@ -301,13 +314,20 @@ fn assert_user_write_policy(permission_mode: &'static str, allow: &[&str], expec
     };
     let run = run_case(case, &workspace, &server.base_url());
     (case.assert)(&workspace, &run);
+    if cli_mode != Some("default") {
+        assert!(!run.stdout.contains("Permission approval required"));
+        assert!(run.response["tool_results"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("current mode is read-only"));
+    }
     fs::remove_dir_all(workspace.root).expect("cleanup workspace");
 }
 
 #[derive(Clone, Copy)]
 struct ScenarioCase {
     name: &'static str,
-    permission_mode: &'static str,
+    permission_mode: Option<&'static str>,
     allowed_tools: Option<&'static str>,
     stdin: Option<&'static str>,
     prepare: fn(&HarnessWorkspace),
@@ -376,14 +396,11 @@ fn run_case(case: ScenarioCase, workspace: &HarnessWorkspace, base_url: &str) ->
         .env("CLAW_CONFIG_HOME", &workspace.config_home)
         .env("HOME", &workspace.home)
         .env("NO_COLOR", "1")
-        .args([
-            "--model",
-            "sonnet",
-            "--permission-mode",
-            case.permission_mode,
-            "--output-format=json",
-        ]);
+        .args(["--model", "sonnet", "--output-format=json"]);
 
+    if let Some(mode) = case.permission_mode {
+        command.args(["--permission-mode", mode]);
+    }
     if let Some(allowed_tools) = case.allowed_tools {
         command.args(["--allowedTools", allowed_tools]);
     }
