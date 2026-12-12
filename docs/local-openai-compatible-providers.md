@@ -520,6 +520,33 @@ curl -sS "https://api.atlara.ai/v1/models"   -H "Authorization: Bearer $ATLARA_A
 
 See the [Atlara API docs](https://cloud.atlara.ai/docs) for setup details; keys are created in the [Atlara dashboard](https://cloud.atlara.ai).
 
+## airub
+
+[airub](https://airub.ru) is an API gateway available from Russia: one API key for GPT, Claude, Gemini, Grok and other models, paid in roubles. It provides an OpenAI-compatible API at `https://api.airub.ru/v1` (plus an Anthropic Messages endpoint at `https://api.airub.ru` without `/v1`). Set `OPENAI_BASE_URL` to `https://api.airub.ru/v1` and `OPENAI_API_KEY` to your airub key (`sk-airub-...`).
+
+```bash
+export AIRUB_API_KEY="sk-airub-..."
+export OPENAI_BASE_URL="https://api.airub.ru/v1"
+export OPENAI_API_KEY="$AIRUB_API_KEY"
+claw --model "local/claude-sonnet-5-5" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+airub ids are bare names without a vendor prefix (`claude-sonnet-5-5`, `gpt-5.4-mini`, `grok-4.7`). Put `local/` in front of every one: the hatch selects the OpenAI-compatible transport and is removed, so the id goes out unchanged. Without it, a bare `claude-` id picks the native Anthropic route and a bare `grok-` id goes to xAI.
+
+Claw talks to these routes through `/chat/completions`. `gpt-5.4` is served only through `/v1/responses`, and `gpt-6.2-astra` calls tools only through `/v1/responses`, so pick another model for Claw.
+
+Claw asks for up to 64,000 output tokens on these routes, or 32,000 when the id contains `opus`.
+
+`GET /v1/models` requires your API key and lists the available model ids:
+
+```bash
+curl -sS "https://api.airub.ru/v1/models" \
+  -H "Authorization: Bearer $AIRUB_API_KEY" \
+  | jq -r '.data[].id'
+```
+
+See the [airub docs](https://airub.ru/docs) (in Russian) for setup details; keys are created in the airub account, and per-model rates are on the [models page](https://airub.ru/models).
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
