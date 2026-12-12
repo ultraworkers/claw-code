@@ -506,7 +506,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides `offset`/`limit`): `50` single line, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Without `selector`, `offset` (0-based) and `limit` pick the lines; with neither, the whole file is read.",
+            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides `offset`/`limit`): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, `offset` (0-based) and `limit` pick the lines; with neither, the whole file is read.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -2573,15 +2573,20 @@ fn branch_divergence_output(
 #[allow(clippy::needless_pass_by_value)]
 fn run_read_file(input: ReadFileInput) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
+    let selector = input.selector.as_deref();
+    let (offset, limit, selector) = match selector.and_then(|s| s.strip_prefix(':')) {
+        Some("") => return Err("missing selector after ':'".into()),
+        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
+            let start = s.parse::<usize>().map_err(|e| e.to_string())?;
+            let offset = start.checked_sub(1).ok_or("line numbers start at 1")?;
+            (Some(offset), None, None)
+        }
+        Some(s) => (None, None, Some(s)),
+        None => (input.offset, input.limit, selector),
+    };
     to_pretty_json(
-        read_file_in_workspace_with_selector(
-            &input.path,
-            input.offset,
-            input.limit,
-            input.selector.as_deref(),
-            &workspace,
-        )
-        .map_err(io_to_string)?,
+        read_file_in_workspace_with_selector(&input.path, offset, limit, selector, &workspace)
+            .map_err(io_to_string)?,
     )
 }
 
@@ -11219,28 +11224,31 @@ printf 'pwsh:%s' "$1"
         std::env::set_current_dir(&root).expect("set cwd");
 
         let registry = read_only_registry();
-        let result = registry.execute(
-            "read_file",
-            &json!({
-                "path": file.display().to_string(),
-                "selector": "2-4"
-            }),
-        );
-        assert!(
-            result.is_ok(),
-            "read_file with selector should succeed: {result:?}"
-        );
-
-        // Verify the output contains the expected lines
-        let output: serde_json::Value =
-            serde_json::from_str(&result.unwrap()).expect("json output");
-        let content = output["file"]["content"].as_str().expect("content field");
-        assert!(content.contains("line2"));
-        assert!(content.contains("line3"));
-        assert!(content.contains("line4"));
-
+        let read = |selector: &str| {
+            registry.execute(
+                "read_file",
+                &json!({"path": file, "selector": selector, "offset": 4, "limit": 1}),
+            )
+        };
+        let cases = [
+            ("2", "line2"),
+            ("2-4", "line2\nline3\nline4"),
+            (":2-4", "line2\nline3\nline4"),
+            (":2+3", "line2\nline3\nline4"),
+            (":2", "line2\nline3\nline4\nline5"),
+            (":raw", "line1\nline2\nline3\nline4\nline5"),
+        ];
+        let results = cases.map(|(selector, expected)| (selector, expected, read(selector)));
+        let invalid = [":", ":0"].map(read);
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         let _ = fs::remove_dir_all(root);
+
+        for (selector, expected, result) in results {
+            let output: serde_json::Value =
+                serde_json::from_str(&result.expect(selector)).expect("json");
+            assert_eq!(output["file"]["content"], expected, "{selector}");
+        }
+        assert!(invalid.iter().all(Result::is_err));
     }
 
     #[test]
