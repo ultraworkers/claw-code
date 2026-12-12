@@ -745,7 +745,7 @@ fn to_crlf(text: &str) -> String {
 
 /// Expands a glob pattern and returns matching filenames.
 pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOutput> {
-    glob_search_impl(pattern, path, None)
+    glob_search_impl(pattern, path, None, true)
 }
 
 /// `*` and `?` stay inside one path component, as in a shell or ripgrep, so
@@ -760,6 +760,7 @@ fn glob_search_impl(
     pattern: &str,
     path: Option<&str>,
     workspace_root: Option<&Path>,
+    include_hidden: bool,
 ) -> io::Result<GlobSearchOutput> {
     let started = Instant::now();
     let base_dir = path
@@ -806,9 +807,13 @@ fn glob_search_impl(
                 .unwrap_or_else(|_| walk_root.clone());
             validate_workspace_boundary(&canonical_walk_root, root)?;
         }
-        let entries = WalkDir::new(walk_root)
-            .into_iter()
-            .filter_entry(|entry| !should_skip_glob_dir(entry));
+        // Explicit roots are searchable; prune hidden descendants before sorting and capping.
+        let entries = WalkDir::new(walk_root).into_iter().filter_entry(|entry| {
+            !should_skip_glob_dir(entry)
+                && (include_hidden
+                    || entry.depth() == 0
+                    || !entry.file_name().as_encoded_bytes().starts_with(b"."))
+        });
         for entry in entries.flatten() {
             let candidate = entry.path();
             if entry.file_type().is_file()
@@ -1291,8 +1296,9 @@ pub fn glob_search_in_workspace(
     pattern: &str,
     path: Option<&str>,
     workspace_root: &Path,
+    include_hidden: bool,
 ) -> io::Result<GlobSearchOutput> {
-    glob_search_impl(pattern, path, Some(workspace_root))
+    glob_search_impl(pattern, path, Some(workspace_root), include_hidden)
 }
 
 /// Search file contents with workspace boundary enforcement.

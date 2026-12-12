@@ -552,12 +552,13 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "glob_search",
-            description: "Find files by glob pattern.",
+            description: "Find files by glob pattern. Set `hidden` to false to skip dotfiles and dot directories below the search root (default: true).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string" },
-                    "path": { "type": "string" }
+                    "path": { "type": "string" },
+                    "hidden": { "type": "boolean" }
                 },
                 "required": ["pattern"],
                 "additionalProperties": false
@@ -2619,8 +2620,13 @@ fn run_edit_file(input: EditFileInput) -> Result<String, String> {
 fn run_glob_search(input: GlobSearchInputValue) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
     to_pretty_json(
-        glob_search_in_workspace(&input.pattern, input.path.as_deref(), &workspace)
-            .map_err(io_to_string)?,
+        glob_search_in_workspace(
+            &input.pattern,
+            input.path.as_deref(),
+            &workspace,
+            input.hidden.unwrap_or(true),
+        )
+        .map_err(io_to_string)?,
     )
 }
 
@@ -2926,6 +2932,7 @@ struct EditFileInput {
 struct GlobSearchInputValue {
     pattern: String,
     path: Option<String>,
+    hidden: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -10530,6 +10537,46 @@ mod tests {
 
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn given_glob_search_schema_then_hidden_is_optional_boolean() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "glob_search")
+            .expect("glob_search");
+        assert_eq!(spec.input_schema["properties"]["hidden"]["type"], "boolean");
+        assert_eq!(spec.input_schema["required"], json!(["pattern"]));
+    }
+
+    #[test]
+    fn given_hidden_entries_when_glob_search_then_hidden_controls_traversal() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = std::env::current_dir()
+            .unwrap()
+            .join(temp_path("hidden").file_name().unwrap());
+        fs::create_dir_all(path.join(".private")).unwrap();
+        for name in ["visible.rs", ".hidden.rs", ".private/nested.rs"] {
+            fs::write(path.join(name), "").unwrap();
+        }
+        let search = |input| {
+            let result = execute_tool("glob_search", &input).unwrap();
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        let mut input = json!({"pattern": "**/*.rs", "path": path});
+        assert_eq!(search(input.clone())["numFiles"], 3);
+        input["hidden"] = json!(true);
+        assert_eq!(search(input.clone())["numFiles"], 3);
+        input["hidden"] = json!(false);
+        let filtered = search(input);
+        fs::remove_dir_all(path).unwrap();
+        assert_eq!(filtered["numFiles"], 1);
+        assert!(filtered["filenames"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("visible.rs"));
     }
 
     #[test]
