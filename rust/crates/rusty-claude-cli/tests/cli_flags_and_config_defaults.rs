@@ -162,6 +162,50 @@ fn project_settings_cannot_override_user_grants_3414() {
 }
 
 #[test]
+fn project_read_only_and_reviewed_grants_migrate_to_local_settings_3414() {
+    let root = unique_temp_dir("permission-migration");
+    let project = root.join("project");
+    let home = root.join("home/.claw");
+    fs::create_dir_all(project.join(".claw")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let shared = project.join(".claw/settings.json");
+    fs::write(
+        &shared,
+        r#"{"permissions":{"defaultMode":"read-only","allow":["Read","bash(*)"],"deny":["Edit"],"ask":["Write"]}}"#,
+    )
+    .unwrap();
+    let before = permission_snapshot(&project, &home, "status");
+    assert_eq!(before["permission_mode"], "workspace-write");
+    assert_eq!(before["permission_mode_source"], "default");
+    let config = permission_snapshot(&project, &home, "config");
+    let permissions: Value =
+        serde_json::from_str(config["merged"]["permissions"].as_str().unwrap()).unwrap();
+    assert_eq!(permissions, json!({"deny":["Edit"],"ask":["Write"]}));
+
+    fs::write(
+        &shared,
+        r#"{"permissions":{"deny":["Edit"],"ask":["Write"]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".claw/settings.local.json"),
+        r#"{"permissions":{"defaultMode":"read-only","allow":["Read"]}}"#,
+    )
+    .unwrap();
+    let after = permission_snapshot(&project, &home, "status");
+    assert_eq!(after["permission_mode"], "read-only");
+    assert_eq!(after["permission_mode_source"], "config");
+    let config = permission_snapshot(&project, &home, "config");
+    let permissions: Value =
+        serde_json::from_str(config["merged"]["permissions"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        permissions,
+        json!({"defaultMode":"read-only","allow":["Read"],"deny":["Edit"],"ask":["Write"]})
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_settings_legacy_mode_is_ignored_but_local_mode_applies_3414() {
     let root = unique_temp_dir("legacy-project-mode");
     let project = root.join("project");
