@@ -2797,7 +2797,9 @@ fn classify_powershell_permission(command: &str) -> PermissionMode {
 /// Extract the path argument from a `PowerShell` command.
 fn extract_powershell_path(command: &str) -> Option<String> {
     // Look for -Path parameter
-    if let Some(idx) = command.to_lowercase().find("-path") {
+    // ASCII-only lowercasing keeps byte offsets aligned with `command`; full Unicode
+    // lowercasing can change a character's UTF-8 length and shift `idx`.
+    if let Some(idx) = command.to_ascii_lowercase().find("-path") {
         let after_path = &command[idx + 5..];
         let path = after_path.split_whitespace().next()?;
         return Some(path.trim_matches('"').trim_matches('\'').to_string());
@@ -10859,6 +10861,26 @@ mod tests {
 
         let error = result.expect_err("timed out REPL execution should fail");
         assert!(error.contains("REPL execution exceeded timeout of 10 ms"));
+    }
+
+    #[test]
+    fn powershell_path_lookup_ignores_unicode_lowercase_length_changes() {
+        // `İ` is 2 bytes but lowercases to 3, so a lowercased copy of the command
+        // used to put `-path` later than it is in the original string and the
+        // parent-directory path after it was cut down to `./secret`.
+        let command = "Get-Content \u{130}\u{130} -Path ../secret";
+        assert_eq!(
+            super::extract_powershell_path(command).as_deref(),
+            Some("../secret")
+        );
+        assert_eq!(
+            super::classify_powershell_permission(command),
+            PermissionMode::DangerFullAccess
+        );
+        assert_eq!(
+            super::classify_powershell_permission("Get-Content notes.txt -Path docs/readme.md"),
+            PermissionMode::WorkspaceWrite
+        );
     }
 
     #[test]
