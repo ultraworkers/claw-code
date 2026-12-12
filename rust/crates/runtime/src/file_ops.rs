@@ -248,7 +248,7 @@ pub struct GrepSearchInput {
     pub context: Option<usize>,
     #[serde(rename = "-n")]
     pub line_numbers: Option<bool>,
-    #[serde(rename = "-i")]
+    #[serde(rename = "-i", alias = "i")]
     pub case_insensitive: Option<bool>,
     #[serde(rename = "type")]
     pub file_type: Option<String>,

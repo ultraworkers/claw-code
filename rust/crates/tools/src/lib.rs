@@ -566,7 +566,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "grep_search",
-            description: "Search file contents with a regex pattern.",
+            description: "Search file contents with a regex pattern. Set `i` or `-i` to true for case-insensitive matching.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -580,6 +580,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "context": { "type": "integer", "minimum": 0 },
                     "-n": { "type": "boolean" },
                     "-i": { "type": "boolean" },
+                    "i": { "type": "boolean" },
                     "type": { "type": "string" },
                     "head_limit": { "type": "integer", "minimum": 1 },
                     "offset": { "type": "integer", "minimum": 0 },
@@ -7343,6 +7344,35 @@ mod tests {
             spec.input_schema["properties"]["format"]["enum"],
             json!(["patch", "stat", "metadata"])
         );
+    }
+
+    #[test]
+    fn given_grep_search_when_using_i_then_matches_case_insensitively() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for (flag, enabled, expected) in [("-i", true, 1), ("i", false, 0), ("i", true, 1)] {
+            let input = json!({
+                "path": "Cargo.toml",
+                "pattern": r"^\[PACKAGE\]$",
+                (flag): enabled
+            });
+            let result = registry.execute("grep_search", &input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+            assert_eq!(output["numFiles"], expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_case_flags() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        for flag in ["-i", "i"] {
+            assert_eq!(spec.input_schema["properties"][flag]["type"], "boolean");
+        }
     }
 
     #[test]
