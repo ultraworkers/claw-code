@@ -2608,10 +2608,23 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
             (input.offset, limit, selector)
         }
     };
-    to_pretty_json(
+    let mut output =
         read_file_in_workspace_with_selector(&input.path, offset, limit, selector, &workspace)
-            .map_err(io_to_string)?,
-    )
+            .map_err(io_to_string)?;
+    // Only a summary budget that shortened the requested page needs a recovery hint.
+    if input.selector.is_none() && limit != input.limit {
+        let file = &output.file;
+        let end = file.start_line - 1 + file.num_lines;
+        if end < file.total_lines {
+            output.truncation_footer = Some(format!(
+                "[Showing lines {}-{end} of {}; re-read with selector \":{}\" to continue]",
+                file.start_line,
+                file.total_lines,
+                end + 1
+            ));
+        }
+    }
+    to_pretty_json(output)
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -11509,10 +11522,10 @@ printf 'pwsh:%s' "$1"
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let registry = read_only_registry();
-        let read = |limit: Option<usize>| {
+        let read = |offset: usize, limit: Option<usize>| {
             let result = registry.execute(
                 "read_file",
-                &json!({"path": "Cargo.toml", "offset": 1, "limit": limit, "maxSummaryLines": 2}),
+                &json!({"path": "Cargo.toml", "offset": offset, "limit": limit, "maxSummaryLines": 2}),
             ).unwrap();
             serde_json::from_str::<serde_json::Value>(&result).unwrap()
         };
@@ -11523,8 +11536,17 @@ printf 'pwsh:%s' "$1"
                 &json!({"path": "Cargo.toml", "maxSummaryLines": 0})
             )
             .is_err());
-        for (limit, count) in [(None, 2), (Some(4), 2), (Some(1), 1)] {
-            let output = read(limit);
+        let total = source.lines().count();
+        let footer =
+            format!("[Showing lines 2-3 of {total}; re-read with selector \":4\" to continue]");
+        for (limit, count, hint) in [
+            (None, 2, Some(footer.as_str())),
+            (Some(4), 2, Some(footer.as_str())),
+            (Some(2), 2, None),
+            (Some(1), 1, None),
+        ] {
+            let output = read(1, limit);
+            assert_eq!(output["truncationFooter"].as_str(), hint);
             assert_eq!(
                 output["file"]["content"],
                 source
@@ -11534,8 +11556,9 @@ printf 'pwsh:%s' "$1"
                     .collect::<Vec<_>>()
                     .join("\n")
             );
-            assert_eq!(output["file"]["totalLines"], source.lines().count());
+            assert_eq!(output["file"]["totalLines"], total);
         }
+        assert!(read(total - 2, None).get("truncationFooter").is_none());
     }
 
     #[test]
@@ -11574,6 +11597,7 @@ printf 'pwsh:%s' "$1"
             let output: serde_json::Value =
                 serde_json::from_str(&result.expect(selector)).expect("json");
             assert_eq!(output["file"]["content"], expected, "{selector}");
+            assert!(output.get("truncationFooter").is_none(), "{selector}");
         }
         assert!(invalid.iter().all(Result::is_err));
     }
