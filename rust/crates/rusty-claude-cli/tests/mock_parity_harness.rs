@@ -255,6 +255,24 @@ fn explicit_default_requires_a_matching_user_grant_for_write() {
 }
 
 #[test]
+fn explicit_read_only_denies_user_allowed_bash_without_prompt() {
+    let case = ScenarioCase {
+        name: "bash_permission_prompt_denied",
+        permission_mode: Some("read-only"),
+        allowed_tools: Some("bash"),
+        stdin: None,
+        prepare: prepare_noop,
+        assert: |_, run| {
+            assert_eq!(run.response["tool_uses"][0]["name"], "bash");
+            assert_eq!(run.response["tool_results"][0]["is_error"], true);
+        },
+        extra_env: None,
+        resume_session: None,
+    };
+    assert_user_policy(case, &["bash"]);
+}
+
+#[test]
 fn explicit_read_only_denies_user_allowed_write() {
     assert_user_write_policy(Some("read-only"), &["write_file"], false);
 }
@@ -270,6 +288,29 @@ fn project_plan_denies_user_allowed_write_without_cli_override() {
 }
 
 fn assert_user_write_policy(cli_mode: Option<&'static str>, allow: &[&str], expect_write: bool) {
+    let case = ScenarioCase {
+        name: if expect_write {
+            "write_file_allowed"
+        } else {
+            "write_file_denied"
+        },
+        permission_mode: cli_mode,
+        allowed_tools: Some("write_file"),
+        stdin: None,
+        prepare: prepare_noop,
+        assert: if expect_write {
+            assert_write_file_allowed
+        } else {
+            assert_write_file_denied
+        },
+        extra_env: None,
+        resume_session: None,
+    };
+    assert_user_policy(case, allow);
+}
+
+fn assert_user_policy(case: ScenarioCase, allow: &[&str]) {
+    let cli_mode = case.permission_mode;
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should build");
     let server = runtime
         .block_on(MockAnthropicService::spawn())
@@ -294,24 +335,6 @@ fn assert_user_write_policy(cli_mode: Option<&'static str>, allow: &[&str], expe
         )
         .expect("write project plan settings");
     }
-    let case = ScenarioCase {
-        name: if expect_write {
-            "write_file_allowed"
-        } else {
-            "write_file_denied"
-        },
-        permission_mode: cli_mode,
-        allowed_tools: Some("write_file"),
-        stdin: None,
-        prepare: prepare_noop,
-        assert: if expect_write {
-            assert_write_file_allowed
-        } else {
-            assert_write_file_denied
-        },
-        extra_env: None,
-        resume_session: None,
-    };
     let run = run_case(case, &workspace, &server.base_url());
     (case.assert)(&workspace, &run);
     if cli_mode != Some("default") {
