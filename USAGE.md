@@ -584,13 +584,31 @@ Useful interactive commands include `/help`, `/status`, `/cost`, `/config`, `/se
 
 Runtime config is loaded in this order, with later entries overriding earlier ones:
 
-1. `~/.claw.json`
-2. `~/.config/claw/settings.json`
+1. `~/.claw.json` (when `CLAW_CONFIG_HOME` is set, `.claw.json` in the parent directory of `CLAW_CONFIG_HOME`)
+2. `~/.claw/settings.json` (or `$CLAW_CONFIG_HOME/settings.json` when set)
 3. `<repo>/.claw.json`
 4. `<repo>/.claw/settings.json`
 5. `<repo>/.claw/settings.local.json`
 
 The list is also the precedence chain: project-local settings override project settings, project settings override the legacy project `.claw.json`, and project files override user files. `claw --output-format json config` includes each discovered file's `precedence_rank`, `wins_for_keys`, and `shadowed_keys` so automation can see which file controls each effective key without reimplementing the merge order.
+
+## Migrating project MCP servers
+
+`claw` ignores the entire `mcpServers` block in `<repo>/.claw.json` and
+`<repo>/.claw/settings.json` before validation and merging. Project entries
+cannot override user servers and do not count as invalid servers. There is no
+project approval prompt, and stdio commands can run during tool discovery.
+
+Review each command, argument, environment variable, and remote URL before
+moving trusted entries under `mcpServers` in one of these files:
+
+- **All projects:** `~/.claw/settings.json` (or `$CLAW_CONFIG_HOME/settings.json`).
+- **This checkout only:** `<repo>/.claw/settings.local.json`. Keep this file
+  out of version control. Local entries override user entries with the same name.
+
+Run `claw mcp --output-format json` to verify the resulting server list.
+To see which project files had `mcpServers` ignored, check `warnings` in
+`claw --output-format json config`.
 
 ## MCP server validation
 

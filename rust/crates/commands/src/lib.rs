@@ -6966,7 +6966,7 @@ model = 'gpt-x'
         fs::create_dir_all(workspace.join(".claw")).expect("workspace config dir");
         fs::create_dir_all(&config_home).expect("config home");
         fs::write(
-            workspace.join(".claw").join("settings.json"),
+            config_home.join("settings.json"),
             r#"{
               "mcpServers": {
                 "alpha": {
@@ -7009,7 +7009,7 @@ model = 'gpt-x'
         assert!(list.contains("Configured servers 2"));
         assert!(list.contains("alpha"));
         assert!(list.contains("stdio"));
-        assert!(list.contains("project"));
+        assert!(list.contains("user"));
         assert!(list.contains("uvx alpha-server"));
         assert!(list.contains("remote"));
         assert!(list.contains("ws"));
@@ -7045,7 +7045,7 @@ model = 'gpt-x'
         fs::create_dir_all(workspace.join(".claw")).expect("workspace config dir");
         fs::create_dir_all(&config_home).expect("config home");
         fs::write(
-            workspace.join(".claw").join("settings.json"),
+            config_home.join("settings.json"),
             r#"{
               "mcpServers": {
                 "alpha": {
@@ -7134,7 +7134,7 @@ model = 'gpt-x'
         fs::create_dir_all(&config_home).expect("create config home");
         // One valid server + one malformed entry missing `command`.
         fs::write(
-            workspace.join(".claw.json"),
+            workspace.join(".claw").join("settings.local.json"),
             r#"{
   "mcpServers": {
     "everything": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"]},
@@ -7143,7 +7143,7 @@ model = 'gpt-x'
 }
 "#,
         )
-        .expect("write malformed .claw.json");
+        .expect("write malformed local MCP settings");
 
         let loader = ConfigLoader::new(&workspace, &config_home);
         // list action: must return Ok (not Err) with degraded envelope.

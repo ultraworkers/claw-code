@@ -16638,10 +16638,10 @@ mod tests {
         let root = temp_dir();
         let cwd = root.join("project-with-malformed-mcp-for-plugins");
         let config_home = root.join("config-home");
-        std::fs::create_dir_all(&cwd).expect("project dir should exist");
+        std::fs::create_dir_all(cwd.join(".claw")).expect("local config dir should exist");
         std::fs::create_dir_all(&config_home).expect("config home should exist");
         std::fs::write(
-            cwd.join(".claw.json"),
+            cwd.join(".claw").join("settings.local.json"),
             r#"{
   "mcpServers": {
     "missing-command": {"args": ["arg-only-no-command"]}
@@ -16649,7 +16649,7 @@ mod tests {
 }
 "#,
         )
-        .expect("write malformed .claw.json");
+        .expect("write malformed local MCP settings");
 
         let previous_config_home = std::env::var("CLAW_CONFIG_HOME").ok();
         std::env::set_var("CLAW_CONFIG_HOME", &config_home);
@@ -16693,18 +16693,18 @@ mod tests {
         let _guard = env_lock();
         let root = temp_dir();
         let cwd = root.join("project-with-malformed-mcp");
-        std::fs::create_dir_all(&cwd).expect("project dir should exist");
+        std::fs::create_dir_all(cwd.join(".claw")).expect("local config dir should exist");
         // Top-level `mcpServers` shape errors still degrade through the
         // config_load_error path; per-server errors are handled by the #440
         // MCP validation summary instead.
         std::fs::write(
-            cwd.join(".claw.json"),
+            cwd.join(".claw").join("settings.local.json"),
             r#"{
   "mcpServers": "not-an-object"
 }
 "#,
         )
-        .expect("write malformed .claw.json");
+        .expect("write malformed local MCP settings");
 
         let context = with_current_dir(&cwd, || {
             super::status_context(None)
