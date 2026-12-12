@@ -900,7 +900,7 @@ fn grep_search_impl(
             let canonical_file = file_path.canonicalize()?;
             validate_workspace_boundary(&canonical_file, root)?;
         }
-        if !matches_optional_filters(&file_path, glob_filter.as_ref(), file_type) {
+        if !matches_optional_filters(&file_path, &base_path, glob_filter.as_ref(), file_type) {
             continue;
         }
 
@@ -1131,12 +1131,20 @@ fn collect_search_files(base_path: &Path) -> io::Result<Vec<PathBuf>> {
 
 fn matches_optional_filters(
     path: &Path,
+    base_path: &Path,
     glob_filter: Option<&Pattern>,
     file_type: Option<&str>,
 ) -> bool {
     if let Some(glob_filter) = glob_filter {
         let path_string = path.to_string_lossy();
-        if !glob_filter.matches(&path_string) && !glob_filter.matches_path(path) {
+        // Files are collected as absolute paths, so a directory-qualified
+        // filter such as `src/*.rs` also has to be tried against the path
+        // relative to the search root, or it never matches.
+        let relative_match = path
+            .strip_prefix(base_path)
+            .is_ok_and(|relative| glob_filter.matches_path(relative));
+        if !glob_filter.matches(&path_string) && !glob_filter.matches_path(path) && !relative_match
+        {
             return false;
         }
     }
@@ -1845,6 +1853,60 @@ mod tests {
             lines(grep(Some(usize::MAX), None)),
             vec!["hit two", "hit three", "four", "five"]
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grep_glob_filter_matches_paths_relative_to_search_root() {
+        let dir = temp_path("grep-relative-glob");
+        std::fs::create_dir_all(dir.join("src/nested")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "needle").unwrap();
+        std::fs::write(dir.join("src/nested/mod.rs"), "needle").unwrap();
+        std::fs::write(dir.join("tests/it.rs"), "needle").unwrap();
+        let grep = |glob: &str| {
+            let mut filenames = grep_search(&GrepSearchInput {
+                pattern: String::from("needle"),
+                path: Some(dir.to_string_lossy().into_owned()),
+                glob: Some(String::from(glob)),
+                output_mode: Some(String::from("files_with_matches")),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: None,
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline: None,
+            })
+            .expect("grep should succeed")
+            .filenames;
+            filenames.sort();
+            filenames
+        };
+
+        let filenames = grep("src/*.rs");
+        assert!(
+            filenames
+                .iter()
+                .any(|f| Path::new(f).ends_with("src/lib.rs")),
+            "{filenames:?}"
+        );
+        assert!(
+            !filenames
+                .iter()
+                .any(|f| Path::new(f).ends_with("tests/it.rs")),
+            "{filenames:?}"
+        );
+
+        let filenames = grep("src/**/*.rs");
+        assert_eq!(filenames.len(), 2, "{filenames:?}");
+
+        // Basename filters keep working.
+        assert_eq!(grep("*.rs").len(), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
