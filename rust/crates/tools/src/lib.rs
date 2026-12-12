@@ -506,13 +506,17 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides `offset`/`limit`/`maxSummaryLines`): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, start at `offset` (0-based, default 0) and read to the end unless capped by `limit` or `maxSummaryLines`.",
+            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides pagination and summary caps): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, start at `offset` (0-based, default 0) and read to the end unless capped by `limit`, `maxSummaryLines` or `maxSummaryBytes`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "offset": { "type": "integer", "minimum": 0 },
                     "limit": { "type": "integer", "minimum": 1 },
+                    "maxSummaryBytes": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Cap the returned page in UTF-8 bytes without splitting a character. Ignored with an explicit selector."
+                    },
                     "maxSummaryLines": {
                         "type": "integer", "minimum": 1,
                         "description": "Cap lines after offset when no selector is provided. The smaller of this and limit wins."
@@ -2611,6 +2615,23 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
     let mut output =
         read_file_in_workspace_with_selector(&input.path, offset, limit, selector, &workspace)
             .map_err(io_to_string)?;
+    if let Some(bytes) = input.max_summary_bytes.filter(|_| input.selector.is_none()) {
+        let file = &mut output.file;
+        if file.content.len() > bytes.get() {
+            file.content
+                .truncate(file.content.floor_char_boundary(bytes.get()));
+            // Resume at the first incomplete line, even if no character fit.
+            let complete = file.content.matches('\n').count();
+            file.num_lines =
+                complete + usize::from(!file.content.is_empty() && !file.content.ends_with('\n'));
+            output.truncation_footer =
+                Some(format!(
+                "[Showing {} bytes from line {} of {}; re-read with selector \":{}\" to continue]",
+                file.content.len(), file.start_line, file.total_lines, file.start_line + complete
+            ));
+            return to_pretty_json(output);
+        }
+    }
     // Only a summary budget that shortened the requested page needs a recovery hint.
     if input.selector.is_none() && limit != input.limit {
         let file = &output.file;
@@ -2948,6 +2969,8 @@ struct ReadFileInput {
     limit: Option<usize>,
     #[serde(rename = "maxSummaryLines")]
     max_summary_lines: Option<std::num::NonZeroUsize>,
+    #[serde(rename = "maxSummaryBytes")]
+    max_summary_bytes: Option<std::num::NonZeroUsize>,
     selector: Option<String>,
 }
 
@@ -11514,6 +11537,52 @@ printf 'pwsh:%s' "$1"
 
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn given_read_file_max_summary_bytes_then_cap_page_at_utf8_boundary() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        use std::io::Write as _;
+        let path = format!("read-byte-budget-{}.txt", std::process::id());
+        fs::File::create_new(&path)
+            .unwrap()
+            .write_all("skip\nab\néx\nlast".as_bytes())
+            .unwrap();
+        let read = |bytes: usize, selector: Option<&str>| {
+            registry.execute(
+                "read_file",
+                &json!({"path": path, "offset": 1, "limit": 2, "maxSummaryBytes": bytes, "selector": selector}),
+            )
+        };
+        let outputs = [1, 4, 5, 6].map(|bytes| {
+            serde_json::from_str::<serde_json::Value>(&read(bytes, None).unwrap()).unwrap()
+        });
+        let raw = read(1, Some(":raw")).unwrap();
+        let zero = read(0, None);
+        fs::remove_file(path).unwrap();
+        for (output, (content, lines, resume)) in outputs.iter().zip([
+            ("a", 1, 2),
+            ("ab\n", 1, 3),
+            ("ab\né", 2, 3),
+            ("ab\néx", 2, 0),
+        ]) {
+            assert_eq!(output["file"]["content"], content);
+            assert_eq!(output["file"]["numLines"], lines);
+            assert_eq!(output["file"]["totalLines"], 4);
+            if resume == 0 {
+                assert!(output.get("truncationFooter").is_none());
+            } else {
+                assert!(output["truncationFooter"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("\":{resume}\"")));
+            }
+        }
+        assert!(raw.contains("last"));
+        assert!(zero.is_err());
     }
 
     #[test]
