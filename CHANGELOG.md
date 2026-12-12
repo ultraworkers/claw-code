@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.27] - 2026-12-12
+
+### Fixed
+
+- agents: TOML string values are read when written without spaces around =, with a trailing comment, as literal strings, or with escapes (#3472)
+- PDF extraction: literal strings decode \b, \f and backslash line continuations (#3473)
+- WebFetch: numeric character references such as &#039; and &#x27; in fetched HTML are decoded (#3474)
+
 ## [0.1.26] - 2026-12-12
 
 ### Fixed
