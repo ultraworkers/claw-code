@@ -4035,6 +4035,16 @@ mod tests {
 
     #[test]
     fn identical_permission_grants_require_local_not_shared_settings_3414() {
+        use crate::permissions::{PermissionMode, PermissionOutcome, PermissionPolicy};
+
+        // Hold the session mode fixed to isolate the allow rule from defaultMode.
+        let authorize_bash = |config: &super::RuntimeConfig| {
+            PermissionPolicy::new(PermissionMode::WorkspaceWrite)
+                .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
+                .with_permission_rules(config.permission_rules())
+                .authorize("bash", "echo hello", None)
+        };
+
         let root = temp_dir();
         let cwd = root.join("project");
         let dir = cwd.join(".claw");
@@ -4049,6 +4059,10 @@ mod tests {
         .unwrap();
 
         let (config, warnings) = loader.load_collecting_warnings().unwrap();
+        assert!(matches!(
+            authorize_bash(&config),
+            PermissionOutcome::Deny { .. }
+        ));
         assert!(config.permission_rules().allow().is_empty());
         assert_eq!(config.permission_mode(), None);
         for key in ["permissions.allow", "permissions.defaultMode"] {
@@ -4058,6 +4072,7 @@ mod tests {
 
         fs::rename(shared, local).unwrap();
         let (config, warnings) = loader.load_collecting_warnings().unwrap();
+        assert_eq!(authorize_bash(&config), PermissionOutcome::Allow);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(config.permission_rules().allow(), &["bash"]);
         assert_eq!(
