@@ -101,7 +101,7 @@ const WRITE_REDIRECTIONS: &[&str] = &[">", ">>", ">&"];
 /// Corresponds to upstream `tools/BashTool/readOnlyValidation.ts`.
 #[must_use]
 pub fn validate_read_only(command: &str, mode: PermissionMode) -> ValidationResult {
-    if mode != PermissionMode::ReadOnly {
+    if !matches!(mode, PermissionMode::Default | PermissionMode::ReadOnly) {
         return ValidationResult::Allow;
     }
 
@@ -328,7 +328,7 @@ pub fn check_destructive(command: &str) -> ValidationResult {
 #[must_use]
 pub fn validate_mode(command: &str, mode: PermissionMode) -> ValidationResult {
     match mode {
-        PermissionMode::ReadOnly => validate_read_only(command, mode),
+        PermissionMode::Default | PermissionMode::ReadOnly => validate_read_only(command, mode),
         PermissionMode::WorkspaceWrite => {
             // In workspace-write mode, check for system-level destructive
             // operations that go beyond workspace scope.
@@ -384,8 +384,10 @@ pub fn validate_sed(command: &str, mode: PermissionMode) -> ValidationResult {
         return ValidationResult::Allow;
     }
 
-    // In read-only mode, block sed -i (in-place editing).
-    if mode == PermissionMode::ReadOnly && sed_edits_in_place(command) {
+    // Block in-place edits in both default and read-only modes.
+    if matches!(mode, PermissionMode::Default | PermissionMode::ReadOnly)
+        && sed_edits_in_place(command)
+    {
         return ValidationResult::Block {
             reason: "sed -i (in-place editing) is not allowed in read-only mode".to_string(),
         };

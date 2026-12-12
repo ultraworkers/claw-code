@@ -248,6 +248,62 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
     maybe_write_report(&scenario_reports);
 }
 
+#[test]
+fn explicit_default_requires_a_matching_user_grant_for_write() {
+    assert_user_write_policy("default", &["write_file"], true);
+    assert_user_write_policy("default", &["read_file"], false);
+}
+
+#[test]
+fn explicit_read_only_denies_user_allowed_write() {
+    assert_user_write_policy("read-only", &["write_file"], false);
+}
+
+#[test]
+fn explicit_plan_denies_user_allowed_write() {
+    assert_user_write_policy("plan", &["write_file"], false);
+}
+
+fn assert_user_write_policy(permission_mode: &'static str, allow: &[&str], expect_write: bool) {
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should build");
+    let server = runtime
+        .block_on(MockAnthropicService::spawn())
+        .expect("mock service should start");
+    let mut workspace = HarnessWorkspace::new(unique_temp_dir(permission_mode));
+    // User .claw.json is resolved relative to the parent of CLAW_CONFIG_HOME.
+    workspace.config_home = workspace.home.join(".claw");
+    workspace.create().expect("workspace should exist");
+    fs::write(
+        workspace.home.join(".claw.json"),
+        serde_json::json!({
+            "permissions": {"defaultMode": "danger-full-access", "allow": allow}
+        })
+        .to_string(),
+    )
+    .expect("write user settings");
+    let case = ScenarioCase {
+        name: if expect_write {
+            "write_file_allowed"
+        } else {
+            "write_file_denied"
+        },
+        permission_mode,
+        allowed_tools: Some("write_file"),
+        stdin: None,
+        prepare: prepare_noop,
+        assert: if expect_write {
+            assert_write_file_allowed
+        } else {
+            assert_write_file_denied
+        },
+        extra_env: None,
+        resume_session: None,
+    };
+    let run = run_case(case, &workspace, &server.base_url());
+    (case.assert)(&workspace, &run);
+    fs::remove_dir_all(workspace.root).expect("cleanup workspace");
+}
+
 #[derive(Clone, Copy)]
 struct ScenarioCase {
     name: &'static str,
