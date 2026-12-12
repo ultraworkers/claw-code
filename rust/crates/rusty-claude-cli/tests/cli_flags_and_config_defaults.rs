@@ -209,6 +209,48 @@ fn project_read_only_survives_while_only_reviewed_grants_migrate_3414() {
 }
 
 #[test]
+fn reviewed_local_mode_and_grants_preserve_layered_restrictions_3414() {
+    let root = unique_temp_dir("layered-permissions");
+    let project = root.join("project");
+    let home = root.join("home/.claw");
+    fs::create_dir_all(project.join(".claw")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("settings.json"),
+        r#"{"permissions":{"allow":["Read"],"deny":["Edit"],"ask":["Write"]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".claw.json"),
+        r#"{"permissions":{"allow":["Bash"],"defaultMode":"plan","deny":["WebFetch"]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".claw/settings.json"),
+        r#"{"permissions":{"allow":["Bash(*)"],"defaultMode":"dontAsk","ask":["WebSearch"]}}"#,
+    )
+    .unwrap();
+    let before = permission_snapshot(&project, &home, "status");
+    assert_eq!(before["permission_mode"], "read-only");
+
+    fs::write(
+        project.join(".claw/settings.local.json"),
+        r#"{"permissions":{"allow":["Glob"],"defaultMode":"acceptEdits"}}"#,
+    )
+    .unwrap();
+    let after = permission_snapshot(&project, &home, "status");
+    assert_eq!(after["permission_mode"], "workspace-write");
+    assert_eq!(after["permission_mode_source"], "config");
+    let config = permission_snapshot(&project, &home, "config");
+    let permissions: Value =
+        serde_json::from_str(config["merged"]["permissions"].as_str().unwrap()).unwrap();
+    assert_eq!(permissions["allow"], json!(["Read", "Glob"]));
+    assert_eq!(permissions["deny"], json!(["Edit", "WebFetch"]));
+    assert_eq!(permissions["ask"], json!(["Write", "WebSearch"]));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_settings_legacy_mode_is_ignored_but_local_mode_applies_3414() {
     let root = unique_temp_dir("legacy-project-mode");
     let project = root.join("project");
