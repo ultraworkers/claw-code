@@ -497,7 +497,7 @@ impl ConfigLoader {
             );
             validate_optional_hooks_config(&object, &entry.path)?;
             merge_mcp_servers(&mut mcp, entry.source, &object, &entry.path)?;
-            deep_merge_objects(&mut merged, &object);
+            merge_settings_layer(&mut merged, &object);
             loaded_entries.push(entry);
         }
 
@@ -537,7 +537,7 @@ impl ConfigLoader {
             all_warnings.extend(validation.warnings.iter().map(|w| w.to_string()));
             validate_optional_hooks_config(&object, &entry.path)?;
             merge_mcp_servers(&mut mcp, entry.source, &object, &entry.path)?;
-            deep_merge_objects(&mut merged, &object);
+            merge_settings_layer(&mut merged, &object);
             loaded_entries.push(entry);
         }
 
@@ -651,7 +651,7 @@ impl ConfigLoader {
             }
 
             let key_paths = collect_config_key_paths(&object);
-            deep_merge_objects(&mut merged, &object);
+            merge_settings_layer(&mut merged, &object);
             loaded_entries.push(entry.clone());
             files.push(ConfigFileReport::loaded(entry, precedence_rank, key_paths));
         }
@@ -2657,6 +2657,26 @@ fn optional_string_map(
     }
 }
 
+fn merge_settings_layer(
+    target: &mut BTreeMap<String, JsonValue>,
+    source: &BTreeMap<String, JsonValue>,
+) {
+    // A legacy mode from an earlier layer must not mask a later restriction.
+    // Do not change precedence for grants (#3414).
+    let nested_mode = source
+        .get("permissions")
+        .and_then(JsonValue::as_object)
+        .and_then(|permissions| permissions.get("defaultMode"))
+        .and_then(JsonValue::as_str);
+    if matches!(
+        nested_mode.map(|mode| parse_permission_mode_label(mode, "permissions.defaultMode")),
+        Some(Ok(ResolvedPermissionMode::ReadOnly))
+    ) {
+        target.remove("permissionMode");
+    }
+    deep_merge_objects(target, source);
+}
+
 fn deep_merge_objects(
     target: &mut BTreeMap<String, JsonValue>,
     source: &BTreeMap<String, JsonValue>,
@@ -4035,6 +4055,47 @@ mod tests {
         assert_eq!(
             config.permission_mode(),
             Some(ResolvedPermissionMode::DangerFullAccess)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_plan_overrides_legacy_user_grant_across_loaders() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home");
+        fs::create_dir_all(cwd.join(".claw")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(".claw.json"), r#"{"permissionMode":"dontAsk"}"#).unwrap();
+        fs::write(
+            cwd.join(".claw/settings.json"),
+            r#"{"permissions":{"defaultMode":"plan"}}"#,
+        )
+        .unwrap();
+        let loader = ConfigLoader::new(&cwd, home.join(".claw"));
+        for config in [
+            loader.load().unwrap(),
+            loader.load_collecting_warnings().unwrap().0,
+            loader.inspect_collecting_warnings().runtime_config.unwrap(),
+        ] {
+            assert_eq!(
+                config.permission_mode(),
+                Some(ResolvedPermissionMode::ReadOnly)
+            );
+        }
+        fs::write(
+            cwd.join(".claw/settings.json"),
+            r#"{"permissionMode":"plan"}"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(".claw/settings.local.json"),
+            r#"{"permissions":{"defaultMode":"dontAsk"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            loader.load().unwrap().permission_mode(),
+            Some(ResolvedPermissionMode::ReadOnly)
         );
         fs::remove_dir_all(root).unwrap();
     }
