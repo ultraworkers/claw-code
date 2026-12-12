@@ -506,13 +506,17 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides `offset`/`limit`): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, `offset` (0-based) and `limit` pick the lines; with neither, the whole file is read.",
+            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides `offset`/`limit`/`maxSummaryLines`): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, start at `offset` (0-based, default 0) and read to the end unless capped by `limit` or `maxSummaryLines`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "offset": { "type": "integer", "minimum": 0 },
                     "limit": { "type": "integer", "minimum": 1 },
+                    "maxSummaryLines": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Cap lines after offset when no selector is provided. The smaller of this and limit wins."
+                    },
                     "selector": { "type": "string" }
                 },
                 "required": ["path"],
@@ -2595,12 +2599,32 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
             (Some(offset), None, None)
         }
         Some(s) => (None, None, Some(s)),
-        None => (input.offset, input.limit, selector),
+        None => {
+            let limit = input
+                .limit
+                .into_iter()
+                .chain(input.max_summary_lines.map(std::num::NonZeroUsize::get))
+                .min();
+            (input.offset, limit, selector)
+        }
     };
-    to_pretty_json(
+    let mut output =
         read_file_in_workspace_with_selector(&input.path, offset, limit, selector, &workspace)
-            .map_err(io_to_string)?,
-    )
+            .map_err(io_to_string)?;
+    // Only a summary budget that shortened the requested page needs a recovery hint.
+    if input.selector.is_none() && limit != input.limit {
+        let file = &output.file;
+        let end = file.start_line - 1 + file.num_lines;
+        if end < file.total_lines {
+            output.truncation_footer = Some(format!(
+                "[Showing lines {}-{end} of {}; re-read with selector \":{}\" to continue]",
+                file.start_line,
+                file.total_lines,
+                end + 1
+            ));
+        }
+    }
+    to_pretty_json(output)
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -2922,6 +2946,8 @@ struct ReadFileInput {
     path: String,
     offset: Option<usize>,
     limit: Option<usize>,
+    #[serde(rename = "maxSummaryLines")]
+    max_summary_lines: Option<std::num::NonZeroUsize>,
     selector: Option<String>,
 }
 
@@ -11491,6 +11517,51 @@ printf 'pwsh:%s' "$1"
     }
 
     #[test]
+    fn given_read_file_max_summary_lines_then_cap_paginated_reads() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let read = |offset: usize, limit: Option<usize>| {
+            let result = registry.execute(
+                "read_file",
+                &json!({"path": "Cargo.toml", "offset": offset, "limit": limit, "maxSummaryLines": 2}),
+            ).unwrap();
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        let source = fs::read_to_string("Cargo.toml").unwrap();
+        assert!(registry
+            .execute(
+                "read_file",
+                &json!({"path": "Cargo.toml", "maxSummaryLines": 0})
+            )
+            .is_err());
+        let total = source.lines().count();
+        let footer =
+            format!("[Showing lines 2-3 of {total}; re-read with selector \":4\" to continue]");
+        for (limit, count, hint) in [
+            (None, 2, Some(footer.as_str())),
+            (Some(4), 2, Some(footer.as_str())),
+            (Some(2), 2, None),
+            (Some(1), 1, None),
+        ] {
+            let output = read(1, limit);
+            assert_eq!(output["truncationFooter"].as_str(), hint);
+            assert_eq!(
+                output["file"]["content"],
+                source
+                    .lines()
+                    .skip(1)
+                    .take(count)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            assert_eq!(output["file"]["totalLines"], total);
+        }
+        assert!(read(total - 2, None).get("truncationFooter").is_none());
+    }
+
+    #[test]
     fn given_read_only_enforcer_when_read_file_with_selector_then_succeeds() {
         let _guard = env_lock()
             .lock()
@@ -11506,7 +11577,7 @@ printf 'pwsh:%s' "$1"
         let read = |selector: &str| {
             registry.execute(
                 "read_file",
-                &json!({"path": file, "selector": selector, "offset": 4, "limit": 1}),
+                &json!({"path": file, "selector": selector, "offset": 4, "limit": 1, "maxSummaryLines": 1}),
             )
         };
         let cases = [
@@ -11526,6 +11597,7 @@ printf 'pwsh:%s' "$1"
             let output: serde_json::Value =
                 serde_json::from_str(&result.expect(selector)).expect("json");
             assert_eq!(output["file"]["content"], expected, "{selector}");
+            assert!(output.get("truncationFooter").is_none(), "{selector}");
         }
         assert!(invalid.iter().all(Result::is_err));
     }
