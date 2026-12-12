@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.26] - 2026-12-12
+
+### Fixed
+
+- claw-analog doctor: a bracketed IPv6 host without a port, such as http://[::1], resolves without its brackets (#3466)
+- .env: inline comments after a value are dropped, and a # inside quotes or within a word is kept (#3467)
+- MCP stdio: frame headers ended by a bare newline are accepted (#3468)
+- grep_search: glob filters that name a directory, such as src/*.rs, match paths relative to the search root (#3470, fixes #3469)
+
 ## [0.1.25] - 2026-12-12
 
 ### Fixed
