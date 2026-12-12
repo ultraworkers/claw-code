@@ -656,7 +656,7 @@ impl ConfigLoader {
             files.push(ConfigFileReport::loaded(entry, precedence_rank, key_paths));
         }
 
-        annotate_config_file_precedence(&mut files);
+        annotate_config_file_precedence(&mut files, &merged);
 
         let runtime_config = match build_runtime_config(merged, loaded_entries, mcp) {
             Ok(config) => Some(config),
@@ -817,7 +817,10 @@ impl ConfigFileReport {
     }
 }
 
-fn annotate_config_file_precedence(files: &mut [ConfigFileReport]) {
+fn annotate_config_file_precedence(
+    files: &mut [ConfigFileReport],
+    merged: &BTreeMap<String, JsonValue>,
+) {
     let mut winning_file_by_key = BTreeMap::new();
     for (index, file) in files.iter().enumerate() {
         if !file.loaded {
@@ -826,6 +829,11 @@ fn annotate_config_file_precedence(files: &mut [ConfigFileReport]) {
         for key in &file.key_paths {
             winning_file_by_key.insert(key.clone(), index);
         }
+    }
+
+    // A later nested read-only mode can remove the legacy key altogether.
+    if !merged.contains_key("permissionMode") {
+        winning_file_by_key.remove("permissionMode");
     }
 
     for (index, file) in files.iter_mut().enumerate() {
@@ -4073,10 +4081,18 @@ mod tests {
         )
         .unwrap();
         let loader = ConfigLoader::new(&cwd, home.join(".claw"));
+        let inspection = loader.inspect_collecting_warnings();
+        let user = inspection
+            .files
+            .iter()
+            .find(|file| file.entry.path == home.join(".claw.json"))
+            .unwrap();
+        assert_eq!(user.shadowed_keys, ["permissionMode"]);
+        assert!(user.wins_for_keys.is_empty());
         for config in [
             loader.load().unwrap(),
             loader.load_collecting_warnings().unwrap().0,
-            loader.inspect_collecting_warnings().runtime_config.unwrap(),
+            inspection.runtime_config.unwrap(),
         ] {
             assert_eq!(
                 config.permission_mode(),
