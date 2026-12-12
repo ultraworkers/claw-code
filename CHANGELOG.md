@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `grep_search` now honors the documented `limit` parameter as an alias for `head_limit` (#3484)
-- `glob_search` now honors `hidden: true` to include hidden paths in search results (#3485)
+- `glob_search` now honors `hidden: false` to skip dotfiles and dot directories. `true` remains the default (#3485)
 
 ## [0.1.30] - 2026-12-12
 
