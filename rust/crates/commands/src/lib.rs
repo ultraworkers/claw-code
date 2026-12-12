@@ -2464,44 +2464,43 @@ pub fn handle_plugins_slash_command(
     }
 }
 
-pub fn handle_agents_slash_command(args: Option<&str>, cwd: &Path) -> std::io::Result<String> {
+enum AgentsAction {
+    Help(Option<String>),
+    List { filter: Option<String> },
+    ListUnknownOption(String),
+    ShowAll,
+    Show { name: String },
+    ShowExtraArgs(String),
+    CreateMissingName,
+    CreateExtraArgs(String),
+    Create { name: String },
+    UnknownSubcommand(String),
+}
+
+fn parse_agents_action(args: Option<&str>) -> AgentsAction {
     if let Some(args) = normalize_optional_args(args) {
         if let Some(help_path) = help_path_from_args(args) {
-            return Ok(match help_path.as_slice() {
-                [] => render_agents_usage(None),
-                _ => render_agents_usage(Some(&help_path.join(" "))),
-            });
+            return match help_path.as_slice() {
+                [] => AgentsAction::Help(None),
+                _ => AgentsAction::Help(Some(help_path.join(" "))),
+            };
         }
     }
 
     match normalize_optional_args(args) {
-        None | Some("list") => {
-            let roots = discover_definition_roots(cwd, "agents");
-            let agents = load_agents_from_roots(&roots)?;
-            Ok(render_agents_report(&agents))
-        }
+        None | Some("list") => AgentsAction::List { filter: None },
         Some(args) if args.starts_with("list ") => {
             let filter = args["list ".len()..].trim().to_lowercase();
-            // #803: reject flag-shaped tokens in text mode too (JSON guard was added in #792)
+            // #792/#803: reject flag-shaped tokens instead of treating them as filter substrings.
             if filter.starts_with('-') {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("unknown option for `agents list`: {filter}\nUsage: claw agents list [<filter>]\nFilters are name substrings, not flags."),
-                ));
+                AgentsAction::ListUnknownOption(filter)
+            } else {
+                AgentsAction::List {
+                    filter: Some(filter),
+                }
             }
-            let roots = discover_definition_roots(cwd, "agents");
-            let agents = load_agents_from_roots(&roots)?;
-            let filtered: Vec<_> = agents
-                .into_iter()
-                .filter(|a| a.name.to_lowercase().contains(&filter))
-                .collect();
-            Ok(render_agents_report(&filtered))
         }
-        Some("show" | "info" | "describe") => {
-            let roots = discover_definition_roots(cwd, "agents");
-            let agents = load_agents_from_roots(&roots)?;
-            Ok(render_agents_report(&agents))
-        }
+        Some("show" | "info" | "describe") => AgentsAction::ShowAll,
         Some(args)
             if args.starts_with("show ")
                 || args.starts_with("info ")
@@ -2513,102 +2512,112 @@ pub fn handle_agents_slash_command(args: Option<&str>, cwd: &Path) -> std::io::R
                 .unwrap_or_default()
                 .trim()
                 .to_lowercase();
-            // #804: detect extra positional args (parity with JSON-mode fix #796)
-            if name_raw.contains(' ') {
-                let extra = name_raw.split_once(' ').map(|(_, e)| e).unwrap_or("");
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("unexpected extra arguments after agent name\nUsage: claw agents show <name>\nUnexpected extra: '{extra}'"),
-                ));
+            // #796/#804: detect extra positional args after the agent name.
+            if let Some((_, extra)) = name_raw.split_once(' ') {
+                AgentsAction::ShowExtraArgs(extra.to_string())
+            } else {
+                AgentsAction::Show { name: name_raw }
             }
-            let roots = discover_definition_roots(cwd, "agents");
-            let agents = load_agents_from_roots(&roots)?;
-            let matched: Vec<_> = agents
-                .into_iter()
-                .filter(|a| a.name.to_lowercase() == name_raw)
-                .collect();
-            if matched.is_empty() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("agent not found: {name_raw}"),
-                ));
-            }
-            Ok(render_agents_report(&matched))
         }
-        Some("create") => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "missing_argument: agents create requires an agent name.\nUsage: claw agents create <name>",
-        )),
+        Some("create") => AgentsAction::CreateMissingName,
         Some(args) if args.starts_with("create ") => {
             let mut parts = args.split_whitespace();
             let _ = parts.next();
             let Some(name) = parts.next() else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "missing_argument: agents create requires an agent name.\nUsage: claw agents create <name>",
-                ));
+                return AgentsAction::CreateMissingName;
             };
             if let Some(extra) = parts.next() {
+                return AgentsAction::CreateExtraArgs(extra.to_string());
+            }
+            AgentsAction::Create {
+                name: name.to_string(),
+            }
+        }
+        Some(args) if is_help_arg(args) => AgentsAction::Help(None),
+        Some(args) => AgentsAction::UnknownSubcommand(args.to_string()),
+    }
+}
+
+pub fn handle_agents_slash_command(args: Option<&str>, cwd: &Path) -> std::io::Result<String> {
+    match parse_agents_action(args) {
+        AgentsAction::Help(topic) => Ok(render_agents_usage(topic.as_deref())),
+        AgentsAction::List { filter } => {
+            let roots = discover_definition_roots(cwd, "agents");
+            let mut agents = load_agents_from_roots(&roots)?;
+            if let Some(filter) = filter {
+                agents.retain(|a| a.name.to_lowercase().contains(&filter));
+            }
+            Ok(render_agents_report(&agents))
+        }
+        AgentsAction::ListUnknownOption(filter) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unknown option for `agents list`: {filter}\nUsage: claw agents list [<filter>]\nFilters are name substrings, not flags."),
+        )),
+        AgentsAction::ShowAll => {
+            let roots = discover_definition_roots(cwd, "agents");
+            let agents = load_agents_from_roots(&roots)?;
+            Ok(render_agents_report(&agents))
+        }
+        AgentsAction::ShowExtraArgs(extra) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unexpected extra arguments after agent name\nUsage: claw agents show <name>\nUnexpected extra: '{extra}'"),
+        )),
+        AgentsAction::Show { name } => {
+            let roots = discover_definition_roots(cwd, "agents");
+            let agents = load_agents_from_roots(&roots)?;
+            let matched: Vec<_> = agents
+                .into_iter()
+                .filter(|a| a.name.to_lowercase() == name)
+                .collect();
+            if matched.is_empty() {
                 return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("unexpected extra arguments after agent name\nUsage: claw agents create <name>\nUnexpected extra: '{extra}'"),
+                    std::io::ErrorKind::NotFound,
+                    format!("agent not found: {name}"),
                 ));
             }
-            let agent = create_agent(name, cwd)?;
+            Ok(render_agents_report(&matched))
+        }
+        AgentsAction::CreateMissingName => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing_argument: agents create requires an agent name.\nUsage: claw agents create <name>",
+        )),
+        AgentsAction::CreateExtraArgs(extra) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unexpected extra arguments after agent name\nUsage: claw agents create <name>\nUnexpected extra: '{extra}'"),
+        )),
+        AgentsAction::Create { name } => {
+            let agent = create_agent(&name, cwd)?;
             Ok(render_agent_create_report(&agent))
         }
-        Some(args) if is_help_arg(args) => Ok(render_agents_usage(None)),
-        Some(args) => Err(std::io::Error::new(
+        AgentsAction::UnknownSubcommand(subcommand) => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("unknown agents subcommand: {args}.\nSupported: list, show, create, help"),
+            format!("unknown agents subcommand: {subcommand}.\nSupported: list, show, create, help"),
         )),
     }
 }
 
 pub fn handle_agents_slash_command_json(args: Option<&str>, cwd: &Path) -> std::io::Result<Value> {
-    if let Some(args) = normalize_optional_args(args) {
-        if let Some(help_path) = help_path_from_args(args) {
-            return Ok(match help_path.as_slice() {
-                [] => render_agents_usage_json(None),
-                _ => render_agents_usage_json(Some(&help_path.join(" "))),
-            });
-        }
-    }
-
-    match normalize_optional_args(args) {
-        None | Some("list") => {
+    match parse_agents_action(args) {
+        AgentsAction::Help(topic) => Ok(render_agents_usage_json(topic.as_deref())),
+        AgentsAction::List { filter } => {
             let roots = discover_definition_roots(cwd, "agents");
-            let collection = load_agents_from_roots_with_invalids(&roots)?;
+            let mut collection = load_agents_from_roots_with_invalids(&roots)?;
+            if let Some(filter) = filter {
+                collection
+                    .agents
+                    .retain(|a| a.name.to_lowercase().contains(&filter));
+            }
             Ok(render_agents_report_json(cwd, &collection))
         }
-        Some(args) if args.starts_with("list ") => {
-            let filter = args["list ".len()..].trim().to_lowercase();
-            // #792: unknown flags (--something) silently became filter strings, returning
-            // empty success list instead of an error. Detect and reject flag-shaped tokens.
-            if filter.starts_with('-') {
-                return Ok(serde_json::json!({
-                    "kind": "agents",
-                    "action": "list",
-                    "status": "error",
-                    "error_kind": "unknown_option",
-                    "unexpected": filter,
-                    "hint": "Usage: claw agents list [<filter>]\nFilters are name substrings, not flags.",
-                }));
-            }
-            let roots = discover_definition_roots(cwd, "agents");
-            let collection = load_agents_from_roots_with_invalids(&roots)?;
-            let filtered_agents: Vec<_> = collection
-                .agents
-                .into_iter()
-                .filter(|a| a.name.to_lowercase().contains(&filter))
-                .collect();
-            let filtered_collection = AgentCollection {
-                agents: filtered_agents,
-                invalid_agents: collection.invalid_agents,
-            };
-            Ok(render_agents_report_json(cwd, &filtered_collection))
-        }
-        Some("show" | "info" | "describe") => {
+        AgentsAction::ListUnknownOption(filter) => Ok(serde_json::json!({
+            "kind": "agents",
+            "action": "list",
+            "status": "error",
+            "error_kind": "unknown_option",
+            "unexpected": filter,
+            "hint": "Usage: claw agents list [<filter>]\nFilters are name substrings, not flags.",
+        })),
+        AgentsAction::ShowAll => {
             let roots = discover_definition_roots(cwd, "agents");
             let collection = load_agents_from_roots_with_invalids(&roots)?;
             Ok(render_agents_report_json_with_action(
@@ -2617,42 +2626,19 @@ pub fn handle_agents_slash_command_json(args: Option<&str>, cwd: &Path) -> std::
                 "show",
             ))
         }
-        Some(args)
-            if args.starts_with("show ")
-                || args.starts_with("info ")
-                || args.starts_with("describe ") =>
-        {
-            let name_raw = args
-                .split_once(' ')
-                .map(|(_, name)| name)
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
-            // #796: extra positional args after the name (e.g. `agents show foo extra`)
-            // produced a confusing agent_not_found for "foo extra" instead of flagging
-            // the unexpected extra argument.
-            let (name, extra) = name_raw
-                .split_once(' ')
-                .map(|(n, e)| (n.to_string(), Some(e.to_string())))
-                .unwrap_or_else(|| (name_raw.clone(), None));
-            if let Some(extra_token) = extra {
-                return Ok(serde_json::json!({
-                    "kind": "agents",
-                    "action": "show",
-                    "status": "error",
-                    "error_kind": "unexpected_extra_args",
-                    "unexpected": extra_token,
-                    "hint": format!("Usage: claw agents show <name>\nUnexpected extra: '{extra_token}'"),
-                }));
-            }
+        AgentsAction::ShowExtraArgs(extra_token) => Ok(serde_json::json!({
+            "kind": "agents",
+            "action": "show",
+            "status": "error",
+            "error_kind": "unexpected_extra_args",
+            "unexpected": extra_token,
+            "hint": format!("Usage: claw agents show <name>\nUnexpected extra: '{extra_token}'"),
+        })),
+        AgentsAction::Show { name } => {
             let roots = discover_definition_roots(cwd, "agents");
-            let collection = load_agents_from_roots_with_invalids(&roots)?;
-            let matched: Vec<_> = collection
-                .agents
-                .into_iter()
-                .filter(|a| a.name.to_lowercase() == name)
-                .collect();
-            if matched.is_empty() {
+            let mut collection = load_agents_from_roots_with_invalids(&roots)?;
+            collection.agents.retain(|a| a.name.to_lowercase() == name);
+            if collection.agents.is_empty() {
                 return Ok(serde_json::json!({
                     "kind": "agents",
                     "action": "show",
@@ -2665,42 +2651,32 @@ pub fn handle_agents_slash_command_json(args: Option<&str>, cwd: &Path) -> std::
                     "hint": "Run `claw agents list` to see available agents.",
                 }));
             }
-            let matched_collection = AgentCollection {
-                agents: matched,
-                invalid_agents: collection.invalid_agents,
-            };
             Ok(render_agents_report_json_with_action(
                 cwd,
-                &matched_collection,
+                &collection,
                 "show",
             ))
         }
-        Some("create") => Ok(render_agents_missing_argument_json("create", "agent_name")),
-        Some(args) if args.starts_with("create ") => {
-            let mut parts = args.split_whitespace();
-            let _ = parts.next();
-            let Some(name) = parts.next() else {
-                return Ok(render_agents_missing_argument_json("create", "agent_name"));
-            };
-            if let Some(extra) = parts.next() {
-                return Ok(json!({
-                    "kind": "agents",
-                    "action": "create",
-                    "status": "error",
-                    "error_kind": "unexpected_extra_args",
-                    "unexpected": extra,
-                    "hint": format!("Usage: claw agents create <name>\nUnexpected extra: '{extra}'"),
-                }));
-            }
-            match create_agent(name, cwd) {
-                Ok(agent) => Ok(render_agent_create_report_json(&agent)),
-                Err(error) => Ok(render_agent_create_error_json(name, &error)),
-            }
+        AgentsAction::CreateMissingName => {
+            Ok(render_agents_missing_argument_json("create", "agent_name"))
         }
-        Some(args) if is_help_arg(args) => Ok(render_agents_usage_json(None)),
-        Some(args) => Err(std::io::Error::new(
+        AgentsAction::CreateExtraArgs(extra) => Ok(json!({
+            "kind": "agents",
+            "action": "create",
+            "status": "error",
+            "error_kind": "unexpected_extra_args",
+            "unexpected": extra,
+            "hint": format!("Usage: claw agents create <name>\nUnexpected extra: '{extra}'"),
+        })),
+        AgentsAction::Create { name } => match create_agent(&name, cwd) {
+            Ok(agent) => Ok(render_agent_create_report_json(&agent)),
+            Err(error) => Ok(render_agent_create_error_json(&name, &error)),
+        },
+        AgentsAction::UnknownSubcommand(subcommand) => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("unknown agents subcommand: {args}.\nSupported: list, show, create, help"),
+            format!(
+                "unknown agents subcommand: {subcommand}.\nSupported: list, show, create, help"
+            ),
         )),
     }
 }
@@ -2729,45 +2705,44 @@ fn load_runtime_config_without_stderr_warnings(
         .map(|(runtime_config, _warnings)| runtime_config)
 }
 
-pub fn handle_skills_slash_command(args: Option<&str>, cwd: &Path) -> std::io::Result<String> {
+enum SkillsAction {
+    Help(Option<String>),
+    List { filter: Option<String> },
+    ListUnknownOption(String),
+    ShowAll,
+    Show { name: String },
+    ShowExtraArgs(String),
+    InstallMissingSource { with_project_usage: bool },
+    Install { target: String, project: bool },
+    UninstallMissingName,
+    Uninstall { target: String },
+}
+
+fn parse_skills_action(args: Option<&str>) -> SkillsAction {
     if let Some(args) = normalize_optional_args(args) {
         if let Some(help_path) = help_path_from_args(args) {
-            return Ok(match help_path.as_slice() {
-                [] => render_skills_usage(None),
-                ["install", ..] => render_skills_usage(Some("install")),
-                _ => render_skills_usage(Some(&help_path.join(" "))),
-            });
+            return match help_path.as_slice() {
+                [] => SkillsAction::Help(None),
+                ["install", ..] => SkillsAction::Help(Some("install".to_string())),
+                _ => SkillsAction::Help(Some(help_path.join(" "))),
+            };
         }
     }
 
     match normalize_optional_args(args) {
-        None | Some("list") => {
-            let roots = discover_skill_roots(cwd);
-            let skills = load_skills_from_roots(&roots)?;
-            Ok(render_skills_report(&skills))
-        }
+        None | Some("list") => SkillsAction::List { filter: None },
         Some(args) if args.starts_with("list ") => {
             let filter = args["list ".len()..].trim().to_lowercase();
-            // #803: reject flag-shaped tokens in text mode too (JSON guard was added in #792)
+            // #792/#803: reject flag-shaped tokens instead of treating them as filter substrings.
             if filter.starts_with('-') {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("unknown option for `skills list`: {filter}\nUsage: claw skills list [<filter>]\nFilters are name substrings, not flags."),
-                ));
+                SkillsAction::ListUnknownOption(filter)
+            } else {
+                SkillsAction::List {
+                    filter: Some(filter),
+                }
             }
-            let roots = discover_skill_roots(cwd);
-            let skills = load_skills_from_roots(&roots)?;
-            let filtered: Vec<_> = skills
-                .into_iter()
-                .filter(|s| s.name.to_lowercase().contains(&filter))
-                .collect();
-            Ok(render_skills_report(&filtered))
         }
-        Some("show" | "info" | "describe") => {
-            let roots = discover_skill_roots(cwd);
-            let skills = load_skills_from_roots(&roots)?;
-            Ok(render_skills_report(&skills))
-        }
+        Some("show" | "info" | "describe") => SkillsAction::ShowAll,
         Some(args)
             if args.starts_with("show ")
                 || args.starts_with("info ")
@@ -2779,59 +2754,36 @@ pub fn handle_skills_slash_command(args: Option<&str>, cwd: &Path) -> std::io::R
                 .unwrap_or_default()
                 .trim()
                 .to_lowercase();
-            // #804: detect extra positional args (parity with JSON-mode fix #796)
-            if name_raw.contains(' ') {
-                let extra = name_raw.split_once(' ').map(|(_, e)| e).unwrap_or("");
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("unexpected extra arguments after skill name\nUsage: claw skills show <name>\nUnexpected extra: '{extra}'"),
-                ));
+            // #796/#804: detect extra positional args after the skill name.
+            if let Some((_, extra)) = name_raw.split_once(' ') {
+                SkillsAction::ShowExtraArgs(extra.to_string())
+            } else {
+                SkillsAction::Show { name: name_raw }
             }
-            let roots = discover_skill_roots(cwd);
-            let skills = load_skills_from_roots(&roots)?;
-            let matched: Vec<_> = skills
-                .into_iter()
-                .filter(|s| s.name.to_lowercase() == name_raw)
-                .collect();
-            // #805: text-mode show must return an error when skill not found (parity with JSON)
-            if matched.is_empty() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("skill '{name_raw}' not found\nRun `claw skills list` to see available skills."),
-                ));
-            }
-            Ok(render_skills_report(&matched))
         }
-        Some("install") => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "missing_argument: skills install requires an install source.\nUsage: claw skills install <path>",
-        )),
+        Some("install") => SkillsAction::InstallMissingSource {
+            with_project_usage: false,
+        },
         // #95: support --project flag for project-level install
         Some(args) if args.starts_with("install ") => {
             let rest = args["install ".len()..].trim();
-            let (target, project_flag) = if let Some(t) = rest.strip_prefix("--project") {
+            let (target, project) = if let Some(t) = rest.strip_prefix("--project") {
                 (t.trim_start().trim_start_matches('=').trim(), true)
             } else {
                 (rest, false)
             };
             if target.is_empty() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "missing_argument: skills install requires an install source.\nUsage: claw skills install [--project] <path>",
-                ));
-            }
-            let install = if project_flag {
-                let project_root = cwd.join(".claw").join("skills");
-                install_skill_into(target, cwd, &project_root)?
+                SkillsAction::InstallMissingSource {
+                    with_project_usage: true,
+                }
             } else {
-                install_skill(target, cwd)?
-            };
-            Ok(render_skill_install_report(&install))
+                SkillsAction::Install {
+                    target: target.to_string(),
+                    project,
+                }
+            }
         }
-        Some("uninstall" | "remove" | "delete") => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "missing_argument: skills uninstall requires a skill name.\nUsage: claw skills uninstall <name>",
-        )),
+        Some("uninstall" | "remove" | "delete") => SkillsAction::UninstallMissingName,
         Some(args)
             if args.starts_with("uninstall ")
                 || args.starts_with("remove ")
@@ -2840,120 +2792,139 @@ pub fn handle_skills_slash_command(args: Option<&str>, cwd: &Path) -> std::io::R
             let (_, target) = args.split_once(' ').unwrap_or_default();
             let target = target.trim();
             if target.is_empty() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "missing_argument: skills uninstall requires a skill name.\nUsage: claw skills uninstall <name>",
-                ));
-            }
-            match uninstall_skill(target)? {
-                SkillUninstallOutcome::Removed(skill) => Ok(render_skill_uninstall_report(&skill)),
-                SkillUninstallOutcome::Missing {
-                    requested,
-                    available_names,
-                    ..
-                } => Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!(
-                        "skill '{requested}' not found\nAvailable skills: {}\nRun `claw skills list` to see available skills.",
-                        format_optional_list(&available_names)
-                    ),
-                )),
+                SkillsAction::UninstallMissingName
+            } else {
+                SkillsAction::Uninstall {
+                    target: target.to_string(),
+                }
             }
         }
-        Some(args) if is_help_arg(args) => Ok(render_skills_usage(None)),
-        Some(args) => Ok(render_skills_usage(Some(args))),
+        Some(args) if is_help_arg(args) => SkillsAction::Help(None),
+        Some(args) => SkillsAction::Help(Some(args.to_string())),
+    }
+}
+
+pub fn handle_skills_slash_command(args: Option<&str>, cwd: &Path) -> std::io::Result<String> {
+    match parse_skills_action(args) {
+        SkillsAction::Help(topic) => Ok(render_skills_usage(topic.as_deref())),
+        SkillsAction::List { filter } => {
+            let roots = discover_skill_roots(cwd);
+            let mut skills = load_skills_from_roots(&roots)?;
+            if let Some(filter) = filter {
+                skills.retain(|s| s.name.to_lowercase().contains(&filter));
+            }
+            Ok(render_skills_report(&skills))
+        }
+        SkillsAction::ListUnknownOption(filter) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unknown option for `skills list`: {filter}\nUsage: claw skills list [<filter>]\nFilters are name substrings, not flags."),
+        )),
+        SkillsAction::ShowAll => {
+            let roots = discover_skill_roots(cwd);
+            let skills = load_skills_from_roots(&roots)?;
+            Ok(render_skills_report(&skills))
+        }
+        SkillsAction::ShowExtraArgs(extra) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unexpected extra arguments after skill name\nUsage: claw skills show <name>\nUnexpected extra: '{extra}'"),
+        )),
+        SkillsAction::Show { name } => {
+            let roots = discover_skill_roots(cwd);
+            let skills = load_skills_from_roots(&roots)?;
+            let matched: Vec<_> = skills
+                .into_iter()
+                .filter(|s| s.name.to_lowercase() == name)
+                .collect();
+            // #805: text-mode show must return an error when skill not found (parity with JSON)
+            if matched.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("skill '{name}' not found\nRun `claw skills list` to see available skills."),
+                ));
+            }
+            Ok(render_skills_report(&matched))
+        }
+        SkillsAction::InstallMissingSource { with_project_usage } => {
+            let usage = if with_project_usage {
+                "Usage: claw skills install [--project] <path>"
+            } else {
+                "Usage: claw skills install <path>"
+            };
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("missing_argument: skills install requires an install source.\n{usage}"),
+            ))
+        }
+        SkillsAction::Install { target, project } => {
+            let install = if project {
+                let project_root = cwd.join(".claw").join("skills");
+                install_skill_into(&target, cwd, &project_root)?
+            } else {
+                install_skill(&target, cwd)?
+            };
+            Ok(render_skill_install_report(&install))
+        }
+        SkillsAction::UninstallMissingName => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing_argument: skills uninstall requires a skill name.\nUsage: claw skills uninstall <name>",
+        )),
+        SkillsAction::Uninstall { target } => match uninstall_skill(&target)? {
+            SkillUninstallOutcome::Removed(skill) => Ok(render_skill_uninstall_report(&skill)),
+            SkillUninstallOutcome::Missing {
+                requested,
+                available_names,
+                ..
+            } => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "skill '{requested}' not found\nAvailable skills: {}\nRun `claw skills list` to see available skills.",
+                    format_optional_list(&available_names)
+                ),
+            )),
+        },
     }
 }
 
 pub fn handle_skills_slash_command_json(args: Option<&str>, cwd: &Path) -> std::io::Result<Value> {
-    if let Some(args) = normalize_optional_args(args) {
-        if let Some(help_path) = help_path_from_args(args) {
-            return Ok(match help_path.as_slice() {
-                [] => render_skills_usage_json(None),
-                ["install", ..] => render_skills_usage_json(Some("install")),
-                _ => render_skills_usage_json(Some(&help_path.join(" "))),
-            });
-        }
-    }
-
-    match normalize_optional_args(args) {
-        None | Some("list") => {
+    match parse_skills_action(args) {
+        SkillsAction::Help(topic) => Ok(render_skills_usage_json(topic.as_deref())),
+        SkillsAction::List { filter } => {
             let roots = discover_skill_roots(cwd);
-            let collection = load_skills_from_roots_with_drift(&roots)?;
+            let mut collection = load_skills_from_roots_with_drift(&roots)?;
+            if let Some(filter) = filter {
+                collection
+                    .skills
+                    .retain(|s| s.name.to_lowercase().contains(&filter));
+            }
             Ok(render_skills_report_json_with_action(&collection, "list"))
         }
-        Some(args) if args.starts_with("list ") => {
-            let filter = args["list ".len()..].trim().to_lowercase();
-            // #792: flag-shaped tokens silently became filter strings, returning
-            // empty success list instead of an error. Detect and reject them.
-            if filter.starts_with('-') {
-                return Ok(serde_json::json!({
-                    "kind": "skills",
-                    "action": "list",
-                    "status": "error",
-                    "error_kind": "unknown_option",
-                    "unexpected": filter,
-                    "hint": "Usage: claw skills list [<filter>]\nFilters are name substrings, not flags.",
-                }));
-            }
-            let roots = discover_skill_roots(cwd);
-            let collection = load_skills_from_roots_with_drift(&roots)?;
-            let filtered_skills: Vec<_> = collection
-                .skills
-                .into_iter()
-                .filter(|s| s.name.to_lowercase().contains(&filter))
-                .collect();
-            let filtered_collection = SkillCollection {
-                skills: filtered_skills,
-                metadata_drift: collection.metadata_drift,
-            };
-            Ok(render_skills_report_json_with_action(
-                &filtered_collection,
-                "list",
-            ))
-        }
-        Some("show" | "info" | "describe") => {
+        SkillsAction::ListUnknownOption(filter) => Ok(serde_json::json!({
+            "kind": "skills",
+            "action": "list",
+            "status": "error",
+            "error_kind": "unknown_option",
+            "unexpected": filter,
+            "hint": "Usage: claw skills list [<filter>]\nFilters are name substrings, not flags.",
+        })),
+        SkillsAction::ShowAll => {
             let roots = discover_skill_roots(cwd);
             let collection = load_skills_from_roots_with_drift(&roots)?;
             Ok(render_skills_report_json_with_action(&collection, "show"))
         }
-        Some(args)
-            if args.starts_with("show ")
-                || args.starts_with("info ")
-                || args.starts_with("describe ") =>
-        {
-            let name_raw = args
-                .split_once(' ')
-                .map(|(_, name)| name)
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
-            // #796: extra positional args after the name (e.g. `skills show foo extra`)
-            // produced a confusing skill_not_found for "foo extra" instead of flagging
-            // the unexpected extra argument.
-            let (name, extra) = name_raw
-                .split_once(' ')
-                .map(|(n, e)| (n.to_string(), Some(e.to_string())))
-                .unwrap_or_else(|| (name_raw.clone(), None));
-            if let Some(extra_token) = extra {
-                return Ok(json!({
-                    "kind": "skills",
-                    "action": "show",
-                    "status": "error",
-                    "error_kind": "unexpected_extra_args",
-                    "unexpected": extra_token,
-                    "hint": format!("Usage: claw skills show <name>\nUnexpected extra: '{extra_token}'"),
-                }));
-            }
+        SkillsAction::ShowExtraArgs(extra_token) => Ok(json!({
+            "kind": "skills",
+            "action": "show",
+            "status": "error",
+            "error_kind": "unexpected_extra_args",
+            "unexpected": extra_token,
+            "hint": format!("Usage: claw skills show <name>\nUnexpected extra: '{extra_token}'"),
+        })),
+        SkillsAction::Show { name } => {
             let roots = discover_skill_roots(cwd);
-            let collection = load_skills_from_roots_with_drift(&roots)?;
-            let matched: Vec<_> = collection
-                .skills
-                .into_iter()
-                .filter(|s| s.name.to_lowercase() == name)
-                .collect();
+            let mut collection = load_skills_from_roots_with_drift(&roots)?;
+            collection.skills.retain(|s| s.name.to_lowercase() == name);
             // #706: return typed error when named skill is not found instead of silent empty list
-            if matched.is_empty() {
+            if collection.skills.is_empty() {
                 return Ok(json!({
                     "kind": "skills",
                     "action": "show",
@@ -2965,82 +2936,49 @@ pub fn handle_skills_slash_command_json(args: Option<&str>, cwd: &Path) -> std::
                     "hint": "Run `claw skills list` to see available skills.",
                 }));
             }
-            let matched_collection = SkillCollection {
-                skills: matched,
-                metadata_drift: collection.metadata_drift,
+            Ok(render_skills_report_json_with_action(&collection, "show"))
+        }
+        SkillsAction::InstallMissingSource { with_project_usage } => {
+            let usage = if with_project_usage {
+                "Usage: claw skills install [--project] <path>"
+            } else {
+                "Usage: claw skills install <path>"
             };
-            Ok(render_skills_report_json_with_action(
-                &matched_collection,
-                "show",
+            Ok(render_skills_missing_argument_json(
+                "install",
+                "install_source",
+                usage,
             ))
         }
-        Some("install") => Ok(render_skills_missing_argument_json(
-            "install",
-            "install_source",
-            "Usage: claw skills install <path>",
-        )),
-        // #95: support --project flag for project-level install
-        Some(args) if args.starts_with("install ") => {
-            let rest = args["install ".len()..].trim();
-            let (target, project_flag) = if let Some(t) = rest.strip_prefix("--project") {
-                (t.trim_start().trim_start_matches('=').trim(), true)
-            } else {
-                (rest, false)
-            };
-            if target.is_empty() {
-                return Ok(render_skills_missing_argument_json(
-                    "install",
-                    "install_source",
-                    "Usage: claw skills install [--project] <path>",
-                ));
-            }
-            let result = if project_flag {
+        SkillsAction::Install { target, project } => {
+            let result = if project {
                 let project_root = cwd.join(".claw").join("skills");
-                install_skill_into(target, cwd, &project_root)
+                install_skill_into(&target, cwd, &project_root)
             } else {
-                install_skill(target, cwd)
+                install_skill(&target, cwd)
             };
             match result {
                 Ok(install) => Ok(render_skill_install_report_json(&install)),
-                Err(error) => Ok(render_skill_install_error_json(target, &error)),
+                Err(error) => Ok(render_skill_install_error_json(&target, &error)),
             }
         }
-        Some("uninstall" | "remove" | "delete") => Ok(render_skills_missing_argument_json(
+        SkillsAction::UninstallMissingName => Ok(render_skills_missing_argument_json(
             "uninstall",
             "skill_name",
             "Usage: claw skills uninstall <name>",
         )),
-        Some(args)
-            if args.starts_with("uninstall ")
-                || args.starts_with("remove ")
-                || args.starts_with("delete ") =>
-        {
-            let (_, target) = args.split_once(' ').unwrap_or_default();
-            let target = target.trim();
-            if target.is_empty() {
-                return Ok(render_skills_missing_argument_json(
-                    "uninstall",
-                    "skill_name",
-                    "Usage: claw skills uninstall <name>",
-                ));
-            }
-            match uninstall_skill(target)? {
-                SkillUninstallOutcome::Removed(skill) => {
-                    Ok(render_skill_uninstall_report_json(&skill))
-                }
-                SkillUninstallOutcome::Missing {
-                    requested,
-                    registry_root,
-                    available_names,
-                } => Ok(render_skill_uninstall_missing_json(
-                    &requested,
-                    &registry_root,
-                    &available_names,
-                )),
-            }
-        }
-        Some(args) if is_help_arg(args) => Ok(render_skills_usage_json(None)),
-        Some(args) => Ok(render_skills_usage_json(Some(args))),
+        SkillsAction::Uninstall { target } => match uninstall_skill(&target)? {
+            SkillUninstallOutcome::Removed(skill) => Ok(render_skill_uninstall_report_json(&skill)),
+            SkillUninstallOutcome::Missing {
+                requested,
+                registry_root,
+                available_names,
+            } => Ok(render_skill_uninstall_missing_json(
+                &requested,
+                &registry_root,
+                &available_names,
+            )),
+        },
     }
 }
 
@@ -3189,24 +3127,69 @@ pub fn resolve_skill_path(cwd: &Path, skill: &str) -> std::io::Result<PathBuf> {
     ))
 }
 
+enum McpAction {
+    Help(Option<String>),
+    List,
+    ShowMissingServer,
+    Show { server_name: String },
+    UnsupportedAction { action: String, hint: &'static str },
+    UnknownSubcommand(String),
+}
+
+fn parse_mcp_action(args: Option<&str>) -> McpAction {
+    if let Some(args) = normalize_optional_args(args) {
+        if let Some(help_path) = help_path_from_args(args) {
+            return match help_path.as_slice() {
+                [] => McpAction::Help(None),
+                ["show", ..] => McpAction::Help(Some("show".to_string())),
+                _ => McpAction::Help(Some(help_path.join(" "))),
+            };
+        }
+    }
+
+    match normalize_optional_args(args) {
+        None | Some("list") => McpAction::List,
+        Some(args) if is_help_arg(args) => McpAction::Help(None),
+        Some("show") => McpAction::ShowMissingServer,
+        Some(args) if args.split_whitespace().next() == Some("show") => {
+            let mut parts = args.split_whitespace();
+            let _ = parts.next();
+            let Some(server_name) = parts.next() else {
+                return McpAction::ShowMissingServer;
+            };
+            if parts.next().is_some() {
+                return McpAction::Help(Some(args.to_string()));
+            }
+            McpAction::Show {
+                server_name: server_name.to_string(),
+            }
+        }
+        Some(args) if args.split_whitespace().next() == Some("list") && args.contains(' ') => {
+            // `mcp list <filter>` — list does not accept arguments; treat as unsupported action.
+            McpAction::UnsupportedAction {
+                action: args.to_string(),
+                hint: "list accepts no filter argument; use `claw mcp list`",
+            }
+        }
+        Some(args) if matches!(args.split_whitespace().next(), Some("info" | "describe")) => {
+            McpAction::UnsupportedAction {
+                action: args.to_string(),
+                hint: "use `claw mcp show <server>` to inspect a server",
+            }
+        }
+        Some(args) => McpAction::UnknownSubcommand(args.to_string()),
+    }
+}
+
 #[allow(clippy::unnecessary_wraps)]
 fn render_mcp_report_for(
     loader: &ConfigLoader,
     cwd: &Path,
     args: Option<&str>,
 ) -> Result<String, runtime::ConfigError> {
-    if let Some(args) = normalize_optional_args(args) {
-        if let Some(help_path) = help_path_from_args(args) {
-            return Ok(match help_path.as_slice() {
-                [] => render_mcp_usage(None),
-                ["show", ..] => render_mcp_usage(Some("show")),
-                _ => render_mcp_usage(Some(&help_path.join(" "))),
-            });
-        }
-    }
-
-    match normalize_optional_args(args) {
-        None | Some("list") => match loader.load() {
+    match parse_mcp_action(args) {
+        McpAction::Help(topic) => Ok(render_mcp_usage(topic.as_deref())),
+        McpAction::List => match loader.load() {
             Ok(runtime_config) => Ok(render_mcp_summary_report(cwd, runtime_config.mcp())),
             Err(err) => {
                 let empty = McpConfigCollection::default();
@@ -3216,24 +3199,15 @@ fn render_mcp_report_for(
                 ))
             }
         },
-        Some(args) if is_help_arg(args) => Ok(render_mcp_usage(None)),
-        Some("show") => Ok(render_mcp_missing_argument_text("show")),
-        Some(args) if args.split_whitespace().next() == Some("show") => {
-            let mut parts = args.split_whitespace();
-            let _ = parts.next();
-            let Some(server_name) = parts.next() else {
-                return Ok(render_mcp_missing_argument_text("show"));
-            };
-            if parts.next().is_some() {
-                return Ok(render_mcp_usage(Some(args)));
-            }
+        McpAction::ShowMissingServer => Ok(render_mcp_missing_argument_text("show")),
+        McpAction::Show { server_name } => {
             // #144: same degradation for `mcp show`; if config won't parse,
             // the specific server lookup can't succeed, so report the parse
             // error with context.
             match loader.load() {
                 Ok(runtime_config) => Ok(render_mcp_server_report(
                     cwd,
-                    server_name,
+                    &server_name,
                     runtime_config.mcp(),
                 )),
                 Err(err) => Ok(format!(
@@ -3241,20 +3215,10 @@ fn render_mcp_report_for(
                 )),
             }
         }
-        Some(args) if args.split_whitespace().next() == Some("list") && args.contains(' ') => {
-            // `mcp list <filter>` — list does not accept arguments; treat as unsupported action.
-            Ok(render_mcp_unsupported_action_text(
-                args,
-                "list accepts no filter argument; use `claw mcp list`",
-            ))
+        McpAction::UnsupportedAction { action, hint } => {
+            Ok(render_mcp_unsupported_action_text(&action, hint))
         }
-        Some(args) if matches!(args.split_whitespace().next(), Some("info" | "describe")) => {
-            Ok(render_mcp_unsupported_action_text(
-                args,
-                "use `claw mcp show <server>` to inspect a server",
-            ))
-        }
-        Some(args) => Ok(render_mcp_usage(Some(args))),
+        McpAction::UnknownSubcommand(args) => Ok(render_mcp_usage(Some(&args))),
     }
 }
 
@@ -3285,18 +3249,9 @@ fn render_mcp_report_json_for(
     cwd: &Path,
     args: Option<&str>,
 ) -> Result<Value, runtime::ConfigError> {
-    if let Some(args) = normalize_optional_args(args) {
-        if let Some(help_path) = help_path_from_args(args) {
-            return Ok(match help_path.as_slice() {
-                [] => render_mcp_usage_json(None),
-                ["show", ..] => render_mcp_usage_json(Some("show")),
-                _ => render_mcp_usage_json(Some(&help_path.join(" "))),
-            });
-        }
-    }
-
-    match normalize_optional_args(args) {
-        None | Some("list") => match load_runtime_config_without_stderr_warnings(loader) {
+    match parse_mcp_action(args) {
+        McpAction::Help(topic) => Ok(render_mcp_usage_json(topic.as_deref())),
+        McpAction::List => match load_runtime_config_without_stderr_warnings(loader) {
             Ok(runtime_config) => {
                 let mut value = render_mcp_summary_report_json(cwd, runtime_config.mcp());
                 if let Some(map) = value.as_object_mut() {
@@ -3328,22 +3283,13 @@ fn render_mcp_report_json_for(
                 Ok(value)
             }
         },
-        Some(args) if is_help_arg(args) => Ok(render_mcp_usage_json(None)),
-        Some("show") => Ok(render_mcp_missing_argument_json("show")),
-        Some(args) if args.split_whitespace().next() == Some("show") => {
-            let mut parts = args.split_whitespace();
-            let _ = parts.next();
-            let Some(server_name) = parts.next() else {
-                return Ok(render_mcp_missing_argument_json("show"));
-            };
-            if parts.next().is_some() {
-                return Ok(render_mcp_usage_json(Some(args)));
-            }
+        McpAction::ShowMissingServer => Ok(render_mcp_missing_argument_json("show")),
+        McpAction::Show { server_name } => {
             // #144: same degradation pattern for show action.
             match load_runtime_config_without_stderr_warnings(loader) {
                 Ok(runtime_config) => {
                     let mut value =
-                        render_mcp_server_report_json(cwd, server_name, runtime_config.mcp());
+                        render_mcp_server_report_json(cwd, &server_name, runtime_config.mcp());
                     if let Some(map) = value.as_object_mut() {
                         if map.get("found") == Some(&Value::Bool(true)) {
                             map.insert(
@@ -3372,25 +3318,18 @@ fn render_mcp_report_json_for(
                 })),
             }
         }
-        Some(args) if args.split_whitespace().next() == Some("list") && args.contains(' ') => {
-            Ok(render_mcp_unsupported_action_json(
-                args,
-                "list accepts no filter argument; use `claw mcp list`",
-            ))
+        McpAction::UnsupportedAction { action, hint } => {
+            Ok(render_mcp_unsupported_action_json(&action, hint))
         }
-        Some(args) if matches!(args.split_whitespace().next(), Some("info" | "describe")) => {
-            Ok(render_mcp_unsupported_action_json(
-                args,
-                "use `claw mcp show <server>` to inspect a server",
-            ))
-        }
-        Some(args) => {
+        McpAction::UnknownSubcommand(args) => {
             // #681: unsupported mutation verbs (add, remove, delete, enable, disable)
             // and other unknown sub-actions return a typed error instead of help with exit 0.
-            let verb = args.split_whitespace().next().unwrap_or(args);
+            let verb = args.split_whitespace().next().unwrap_or(&args);
             Ok(render_mcp_unsupported_action_json(
-                args,
-                &format!("`{verb}` is not a supported MCP sub-action; supported actions: list, show, help"),
+                &args,
+                &format!(
+                    "`{verb}` is not a supported MCP sub-action; supported actions: list, show, help"
+                ),
             ))
         }
     }

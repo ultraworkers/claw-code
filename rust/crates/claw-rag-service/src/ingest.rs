@@ -8,8 +8,8 @@ use walkdir::WalkDir;
 
 use crate::chunk::chunk_text;
 use crate::db::{
-    delete_file_and_chunks, file_is_unchanged, insert_chunk, insert_embedding, list_all_files,
-    open_db, upsert_file_meta,
+    delete_file_and_chunks, delete_files_and_chunks, file_is_unchanged,
+    insert_chunks_and_embeddings_batch, list_all_files, open_db, upsert_file_meta,
 };
 use crate::embed::{embed_batch, EmbedConfig};
 #[cfg(feature = "qdrant-index")]
@@ -47,7 +47,7 @@ fn is_text_extension(path: &Path) -> bool {
 }
 
 async fn flush_path_batch(
-    conn: &rusqlite::Connection,
+    conn: &mut rusqlite::Connection,
     path: &str,
     batch: &mut Vec<(i32, String)>,
     client: &Client,
@@ -63,28 +63,30 @@ async fn flush_path_batch(
         return Err("embed batch size mismatch".into());
     }
 
+    let drained = std::mem::take(batch);
+    let db_items: Vec<(i32, &str, &[f32])> = drained
+        .iter()
+        .zip(&vecs)
+        .map(|((ord, text), vec)| (*ord, text.as_str(), vec.as_slice()))
+        .collect();
+    let ids = insert_chunks_and_embeddings_batch(conn, path, &db_items)?;
+    stats.embeddings_written += ids.len();
+
     #[cfg(feature = "qdrant-index")]
-    let mut qdrant_points: Vec<ChunkPoint> = Vec::with_capacity(batch.len());
-
-    for ((ord, t), vec) in batch.drain(..).zip(vecs) {
-        let dim = vec.len();
-        let cid = insert_chunk(conn, path, ord, &t)?;
-        insert_embedding(conn, cid, dim, &vec)?;
-        stats.embeddings_written += 1;
-
-        #[cfg(feature = "qdrant-index")]
-        {
-            qdrant_points.push(ChunkPoint {
-                id: cid,
+    {
+        let qdrant_points: Vec<ChunkPoint> = ids
+            .into_iter()
+            .zip(drained)
+            .zip(vecs)
+            .map(|((id, (_, text)), vec)| ChunkPoint {
+                id,
                 vec,
                 path: path.to_string(),
-                text: t,
-            });
-        }
+                text,
+            })
+            .collect();
+        upsert_points(qdrant_points).await?;
     }
-
-    #[cfg(feature = "qdrant-index")]
-    upsert_points(qdrant_points).await?;
 
     Ok(())
 }
@@ -95,7 +97,7 @@ pub async fn run_ingest(
     cfg: &EmbedConfig,
     client: &Client,
 ) -> Result<IngestStats, String> {
-    let conn = open_db(db_path)?;
+    let mut conn = open_db(db_path)?;
 
     let mut all_files: Vec<(String, PathBuf)> = Vec::new();
     let mut seen_paths: Vec<String> = Vec::new();
@@ -165,7 +167,7 @@ pub async fn run_ingest(
         }
 
         // Re-index this file: delete previous chunks (and embeddings) for path.
-        delete_file_and_chunks(&conn, &rel)?;
+        delete_file_and_chunks(&mut conn, &rel)?;
 
         let pieces = chunk_text(&raw, CHUNK_CHARS, CHUNK_OVERLAP);
         if pieces.is_empty() {
@@ -179,10 +181,10 @@ pub async fn run_ingest(
                 i32::try_from(ord).map_err(|_| "file produced too many chunks".to_string())?;
             batch.push((ord_i32, piece));
             if batch.len() >= EMBED_BATCH {
-                flush_path_batch(&conn, &rel, &mut batch, client, cfg, &mut stats).await?;
+                flush_path_batch(&mut conn, &rel, &mut batch, client, cfg, &mut stats).await?;
             }
         }
-        flush_path_batch(&conn, &rel, &mut batch, client, cfg, &mut stats).await?;
+        flush_path_batch(&mut conn, &rel, &mut batch, client, cfg, &mut stats).await?;
 
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -197,11 +199,11 @@ pub async fn run_ingest(
     for p in &seen_paths {
         seen_set.insert(p.as_str());
     }
-    for p in list_all_files(&conn)? {
-        if !seen_set.contains(p.as_str()) {
-            delete_file_and_chunks(&conn, &p)?;
-        }
-    }
+    let stale_paths: Vec<String> = list_all_files(&conn)?
+        .into_iter()
+        .filter(|p| !seen_set.contains(p.as_str()))
+        .collect();
+    delete_files_and_chunks(&mut conn, &stale_paths)?;
 
     Ok(stats)
 }

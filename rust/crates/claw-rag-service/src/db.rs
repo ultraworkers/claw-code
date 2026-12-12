@@ -99,12 +99,33 @@ ON CONFLICT(path) DO UPDATE SET
     Ok(())
 }
 
-pub fn delete_file_and_chunks(conn: &Connection, path: &str) -> Result<(), String> {
-    // Delete chunks first (embeddings cascade); then remove file meta.
-    conn.execute("DELETE FROM chunks WHERE path=?1", params![path])
-        .map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM files WHERE path=?1", params![path])
-        .map_err(|e| e.to_string())?;
+pub fn delete_file_and_chunks(conn: &mut Connection, path: &str) -> Result<(), String> {
+    delete_files_and_chunks(conn, &[path])
+}
+
+pub fn delete_files_and_chunks<S: AsRef<str>>(
+    conn: &mut Connection,
+    paths: &[S],
+) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut del_chunks = tx
+            .prepare("DELETE FROM chunks WHERE path=?1")
+            .map_err(|e| e.to_string())?;
+        let mut del_files = tx
+            .prepare("DELETE FROM files WHERE path=?1")
+            .map_err(|e| e.to_string())?;
+        for path in paths {
+            let p = path.as_ref();
+            // Delete chunks first (embeddings cascade); then remove file meta.
+            del_chunks.execute(params![p]).map_err(|e| e.to_string())?;
+            del_files.execute(params![p]).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -122,35 +143,39 @@ pub fn list_all_files(conn: &Connection) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-pub fn insert_chunk(
-    conn: &Connection,
+pub fn insert_chunks_and_embeddings_batch(
+    conn: &mut Connection,
     path: &str,
-    ordinal: i32,
-    text: &str,
-) -> Result<i64, String> {
-    conn.execute(
-        "INSERT INTO chunks (path, ordinal, text) VALUES (?1, ?2, ?3)",
-        params![path, ordinal, text],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(conn.last_insert_rowid())
-}
-
-pub fn insert_embedding(
-    conn: &Connection,
-    chunk_id: i64,
-    dim: usize,
-    vec: &[f32],
-) -> Result<(), String> {
-    let bytes = f32_slice_to_blob(vec);
-    let dim_i64 = i64::try_from(dim).map_err(|_| "embedding dim too large".to_string())?;
-    conn.execute(
-        "INSERT INTO embeddings (chunk_id, dim, vec) VALUES (?1, ?2, ?3)",
-        params![chunk_id, dim_i64, bytes],
-    )
-    .map_err(|e| e.to_string())?;
-
-    Ok(())
+    items: &[(i32, &str, &[f32])],
+) -> Result<Vec<i64>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut ids = Vec::with_capacity(items.len());
+    {
+        let mut chunk_stmt = tx
+            .prepare("INSERT INTO chunks (path, ordinal, text) VALUES (?1, ?2, ?3)")
+            .map_err(|e| e.to_string())?;
+        let mut emb_stmt = tx
+            .prepare("INSERT INTO embeddings (chunk_id, dim, vec) VALUES (?1, ?2, ?3)")
+            .map_err(|e| e.to_string())?;
+        for (ordinal, text, vec) in items {
+            chunk_stmt
+                .execute(params![path, ordinal, text])
+                .map_err(|e| e.to_string())?;
+            let chunk_id = tx.last_insert_rowid();
+            let bytes = f32_slice_to_blob(vec);
+            let dim_i64 =
+                i64::try_from(vec.len()).map_err(|_| "embedding dim too large".to_string())?;
+            emb_stmt
+                .execute(params![chunk_id, dim_i64, bytes])
+                .map_err(|e| e.to_string())?;
+            ids.push(chunk_id);
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(ids)
 }
 
 pub(crate) fn f32_slice_to_blob(v: &[f32]) -> Vec<u8> {
@@ -207,4 +232,49 @@ pub fn chunk_count(conn: &Connection) -> Result<i64, String> {
         .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::{
+        chunk_count, delete_files_and_chunks, insert_chunks_and_embeddings_batch, list_all_files,
+        load_all_indexed, open_db, upsert_file_meta,
+    };
+
+    #[test]
+    fn batch_insert_and_batch_delete_are_transactional() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("rag.sqlite");
+        let mut conn = open_db(&db_path).expect("open db");
+
+        let v0 = [0.25_f32, 0.75_f32];
+        let v1 = [0.5_f32, 0.5_f32];
+        let ids = insert_chunks_and_embeddings_batch(
+            &mut conn,
+            "repo:a.rs",
+            &[(0, "alpha", &v0), (1, "beta", &v1)],
+        )
+        .expect("batch insert");
+        upsert_file_meta(&conn, "repo:a.rs", "hash-a", 10, 100, 200).expect("meta a");
+        upsert_file_meta(&conn, "repo:b.rs", "hash-b", 20, 100, 200).expect("meta b");
+
+        assert_eq!(ids.len(), 2);
+        assert_eq!(chunk_count(&conn).expect("count"), 2);
+        assert_eq!(load_all_indexed(&conn).expect("indexed").len(), 2);
+
+        // Duplicate ordinal within a batch rolls back the entire transaction.
+        let dup_err = insert_chunks_and_embeddings_batch(
+            &mut conn,
+            "repo:c.rs",
+            &[(0, "first", &v0), (0, "duplicate", &v1)],
+        );
+        assert!(dup_err.is_err());
+        assert_eq!(chunk_count(&conn).expect("count after rollback"), 2);
+
+        delete_files_and_chunks(&mut conn, &["repo:a.rs", "repo:b.rs"]).expect("batch delete");
+        assert_eq!(chunk_count(&conn).expect("count after delete"), 0);
+        assert!(list_all_files(&conn).expect("files").is_empty());
+    }
 }
