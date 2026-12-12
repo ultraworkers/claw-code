@@ -831,8 +831,15 @@ fn annotate_config_file_precedence(
         }
     }
 
-    // A later nested read-only mode can remove the legacy key altogether.
-    if !merged.contains_key("permissionMode") {
+    // Match mode resolution: a surviving legacy string takes precedence,
+    // but a later nested restriction can remove it during the merge.
+    if merged
+        .get("permissionMode")
+        .and_then(JsonValue::as_str)
+        .is_some()
+    {
+        winning_file_by_key.remove("permissions.defaultMode");
+    } else {
         winning_file_by_key.remove("permissionMode");
     }
 
@@ -4124,6 +4131,20 @@ mod tests {
             r#"{"permissions":{"defaultMode":"dontAsk"}}"#,
         )
         .unwrap();
+        let inspection = loader.inspect_collecting_warnings();
+        let local = inspection
+            .files
+            .iter()
+            .find(|file| file.entry.path == cwd.join(".claw/settings.local.json"))
+            .unwrap();
+        assert_eq!(local.shadowed_keys, ["permissions.defaultMode"]);
+        assert!(local.wins_for_keys.is_empty());
+        let project = inspection
+            .files
+            .iter()
+            .find(|file| file.entry.path == cwd.join(".claw/settings.json"))
+            .unwrap();
+        assert_eq!(project.wins_for_keys, ["permissionMode"]);
         assert_eq!(
             loader.load().unwrap().permission_mode(),
             Some(ResolvedPermissionMode::ReadOnly)
