@@ -536,17 +536,19 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "edit_file",
-            description: "Replace text in a workspace file.",
+            description: "Replace text in a workspace file. Supply old_text and new_text (or old_string and new_string).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "old_string": { "type": "string" },
                     "new_string": { "type": "string" },
+                    "old_text": { "type": "string" },
+                    "new_text": { "type": "string" },
                     "replace_all": { "type": "boolean" },
                     "all": { "type": "boolean", "description": "Replace every occurrence. Use instead of replace_all." }
                 },
-                "required": ["path", "old_string", "new_string"],
+                "required": ["path"],
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::WorkspaceWrite,
@@ -2932,7 +2934,9 @@ struct WriteFileInput {
 #[derive(Debug, Deserialize)]
 struct EditFileInput {
     path: String,
+    #[serde(alias = "old_text")]
     old_string: String,
+    #[serde(alias = "new_text")]
     new_string: String,
     #[serde(alias = "all")]
     replace_all: Option<bool>,
@@ -10516,12 +10520,28 @@ mod tests {
     }
 
     #[test]
-    fn edit_file_schema_exposes_all() {
+    fn edit_file_schema_exposes_documented_fields() {
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "edit_file")
             .expect("edit_file");
         assert_eq!(spec.input_schema["properties"]["all"]["type"], "boolean");
+        for field in ["old_text", "new_text"] {
+            assert_eq!(spec.input_schema["properties"][field]["type"], "string");
+        }
+        assert_eq!(spec.input_schema["required"], json!(["path"]));
+    }
+
+    #[test]
+    fn edit_file_rejects_missing_or_duplicate_text_fields() {
+        for input in [
+            json!({"path": "file", "old_text": "a"}),
+            json!({"path": "file", "new_text": "b"}),
+            json!({"path": "file", "old_text": "a", "old_string": "c", "new_text": "b"}),
+            json!({"path": "file", "old_text": "a", "new_string": "c", "new_text": "b"}),
+        ] {
+            assert!(serde_json::from_value::<super::EditFileInput>(input).is_err());
+        }
     }
 
     #[test]
@@ -10593,6 +10613,16 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.join("nested/demo.txt")).expect("read file"),
             "omega\nbeta\ngamma\n"
+        );
+
+        execute_tool(
+            "edit_file",
+            &json!({ "path": "nested/demo.txt", "old_text": "omega", "new_text": "alpha", "all": true }),
+        )
+        .expect("documented edit fields should succeed");
+        assert_eq!(
+            fs::read_to_string(root.join("nested/demo.txt")).expect("read file"),
+            "alpha\nbeta\ngamma\n"
         );
 
         for (flag, replace_all) in [("all", false), ("replace_all", true), ("all", true)] {
