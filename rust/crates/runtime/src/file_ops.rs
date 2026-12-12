@@ -231,6 +231,15 @@ pub struct GlobSearchOutput {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GrepTruncation {
+    #[default]
+    Head,
+    Tail,
+    Both,
+}
+
 /// Parameters accepted by the grep-style search tool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GrepSearchInput {
@@ -256,6 +265,8 @@ pub struct GrepSearchInput {
     pub file_type: Option<String>,
     #[serde(alias = "limit")]
     pub head_limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncation: Option<GrepTruncation>,
     pub offset: Option<usize>,
     pub multiline: Option<bool>,
 }
@@ -1003,15 +1014,13 @@ fn grep_search_impl(
         }
     }
 
-    let (filenames, applied_limit, applied_offset) =
-        apply_limit(filenames, input.head_limit, input.offset);
+    let (filenames, applied_limit, applied_offset) = apply_limit(filenames, input);
     if output_mode == "content" {
         return Ok(build_grep_content_output(
             output_mode,
             filenames,
             content_lines,
-            input.head_limit,
-            input.offset,
+            input,
         ));
     }
 
@@ -1031,10 +1040,9 @@ fn build_grep_content_output(
     output_mode: String,
     filenames: Vec<String>,
     content_lines: Vec<String>,
-    head_limit: Option<usize>,
-    offset: Option<usize>,
+    input: &GrepSearchInput,
 ) -> GrepSearchOutput {
-    let (lines, limit, offset) = apply_limit(content_lines, head_limit, offset);
+    let (lines, limit, offset) = apply_limit(content_lines, input);
     GrepSearchOutput {
         mode: Some(output_mode),
         num_files: filenames.len(),
@@ -1191,18 +1199,25 @@ fn matches_optional_filters(
 
 fn apply_limit<T>(
     items: Vec<T>,
-    limit: Option<usize>,
-    offset: Option<usize>,
+    input: &GrepSearchInput,
 ) -> (Vec<T>, Option<usize>, Option<usize>) {
-    let offset_value = offset.unwrap_or(0);
+    let offset_value = input.offset.unwrap_or(0);
     let mut items = items.into_iter().skip(offset_value).collect::<Vec<_>>();
-    let explicit_limit = limit.unwrap_or(250);
+    let explicit_limit = input.head_limit.unwrap_or(250);
     if explicit_limit == 0 {
         return (items, None, (offset_value > 0).then_some(offset_value));
     }
 
     let truncated = items.len() > explicit_limit;
-    items.truncate(explicit_limit);
+    if truncated {
+        let keep_front = match input.truncation.unwrap_or_default() {
+            GrepTruncation::Head => explicit_limit,
+            GrepTruncation::Tail => 0,
+            GrepTruncation::Both => explicit_limit.div_ceil(2),
+        };
+        let omitted = items.len() - explicit_limit;
+        items.drain(keep_front..keep_front + omitted);
+    }
     (
         items,
         truncated.then_some(explicit_limit),
@@ -1833,6 +1848,7 @@ mod tests {
             case_insensitive: Some(false),
             file_type: None,
             head_limit: Some(10),
+            truncation: None,
             offset: Some(0),
             multiline: Some(false),
         })
@@ -1861,6 +1877,7 @@ mod tests {
                 case_insensitive: None,
                 file_type: None,
                 head_limit: None,
+                truncation: None,
                 offset: None,
                 multiline: None,
             })
@@ -1914,6 +1931,7 @@ mod tests {
                 case_insensitive: None,
                 file_type: None,
                 head_limit: None,
+                truncation: None,
                 offset: None,
                 multiline: None,
             })
@@ -1971,6 +1989,7 @@ mod tests {
                 case_insensitive: None,
                 file_type: None,
                 head_limit: None,
+                truncation: None,
                 offset: None,
                 multiline: None,
             })
@@ -2015,6 +2034,7 @@ mod tests {
                 case_insensitive: None,
                 file_type: None,
                 head_limit: None,
+                truncation: None,
                 offset: None,
                 multiline,
             })
@@ -2056,6 +2076,7 @@ mod tests {
                 case_insensitive: None,
                 file_type: None,
                 head_limit: None,
+                truncation: None,
                 offset: None,
                 multiline,
             })
@@ -2139,6 +2160,7 @@ mod tests {
                 case_insensitive: None,
                 file_type: None,
                 head_limit: None,
+                truncation: None,
                 offset: None,
                 multiline,
             })

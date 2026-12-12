@@ -606,6 +606,10 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "file_type": { "type": "string" },
                     "head_limit": { "type": "integer", "minimum": 1 },
                     "limit": { "type": "integer", "minimum": 1 },
+                    "truncation": {
+                        "type": "string", "enum": ["head", "tail", "both"],
+                        "description": "Which end of the results to keep after offset when limited. Defaults to head. Both gives the extra result to the head for odd limits."
+                    },
                     "offset": { "type": "integer", "minimum": 0 },
                     "multiline": { "type": "boolean" }
                 },
@@ -7515,6 +7519,39 @@ mod tests {
             explicit[key] = json!(if key == "context" { 0 } else { 1 });
             assert_eq!(search(&explicit)["numLines"], expected, "{key}");
         }
+    }
+
+    #[test]
+    fn given_grep_truncation_when_limited_then_keeps_requested_ends() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let mut input = json!({
+            "path": "Cargo.toml", "pattern": ".", "context": 0,
+            "output_mode": "content", "offset": 1
+        });
+        let search = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).unwrap();
+            output["content"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let lines = search(&input);
+        let n = lines.len();
+        input["limit"] = json!(3);
+        input["truncation"] = json!("tail");
+        assert_eq!(search(&input), lines[n - 3..]);
+        input["truncation"] = json!("both");
+        assert_eq!(search(&input), [&lines[..2], &lines[n - 1..]].concat());
+        input["truncation"] = json!("head");
+        assert_eq!(search(&input), lines[..3]);
+        input["truncation"] = json!("middle");
+        assert!(registry.execute("grep_search", &input).is_err());
     }
 
     #[test]
