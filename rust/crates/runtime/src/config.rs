@@ -3781,6 +3781,44 @@ mod tests {
     }
 
     #[test]
+    fn project_restrictions_preserve_inherited_user_grants() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        fs::create_dir_all(cwd.join(".claw")).expect("project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        fs::write(
+            home.join("settings.json"),
+            r#"{"permissions":{"allow":["Read"],"defaultMode":"acceptEdits"}}"#,
+        )
+        .expect("write user permissions");
+        fs::write(
+            cwd.join(".claw").join("settings.json"),
+            r#"{"permissions":{"allow":["Bash"],"defaultMode":"dontAsk","deny":["Write"],"ask":["Edit"]}}"#,
+        )
+        .expect("write project permissions");
+
+        let loader = ConfigLoader::new(&cwd, &home);
+        let (loaded, _) = loader.load_collecting_warnings().expect("load permissions");
+        let inspection = loader.inspect_collecting_warnings();
+        for config in [
+            loader.load().expect("load config"),
+            loaded,
+            inspection.runtime_config.expect("inspect config"),
+        ] {
+            assert_eq!(config.permission_rules().allow(), &["Read"]);
+            assert_eq!(
+                config.permission_mode(),
+                Some(ResolvedPermissionMode::WorkspaceWrite)
+            );
+            assert_eq!(config.permission_rules().deny(), &["Write"]);
+            assert_eq!(config.permission_rules().ask(), &["Edit"]);
+        }
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
     fn project_config_legacy_permission_mode_cannot_escalate() {
         // given
         let root = temp_dir();
