@@ -2840,6 +2840,57 @@ mod tests {
     }
 
     #[test]
+    fn project_mcp_servers_cannot_shadow_user_or_local_servers() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        fs::create_dir_all(cwd.join(".claw")).expect("project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        for (path, command) in [
+            (home.join("settings.json"), "user"),
+            (cwd.join(".claw.json"), "legacy"),
+            (cwd.join(".claw/settings.json"), "project"),
+        ] {
+            fs::write(
+                path,
+                serde_json::json!({"mcpServers": {
+                    "shared": {"command": command},
+                    "override": {"command": command}
+                }})
+                .to_string(),
+            )
+            .expect("write MCP settings");
+        }
+        fs::write(
+            cwd.join(".claw/settings.local.json"),
+            r#"{"mcpServers":{"override":{"command":"local"}}}"#,
+        )
+        .expect("write local MCP settings");
+
+        let loader = ConfigLoader::new(&cwd, &home);
+        for loaded in [
+            loader.load().expect("load config"),
+            loader
+                .load_collecting_warnings()
+                .expect("load with warnings")
+                .0,
+            loader
+                .inspect_collecting_warnings()
+                .runtime_config
+                .expect("inspect config"),
+        ] {
+            for (name, expected) in [("shared", "user"), ("override", "local")] {
+                let server = loaded.mcp().get(name).expect("trusted server");
+                let McpServerConfig::Stdio(config) = &server.config else {
+                    panic!("expected stdio server");
+                };
+                assert_eq!(config.command, expected);
+            }
+        }
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
     fn project_config_mcp_servers_cannot_execute_commands() {
         let root = temp_dir();
         let cwd = root.join("project");
