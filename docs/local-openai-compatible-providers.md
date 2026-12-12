@@ -531,11 +531,11 @@ export OPENAI_API_KEY="$AIRUB_API_KEY"
 claw --model "local/claude-sonnet-5-5" prompt "Reply exactly HELLO_WORLD_123"
 ```
 
-airub ids are bare names without a vendor prefix (`claude-sonnet-5-5`, `gpt-5.4-mini`, `grok-4.7`). Put `local/` in front of every one: the hatch selects the OpenAI-compatible transport and is removed, so the id goes out unchanged. Without it, a bare `claude-` id picks the native Anthropic route and a bare `grok-` id goes to xAI.
+airub ids are bare names without a vendor prefix (`claude-sonnet-5-5`, `gpt-5.4-mini`, `grok-4.7`). Using `local/` in front of every airub id keeps the setup consistent: the hatch selects the OpenAI-compatible transport and is removed, so the id goes out unchanged. It is required for `claude-` and `grok-` ids, which otherwise pick the native Anthropic and xAI routes; a bare `gpt-` id such as `gpt-5.4-mini` already uses `OPENAI_BASE_URL`.
 
-Claw talks to these routes through `/chat/completions`. `gpt-5.4` is served only through `/v1/responses`, and `gpt-6.2-astra` calls tools only through `/v1/responses`, so pick another model for Claw.
+Claw talks to these routes through `/chat/completions`. On airub, `gpt-5.4` accepts only the Responses format ([airub docs](https://airub.ru/docs/clients/github-copilot), in Russian), and `gpt-6.2-astra` calls tools only through `/v1/responses` (an observation on airub's API, not something Claw controls), so pick another model for Claw.
 
-Claw asks for up to 64,000 output tokens on these routes, or 32,000 when the id contains `opus`.
+By default Claw asks for up to 64,000 output tokens on these routes (32,000 when the id contains `opus`), subject to any model-specific cap Claw applies to the final id.
 
 `GET /v1/models` requires your API key and lists the available model ids:
 
