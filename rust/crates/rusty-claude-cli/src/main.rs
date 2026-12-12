@@ -14045,11 +14045,13 @@ fn format_tool_call_start(name: &str, input: &str) -> String {
             let path = extract_tool_path(&parsed);
             let old_value = parsed
                 .get("old_string")
+                .or_else(|| parsed.get("old_text"))
                 .or_else(|| parsed.get("oldString"))
                 .and_then(|value| value.as_str())
                 .unwrap_or_default();
             let new_value = parsed
                 .get("new_string")
+                .or_else(|| parsed.get("new_text"))
                 .or_else(|| parsed.get("newString"))
                 .and_then(|value| value.as_str())
                 .unwrap_or_default();
@@ -19795,6 +19797,16 @@ UU conflicted.rs",
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].text, "hello");
         assert_eq!(entries[1].text, "world");
+    }
+
+    #[test]
+    fn edit_file_preview_renders_documented_text_fields() {
+        let preview = format_tool_call_start(
+            "edit_file",
+            r#"{"path":"demo.txt","old_text":"before","new_text":"after"}"#,
+        );
+        assert!(preview.contains("- before"));
+        assert!(preview.contains("+ after"));
     }
 
     #[test]
