@@ -1418,30 +1418,24 @@ fn wildcard_match(pattern: &str, value: &str) -> bool {
     let pattern = pattern.to_ascii_lowercase();
     let value = value.to_ascii_lowercase();
     let parts = pattern.split('*').collect::<Vec<_>>();
-    let mut remainder = value.as_str();
-    let starts_with_wildcard = pattern.starts_with('*');
-    let ends_with_wildcard = pattern.ends_with('*');
-
-    if let Some(first) = parts.first().filter(|part| !part.is_empty()) {
-        if !starts_with_wildcard && !remainder.starts_with(first) {
-            return false;
-        }
-        if let Some(index) = remainder.find(first) {
-            remainder = &remainder[index + first.len()..];
-        }
-    }
-
-    for part in parts.iter().skip(1).filter(|part| !part.is_empty()) {
+    // `contains('*')` guarantees at least a first and a last part. The first part
+    // anchors the start, the last part anchors the end, and the parts in between
+    // are matched left to right. The last part is checked against the end of the
+    // value instead of its first occurrence, so `*_read` still matches
+    // `foo_read_read`.
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+        return false;
+    };
+    let Some(mut remainder) = value.strip_prefix(first) else {
+        return false;
+    };
+    for part in &parts[1..parts.len() - 1] {
         let Some(index) = remainder.find(part) else {
             return false;
         };
         remainder = &remainder[index + part.len()..];
     }
-
-    ends_with_wildcard
-        || parts
-            .last()
-            .is_none_or(|last| last.is_empty() || remainder.is_empty())
+    remainder.ends_with(last)
 }
 
 impl RuntimePermissionRuleConfig {
@@ -2904,6 +2898,23 @@ mod tests {
         assert!(entries[3].matches_tool("ReadFile"));
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn hook_matcher_wildcard_anchors_the_last_part_to_the_end() {
+        let matches = |matcher: &str, tool: &str| {
+            RuntimeHookCommand::with_matcher("hook", Some(matcher.to_string())).matches_tool(tool)
+        };
+        assert!(matches("*_read", "foo_read_read"));
+        assert!(matches("a*bb", "abbb"));
+        assert!(matches("mcp__*__read", "mcp__x__read__read"));
+        assert!(matches("Read*", "ReadFile"));
+        assert!(matches("*File", "ReadFile"));
+        assert!(matches("R*d*e", "ReadFile"));
+        assert!(!matches("*_read", "foo_read_write"));
+        assert!(!matches("a*a", "a"));
+        assert!(!matches("ab*b", "ab"));
+        assert!(!matches("Read*", "WriteRead"));
     }
 
     #[test]
