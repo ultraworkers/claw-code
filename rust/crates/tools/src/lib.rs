@@ -10547,7 +10547,7 @@ mod tests {
             "omega\nbeta\ngamma\n"
         );
 
-        for flag in ["replace_all", "all"] {
+        for (flag, replace_all) in [("all", false), ("replace_all", true), ("all", true)] {
             execute_tool(
                 "write_file",
                 &json!({ "path": "nested/demo.txt", "content": "alpha\nbeta\nalpha\n" }),
@@ -10559,15 +10559,19 @@ mod tests {
                     "path": "nested/demo.txt",
                     "old_string": "alpha",
                     "new_string": "omega",
-                    (flag): true
+                    (flag): replace_all
                 }),
             )
-            .expect("replace all should succeed");
+            .expect("edit with explicit flag should succeed");
             let edit_all_output: serde_json::Value = serde_json::from_str(&edit_all).expect("json");
-            assert_eq!(edit_all_output["replaceAll"], true);
+            assert_eq!(edit_all_output["replaceAll"], replace_all);
             assert_eq!(
                 fs::read_to_string(root.join("nested/demo.txt")).expect("read file"),
-                "omega\nbeta\nomega\n"
+                if replace_all {
+                    "omega\nbeta\nomega\n"
+                } else {
+                    "omega\nbeta\nalpha\n"
+                }
             );
         }
 
