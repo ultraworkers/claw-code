@@ -249,16 +249,22 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
 }
 
 #[test]
+fn explicit_default_requires_a_matching_user_grant_for_write() {
+    assert_user_write_policy("default", &["write_file"], true);
+    assert_user_write_policy("default", &["read_file"], false);
+}
+
+#[test]
 fn explicit_read_only_denies_user_allowed_write() {
-    assert_user_allowed_write_denied("read-only");
+    assert_user_write_policy("read-only", &["write_file"], false);
 }
 
 #[test]
 fn explicit_plan_denies_user_allowed_write() {
-    assert_user_allowed_write_denied("plan");
+    assert_user_write_policy("plan", &["write_file"], false);
 }
 
-fn assert_user_allowed_write_denied(permission_mode: &'static str) {
+fn assert_user_write_policy(permission_mode: &'static str, allow: &[&str], expect_write: bool) {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should build");
     let server = runtime
         .block_on(MockAnthropicService::spawn())
@@ -269,16 +275,27 @@ fn assert_user_allowed_write_denied(permission_mode: &'static str) {
     workspace.create().expect("workspace should exist");
     fs::write(
         workspace.home.join(".claw.json"),
-        r#"{"permissions":{"defaultMode":"danger-full-access","allow":["write_file"]}}"#,
+        serde_json::json!({
+            "permissions": {"defaultMode": "danger-full-access", "allow": allow}
+        })
+        .to_string(),
     )
     .expect("write user settings");
     let case = ScenarioCase {
-        name: "write_file_denied",
+        name: if expect_write {
+            "write_file_allowed"
+        } else {
+            "write_file_denied"
+        },
         permission_mode,
         allowed_tools: Some("write_file"),
         stdin: None,
         prepare: prepare_noop,
-        assert: assert_write_file_denied,
+        assert: if expect_write {
+            assert_write_file_allowed
+        } else {
+            assert_write_file_denied
+        },
         extra_env: None,
         resume_session: None,
     };
