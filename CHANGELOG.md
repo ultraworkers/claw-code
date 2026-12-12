@@ -5,6 +5,113 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.28] - 2026-12-12
+
+### Fixed
+
+- ToolSearch: required terms now match snake_case tool names, so `+web_fetch web_search` returns only WebFetch (#3477)
+
+## [0.1.27] - 2026-12-12
+
+### Fixed
+
+- agents: TOML string values are read when written without spaces around =, with a trailing comment, as literal strings, or with escapes (#3472)
+- PDF extraction: literal strings decode \b, \f and backslash line continuations (#3473)
+- WebFetch: numeric character references such as &#039; and &#x27; in fetched HTML are decoded (#3474)
+
+## [0.1.26] - 2026-12-12
+
+### Fixed
+
+- claw-analog doctor: a bracketed IPv6 host without a port, such as http://[::1], resolves without its brackets (#3466)
+- .env: inline comments after a value are dropped, and a # inside quotes or within a word is kept (#3467)
+- MCP stdio: frame headers ended by a bare newline are accepted (#3468)
+- grep_search: glob filters that name a directory, such as src/*.rs, match paths relative to the search root (#3470, fixes #3469)
+
+## [0.1.25] - 2026-12-12
+
+### Fixed
+
+- hooks: a wildcard matcher anchors its last part to the end of the tool name, so *_read matches foo_read_read (#3461)
+- MCP: malformed percent escapes in CCR proxy URLs stay literal instead of panicking or mis-decoding (#3462)
+- PowerShell: the -Path argument is found at the right offset when the command holds characters whose lowercase form has a different length (#3464)
+
+## [0.1.24] - 2026-12-11
+
+### Fixed
+
+- WebFetch: the page title is found correctly when lowercasing changes a character's byte length (#3458)
+- stale-base check: an annotated tag as the expected base resolves to its commit (#3459)
+- git context: staged files with non-ASCII names are listed unquoted (#3460)
+
+## [0.1.23] - 2026-12-11
+
+### Fixed
+
+- WebFetch: plain http to the IPv6 loopback [::1] is no longer upgraded to https (#3453)
+- WebFetch: HTML entities are decoded once, so escaped text such as &amp;lt; stays &lt; (#3455)
+- PDF text extraction: TJ strings after an escaped open paren are no longer dropped (#3456)
+
+## [0.1.22] - 2026-12-11
+
+### Fixed
+
+- usage: cumulative token counts saturate instead of overflowing in long sessions (#3449)
+- bash validation: git global option values (git -C /repo status) are no longer taken as the subcommand, and git -c / --config-env is never treated as read-only (#3450)
+- compaction: a stray </analysis> before the analysis block no longer keeps the block in the summary (#3452)
+
+## [0.1.21] - 2026-12-11
+
+### Fixed
+
+- read_file conflicts selector: a ||||||| line after the separator is content, not a base marker (#3445)
+- grep_search: $ matches before CRLF line endings in count and multiline modes (#3446)
+- compaction: key files keep their ./ and ../ prefixes in summaries (#3447)
+
+## [0.1.20] - 2026-12-11
+
+### Changed
+
+- glob_search: * and ? no longer cross directory separators; use **/ to recurse, as in a shell or ripgrep (#3443)
+
+### Fixed
+
+- grep_search: ^ and $ anchor to each line in count and multiline modes (#3441)
+- write_file: overwriting an existing non-UTF-8 file reports kind update instead of create (#3444)
+
+## [0.1.19] - 2026-12-11
+
+### Fixed
+
+- bash validation: an empty env assignment (FOO= rm -rf x) no longer hides the real command from read-only checks (#3431)
+- bash validation: sudo option values (sudo -u root rm ...) are skipped when finding the inner command (#3432)
+- bash validation: read-only mode blocks combined and long sed in-place flags (-ni, -Ei.bak, --in-place) (#3433)
+- read selectors: selecting lines from an empty file returns nothing instead of a phantom line (#3434)
+- grep_search: overlapping context lines are printed once (#3436)
+- grep_search: multiline patterns match across lines (#3437)
+- glob_search: base directories containing glob characters such as app/[id] are matched literally (#3438)
+- glob_search: brace groups after an unclosed brace are expanded (#3439)
+- read_file conflicts selector: an unterminated conflict start no longer swallows the next block (#3440)
+
+## [0.1.18] - 2026-12-11
+
+### Fixed
+
+- json: JsonValue::parse decodes an escaped UTF-16 surrogate pair (e.g. \ud83d\ude00) as one character instead of rejecting it (#3428)
+- read selectors: a huge start+count or a range ending at usize::MAX no longer overflows (debug panic / empty release read) and reads to end of file (#3429)
+- glob_search: nested brace groups such as *.{rs,{toml,md}} expand correctly (#3430)
+
+### Changed
+
+- Documentation: document bf16.ai (#3424), Lunomi (#3425) and Atlara (#3427) OpenAI-compatible setup
+
+## [0.1.17] - 2026-12-08
+
+### Fixed
+
+- bash: a command is now killed when its timeout fires instead of running on (#3421)
+- edit_file: rejects an empty old_string with InvalidInput instead of inserting new_string between every character or prepending it (#3422)
+
 ## [0.1.16] - 2026-11-27
 
 ### Fixed

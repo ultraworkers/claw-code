@@ -378,6 +378,148 @@ curl -sS "https://api.trustedrouter.com/v1/models" \
 
 See the [TrustedRouter docs](https://trustedrouter.com/docs) for keys and account setup.
 
+## Impact Relay
+
+[Impact Relay](https://impact-relay.com) is a pay-per-token OpenAI-compatible gateway with one key and one prepaid balance for GPT, Claude, Gemini, Grok and other models. Set `OPENAI_BASE_URL` to `https://api.impact-relay.com/v1` and `OPENAI_API_KEY` to your Impact Relay key (`sk-imp-...`).
+
+```bash
+export IMPACT_RELAY_API_KEY="sk-imp-..."
+export OPENAI_BASE_URL="https://api.impact-relay.com/v1"
+export OPENAI_API_KEY="$IMPACT_RELAY_API_KEY"
+claw --model "local/deepseek-v4.1-flash-free" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Impact Relay ids are bare names without a vendor prefix (`gpt-6.2-sol`, `claude-sonnet-5-5`, `grok-4.7`, `deepseek-v4.1-flash-free`). Put `local/` in front of every one: the hatch selects the OpenAI-compatible transport and is removed, so the id goes out unchanged. Without it, a bare `claude-` id picks the native Anthropic route, a bare `grok-` id goes to xAI, and a bare `kimi-` id goes to DashScope.
+
+Claw asks for up to 64,000 output tokens on these routes. Impact Relay does not reject that on a model with a smaller output limit (for example `deepseek-v4.1-flash-free`, 32,000); the answer is simply bounded by the model's limit, listed as `max_output_tokens` in the catalog below. Ids that end in `-free` are priced at zero.
+
+The public model list does not need a key:
+
+```bash
+curl -sS "https://api.impact-relay.com/v1/models" \
+  | jq -r '.data[] | "\(.id)\t\(.context_length)\t\(.max_output_tokens)"'
+```
+
+See the [Impact Relay docs](https://impact-relay.com/docs) for keys and account setup.
+
+## Infer
+
+[Infer](https://infer.flow7.org) is a prepaid OpenAI-compatible API for GPT, Claude, Gemini, Grok and other models, with up to four routes per model. Set `OPENAI_BASE_URL` to `https://infer.flow7.org/v1` and `OPENAI_API_KEY` to your Infer key.
+
+```bash
+export INFER_API_KEY="your-infer-api-key"
+export OPENAI_BASE_URL="https://infer.flow7.org/v1"
+export OPENAI_API_KEY="$INFER_API_KEY"
+claw --model "local/infer/gpt-6.2-sol:low-cost" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Infer ids are `infer/<model>:<route>` (`infer/gpt-6.2-sol:low-cost`, `infer/claude-sonnet-5-5:low-cost`, `infer/grok-4.7:low-cost`). The suffix picks the route: `:low-cost`, `:balanced`, `:stable` or `:official` (see the [routes table](https://infer.flow7.org/docs)). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the catalog id goes out unchanged, `infer/` prefix included.
+
+Claw asks for up to 64,000 output tokens on these routes, or 32,000 when the id contains `opus`. The three ids above allow 128,000 or more. Each model's limit is the last column of the catalog command below.
+
+Claw sends no reasoning setting unless you pass `--reasoning-effort`. It does not send Infer's `reasoning_details` record back after a tool call, so tool sessions with reasoning turned on were not checked.
+
+The public catalog does not need a key:
+
+```bash
+curl -sS "https://infer.flow7.org/api/public/catalog" \
+  | jq -r '.models[] | select(.kind | endswith("generation") | not) | .runtime as $r | .tiers[] | select(.available) | "\(.selector)\t\($r.max_context_tokens)\t\($r.max_output_tokens)"'
+```
+
+See the [Infer docs](https://infer.flow7.org/docs) for keys and account setup.
+
+## TopxAI
+
+[TopxAI](https://api.topxai.xyz) provides the TopxAI text models `topx-pip` (fast), `topx-arc` (balanced) and `topx-orb` (most capable) through an OpenAI-compatible API, billed in USD per model from prepaid credit or a monthly plan. Set `OPENAI_BASE_URL` to `https://api.topxai.xyz/v1` and `OPENAI_API_KEY` to your TopxAI key.
+
+```bash
+export TOPXAI_API_KEY="your-topxai-api-key"
+export OPENAI_BASE_URL="https://api.topxai.xyz/v1"
+export OPENAI_API_KEY="$TOPXAI_API_KEY"
+claw --model "local/topx-arc" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+TopxAI ids are bare names without a vendor prefix (`topx-pip`, `topx-arc`, `topx-orb`). Put `local/` in front of every one: the hatch selects the OpenAI-compatible transport and is removed, so the id goes out unchanged. Without it, Claw rejects a bare hosted id that has no `provider/` prefix and no dot or colon tag.
+
+Claw asks for up to 64,000 output tokens on these routes. All three models allow 128,000 output tokens and a 1,000,000-token context window, listed by the public price feed, which does not need a key:
+
+```bash
+curl -sS "https://api.topxai.xyz/api/pricing" \
+  | jq -r '.data[] | "\(.model_name)\t\(.context_window)\t\(.max_output)"'
+```
+
+`GET /v1/models` with your key lists the ids that key can call. See the [TopxAI API key guide](https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route) for keys and [pricing](https://api.topxai.xyz/pricing) for prices.
+
+## bf16.ai
+
+[bf16.ai](https://bf16.ai) provides an OpenAI-compatible API at `https://api.bf16.ai/v1` (plus an Anthropic Messages endpoint at `https://api.bf16.ai` without `/v1`) for 1M-context uncensored open-weight models and smart-router aliases, billed pay-per-token in USD from prepaid credit. Set `OPENAI_BASE_URL` to `https://api.bf16.ai/v1` and `OPENAI_API_KEY` to your bf16.ai key (`sk-bf16-v1-...`).
+
+```bash
+export BF16_API_KEY="sk-bf16-v1-..."
+export OPENAI_BASE_URL="https://api.bf16.ai/v1"
+export OPENAI_API_KEY="$BF16_API_KEY"
+claw --model "local/deepseek/deepseek-v4.1-flash-uncensored" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+bf16.ai model ids are slash-prefixed (`deepseek/deepseek-v4.1-flash-uncensored`, `deepseek/deepseek-v4.1-flash-uncensored-fast`, `zai-org/glm-5.3-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`, `qwen/qwen4-35b-a3b-uncensored`, `bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw`), along with smart-router aliases (`bf16/auto`, `bf16/auto:fast`, `bf16/auto:coding`, `bf16/auto:reasoning`). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the exact catalog id goes out unchanged.
+
+Claw asks for up to 64,000 output tokens on these routes. Every model and router alias in the bf16.ai catalog has a 1,048,576-token context window and an output limit of at least 65,536 tokens (`65,536` for `bf16/auto*` and `bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw`, `130,000` for `deepseek/deepseek-v4.1-flash-uncensored*`, and `131,072` for `zai-org/*`, `moonshotai/*`, and `qwen/*`).
+
+The public model list does not need a key:
+
+```bash
+curl -sS "https://api.bf16.ai/v1/models" \
+  | jq -r '.data[] | "\(.id)\t\(.context_length)\t\(.max_output_tokens)"'
+```
+
+See the [bf16.ai docs](https://bf16.ai/docs) for setup details, [API Keys](https://bf16.ai/dashboard/keys) to create a key, and [pricing](https://bf16.ai/pricing) for per-model rates.
+
+## Lunomi
+
+[Lunomi](https://lunomi.io) provides an OpenAI-compatible API at `https://api.lunomi.io/v1` (plus an Anthropic Messages endpoint at `https://api.lunomi.io` without `/v1`) for 1M-context uncensored open-weight models (`deepseek-v4.1-flash-uncensored`, `deepseek-v4.1-flash-uncensored-nothink`, `qwen4-35b-a3b-uncensored`, and `qwen4-35b-a3b-uncensored-nothink`), billed pay-per-token in USD from prepaid credit. Set `OPENAI_BASE_URL` to `https://api.lunomi.io/v1` and `OPENAI_API_KEY` to your Lunomi key.
+
+```bash
+export LUNOMI_API_KEY="your-lunomi-api-key"
+export OPENAI_BASE_URL="https://api.lunomi.io/v1"
+export OPENAI_API_KEY="$LUNOMI_API_KEY"
+claw --model "local/deepseek-v4.1-flash-uncensored" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Lunomi model ids are bare names without a vendor prefix (`deepseek-v4.1-flash-uncensored`, `deepseek-v4.1-flash-uncensored-nothink`, `qwen4-35b-a3b-uncensored`, `qwen4-35b-a3b-uncensored-nothink`). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the exact id goes out unchanged (without `local/`, Claw rejects bare hosted ids such as `qwen4-35b-a3b-uncensored` that have no `provider/` prefix and no dot or colon tag).
+
+All four models support a 1,048,576-token context window and up to 32,768 output tokens. `GET /v1/models` requires your API key and lists the available model ids:
+
+```bash
+curl -sS "https://api.lunomi.io/v1/models" \
+  -H "Authorization: Bearer $LUNOMI_API_KEY" \
+  | jq -r '.data[].id'
+```
+
+See the [Lunomi docs](https://lunomi.io/docs) for setup details, [API Keys](https://lunomi.io/keys) to create a key, and [pricing](https://lunomi.io/pricing) for per-model rates.
+
+## Atlara
+
+[Atlara](https://atlara.ai) is a local-first, OpenAI-compatible AI API: the Atlara desktop app runs open models on your own computer, and `https://api.atlara.ai/v1` serves open and proprietary models in the cloud with one key. Set `OPENAI_BASE_URL` to `https://api.atlara.ai/v1` and `OPENAI_API_KEY` to your Atlara key.
+
+```bash
+export ATLARA_API_KEY="your-atlara-api-key"
+export OPENAI_BASE_URL="https://api.atlara.ai/v1"
+export OPENAI_API_KEY="$ATLARA_API_KEY"
+claw --model "local/DeepSeek-V4.1-Flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Atlara model ids are mostly bare names (`DeepSeek-V4.1-Flash`, `GLM-5.3`, `claude-haiku-5.5`), with a few vendor-prefixed ones (`deepseek/deepseek-v4-flash`). Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the exact id goes out unchanged.
+
+Claw asks for up to 64,000 output tokens on these routes, or 32,000 when the id contains `opus`. For ids that start with `deepseek-v4` after the last slash (case-insensitive, so `DeepSeek-V4.1-Flash` too), Claw also sends `thinking: {"type": "enabled"}` and echoes `reasoning_content` in later turns; Atlara accepts both.
+
+`GET /v1/models` requires your API key and lists the available model ids. The list also includes some image, embedding and audio models; use a chat model with Claw:
+
+```bash
+curl -sS "https://api.atlara.ai/v1/models"   -H "Authorization: Bearer $ATLARA_API_KEY"   | jq -r '.data[].id'
+```
+
+See the [Atlara API docs](https://cloud.atlara.ai/docs) for setup details; keys are created in the [Atlara dashboard](https://cloud.atlara.ai).
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.

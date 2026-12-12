@@ -107,8 +107,15 @@ fn resolve_head_sha(cwd: &Path) -> Option<String> {
 }
 
 fn resolve_rev(cwd: &Path, rev: &str) -> Option<String> {
+    // `^{commit}` peels an annotated tag to the commit it points at; plain
+    // `rev-parse <tag>` prints the tag object's own id, which never equals HEAD.
     let output = Command::new("git")
-        .args(["rev-parse", rev])
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ])
         .current_dir(cwd)
         .output()
         .ok()?;
@@ -399,6 +406,47 @@ mod tests {
 
         // then
         assert_eq!(state, BaseCommitState::Matches);
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn matches_when_expected_base_is_an_annotated_tag_on_head() {
+        // given
+        let root = temp_dir();
+        init_repo(&root);
+        run(&root, &["tag", "-a", "v1.0", "-m", "release v1.0"]);
+        let source = BaseCommitSource::Flag("v1.0".to_string());
+
+        // when
+        let state = check_base_commit(&root, Some(&source));
+
+        // then
+        assert_eq!(state, BaseCommitState::Matches);
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn diverged_reports_the_commit_for_an_annotated_tag_behind_head() {
+        // given
+        let root = temp_dir();
+        init_repo(&root);
+        let old_sha = head_sha(&root);
+        run(&root, &["tag", "-a", "v1.0", "-m", "release v1.0"]);
+        commit_file(&root, "later.txt", "advance head");
+        let new_sha = head_sha(&root);
+        let source = BaseCommitSource::Flag("v1.0".to_string());
+
+        // when
+        let state = check_base_commit(&root, Some(&source));
+
+        // then
+        assert_eq!(
+            state,
+            BaseCommitState::Diverged {
+                expected: old_sha,
+                actual: new_sha,
+            }
+        );
         fs::remove_dir_all(&root).expect("cleanup");
     }
 

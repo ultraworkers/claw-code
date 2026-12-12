@@ -434,9 +434,12 @@ fn extract_file_candidates(content: &str) -> Vec<String> {
     content
         .split_whitespace()
         .filter_map(|token| {
-            let candidate = token.trim_matches(|char: char| {
-                matches!(char, ',' | '.' | ':' | ';' | ')' | '(' | '"' | '\'' | '`')
-            });
+            // Only trim `.` at the end (sentence punctuation): a leading `.`
+            // belongs to `./src/x.rs` or `../x.rs`, and stripping it turned
+            // those relative paths into absolute-looking `/src/x.rs`.
+            let candidate = token
+                .trim_start_matches(['(', '"', '\'', '`'])
+                .trim_end_matches([',', '.', ':', ';', ')', '"', '\'', '`']);
             if candidate.contains('/') && has_interesting_extension(candidate) {
                 Some(candidate.to_string())
             } else {
@@ -484,8 +487,15 @@ fn extract_tag_block(content: &str, tag: &str) -> Option<String> {
 fn strip_tag_block(content: &str, tag: &str) -> String {
     let start = format!("<{tag}>");
     let end = format!("</{tag}>");
-    if let (Some(start_index), Some(end_index_rel)) = (content.find(&start), content.find(&end)) {
-        let end_index = end_index_rel + end.len();
+    // Look for the closing tag only after the opening one: a stray closing tag
+    // earlier in the text used to be paired with it, keeping the block and
+    // repeating the text in between.
+    let Some(start_index) = content.find(&start) else {
+        return content.to_string();
+    };
+    let after_start = start_index + start.len();
+    if let Some(end_index_rel) = content[after_start..].find(&end) {
+        let end_index = after_start + end_index_rel + end.len();
         let mut stripped = String::new();
         stripped.push_str(&content[..start_index]);
         stripped.push_str(&content[end_index..]);
@@ -759,6 +769,21 @@ mod tests {
         assert!(files.contains(&"rust/crates/rusty-claude-cli/src/main.rs".to_string()));
     }
 
+    #[test]
+    fn key_files_keep_relative_path_prefixes() {
+        let files = collect_key_files(&[ConversationMessage::user_text(
+            "Edit ./src/lib.rs, then (../shared/util.ts) and `docs/guide.md`.",
+        )]);
+        assert_eq!(
+            files,
+            vec![
+                "../shared/util.ts".to_string(),
+                "./src/lib.rs".to_string(),
+                "docs/guide.md".to_string(),
+            ]
+        );
+    }
+
     /// Regression: compaction must not split an assistant(ToolUse) /
     /// user(ToolResult) pair at the boundary. An orphaned tool-result message
     /// without the preceding assistant `tool_calls` causes a 400 on the
@@ -842,5 +867,17 @@ mod tests {
         ]);
         assert_eq!(pending.len(), 1);
         assert!(pending[0].contains("Next: update tests"));
+    }
+
+    #[test]
+    fn format_compact_summary_ignores_closing_tag_before_analysis_block() {
+        let summary = "Note: the tag </analysis> came up earlier.\n<analysis>scratch notes</analysis>\n<summary>Kept work</summary>";
+
+        let formatted = format_compact_summary(summary);
+
+        assert_eq!(
+            formatted,
+            "Note: the tag </analysis> came up earlier.\n\nSummary:\nKept work"
+        );
     }
 }
