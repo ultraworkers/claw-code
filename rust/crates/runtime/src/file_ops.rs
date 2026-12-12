@@ -1158,13 +1158,20 @@ fn matches_optional_filters(
     exclusions: &[Pattern],
     file_type: Option<&str>,
 ) -> bool {
+    // A single-file search is rooted at its parent, not the file itself:
+    // stripping the file would leave an empty path for literal globs.
+    let search_root = if path == base_path {
+        base_path.parent().unwrap_or(base_path)
+    } else {
+        base_path
+    };
     let matches = |glob_filter: &Pattern| {
         let path_string = path.to_string_lossy();
         // Files are collected as absolute paths, so a directory-qualified
         // filter such as `src/*.rs` also has to be tried against the path
         // relative to the search root, or it never matches.
         let relative_match = path
-            .strip_prefix(base_path)
+            .strip_prefix(search_root)
             .is_ok_and(|relative| glob_filter.matches_path(relative));
         glob_filter.matches(&path_string) || glob_filter.matches_path(path) || relative_match
     };

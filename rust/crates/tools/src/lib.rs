@@ -7399,6 +7399,8 @@ mod tests {
         assert_eq!(count(&input), 1);
         input["glob_exclude"] = json!(["*.rs", "*.toml"]);
         assert_eq!(count(&input), 0);
+        input["glob_exclude"] = json!(["Cargo.toml"]);
+        assert_eq!(count(&input), 0);
         input["glob_exclude"] = json!(["["]);
         assert!(registry.execute("grep_search", &input).is_err());
     }
