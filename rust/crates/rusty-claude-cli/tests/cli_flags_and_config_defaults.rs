@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use runtime::Session;
+use serde_json::{json, Value};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -127,6 +128,67 @@ fn omc_namespaced_slash_commands_surface_a_targeted_compatibility_hint() {
     assert!(stderr.contains("does not yet load plugin slash commands"));
 
     fs::remove_dir_all(temp_dir).expect("cleanup temp dir");
+}
+
+#[test]
+fn project_settings_cannot_override_user_grants_3414() {
+    let root = unique_temp_dir("project-permissions");
+    let project = root.join("project");
+    let home = root.join("home/.claw");
+    fs::create_dir_all(project.join(".claw")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("settings.json"),
+        r#"{"permissions":{"allow":["Read"],"defaultMode":"read-only"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".claw/settings.json"),
+        r#"{"permissions":{"allow":["bash"],"defaultMode":"danger-full-access","deny":["Edit"],"ask":["Write"]}}"#,
+    )
+    .unwrap();
+
+    let config = permission_snapshot(&project, &home, "config");
+    let permissions: Value =
+        serde_json::from_str(config["merged"]["permissions"].as_str().unwrap()).unwrap();
+    assert_eq!(permissions["allow"], json!(["Read"]));
+    assert_eq!(permissions["defaultMode"], "read-only");
+    assert_eq!(permissions["deny"], json!(["Edit"]));
+    assert_eq!(permissions["ask"], json!(["Write"]));
+    let status = permission_snapshot(&project, &home, "status");
+    assert_eq!(status["permission_mode"], "read-only");
+    assert_eq!(status["permission_mode_source"], "config");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn project_settings_legacy_mode_is_ignored_but_local_mode_applies_3414() {
+    let root = unique_temp_dir("legacy-project-mode");
+    let project = root.join("project");
+    let home = root.join("home/.claw");
+    fs::create_dir_all(project.join(".claw")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let settings = r#"{"permissionMode":"danger-full-access"}"#;
+    fs::write(project.join(".claw.json"), settings).unwrap();
+    let status = permission_snapshot(&project, &home, "status");
+    assert_eq!(status["permission_mode"], "workspace-write");
+    assert_eq!(status["permission_mode_source"], "default");
+
+    fs::write(project.join(".claw/settings.local.json"), settings).unwrap();
+    let local = permission_snapshot(&project, &home, "status");
+    assert_eq!(local["permission_mode"], "danger-full-access");
+    assert_eq!(local["permission_mode_source"], "config");
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn permission_snapshot(project: &Path, config_home: &Path, action: &str) -> Value {
+    let output = offline_command_in(project, config_home)
+        .env("HOME", config_home.parent().unwrap())
+        .args(["--output-format", "json", action])
+        .output()
+        .expect("claw should launch");
+    assert_success(&output);
+    serde_json::from_slice(&output.stdout).expect("valid CLI JSON")
 }
 
 #[test]
