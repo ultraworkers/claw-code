@@ -3768,15 +3768,57 @@ fn html_to_text(html: &str) -> String {
 }
 
 fn decode_html_entities(input: &str) -> String {
-    // "&amp;" goes last: decoding it first would turn the escaped text
-    // "&amp;lt;" into "&lt;" and then into "<", decoding it twice.
-    input
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
+    // One left-to-right pass, so the escaped text "&amp;lt;" decodes once, to
+    // "&lt;", and never on to "<".
+    let mut decoded = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        decoded.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        if let Some((ch, len)) = decode_html_entity(rest) {
+            decoded.push(ch);
+            rest = &rest[len..];
+        } else {
+            decoded.push('&');
+            rest = &rest[1..];
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+/// Longest entity this decoder reads, `&#x10FFFF;` with room to spare, so a
+/// stray `&` never scans far ahead for a `;`.
+const MAX_HTML_ENTITY_LEN: usize = 12;
+
+/// Decode the entity at the start of `input` (which starts with `&`) into its
+/// character and byte length: a few named entities plus decimal (`&#039;`)
+/// and hexadecimal (`&#x27;`) character references.
+fn decode_html_entity(input: &str) -> Option<(char, usize)> {
+    let end = input
+        .bytes()
+        .take(MAX_HTML_ENTITY_LEN)
+        .position(|byte| byte == b';')?;
+    let ch = match &input[1..end] {
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "amp" => '&',
+        "nbsp" => ' ',
+        name => {
+            let reference = name.strip_prefix('#')?;
+            let (digits, radix) = match reference.strip_prefix(['x', 'X']) {
+                Some(hex) => (hex, 16),
+                None => (reference, 10),
+            };
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            let code = u32::from_str_radix(digits, radix).ok()?;
+            char::from_u32(code).filter(|ch| *ch != '\0')?
+        }
+    };
+    Some((ch, end + 1))
 }
 
 #[cfg(test)]
@@ -3793,6 +3835,20 @@ mod decode_html_entities_tests {
         assert_eq!(
             decode_html_entities("https://e.com/?a=1&amp;amp;b=2"),
             "https://e.com/?a=1&amp;b=2"
+        );
+    }
+
+    #[test]
+    fn numeric_character_references_are_decoded() {
+        // PHP's htmlspecialchars writes &#039;, Python's html.escape &#x27;.
+        assert_eq!(
+            decode_html_entities("It&#039;s &#x27;quoted&#X27; &#8212; caf&#233;"),
+            "It's 'quoted' \u{2014} caf\u{e9}"
+        );
+        // Still decoded once, and malformed or out-of-range references stay as written.
+        assert_eq!(
+            decode_html_entities("&amp;#39; &#; &#xZZ; &#1114112; &#39"),
+            "&#39; &#; &#xZZ; &#1114112; &#39"
         );
     }
 }
