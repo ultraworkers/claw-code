@@ -583,6 +583,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "i": { "type": "boolean" },
                     "type": { "type": "string" },
                     "head_limit": { "type": "integer", "minimum": 1 },
+                    "limit": { "type": "integer", "minimum": 1 },
                     "offset": { "type": "integer", "minimum": 0 },
                     "multiline": { "type": "boolean" }
                 },
@@ -7362,6 +7363,36 @@ mod tests {
             let output: serde_json::Value = serde_json::from_str(&result).expect("json");
             assert_eq!(output["numFiles"], expected, "{input}");
         }
+    }
+
+    #[test]
+    fn given_grep_search_when_using_limit_then_caps_content_lines() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for key in ["head_limit", "limit"] {
+            let input = json!({
+                "path": "Cargo.toml",
+                "pattern": r"^\[",
+                "output_mode": "content",
+                (key): 1
+            });
+            let result = registry.execute("grep_search", &input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+            assert_eq!(output["numLines"], 1, "{input}");
+            assert_eq!(output["appliedLimit"], 1, "{input}");
+        }
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_limit() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        let properties = &spec.input_schema["properties"];
+        assert_eq!(properties["limit"], properties["head_limit"]);
     }
 
     #[test]
