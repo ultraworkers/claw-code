@@ -575,6 +575,11 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "pattern": { "type": "string" },
                     "path": { "type": "string" },
                     "glob": { "type": "string" },
+                    "glob_exclude": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Skip files matching any of these glob patterns."
+                    },
                     "output_mode": { "type": "string" },
                     "-B": { "type": "integer", "minimum": 0 },
                     "-A": { "type": "integer", "minimum": 0 },
@@ -7373,6 +7378,29 @@ mod tests {
             let output: serde_json::Value = serde_json::from_str(&result).expect("json");
             assert_eq!(output["numFiles"], expected, "{input}");
         }
+    }
+
+    #[test]
+    fn given_glob_exclude_when_grep_search_then_any_matching_pattern_skips_file() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let mut input = json!({
+            "path": "Cargo.toml",
+            "pattern": r"^\[package\]",
+            "glob": "*.toml",
+            "glob_exclude": ["*.rs"]
+        });
+        let count = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).expect("grep");
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()["numFiles"].clone()
+        };
+        assert_eq!(count(&input), 1);
+        input["glob_exclude"] = json!(["*.rs", "*.toml"]);
+        assert_eq!(count(&input), 0);
+        input["glob_exclude"] = json!(["["]);
+        assert!(registry.execute("grep_search", &input).is_err());
     }
 
     #[test]

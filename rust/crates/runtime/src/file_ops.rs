@@ -237,6 +237,8 @@ pub struct GrepSearchInput {
     pub pattern: String,
     pub path: Option<String>,
     pub glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glob_exclude: Vec<String>,
     #[serde(rename = "output_mode")]
     pub output_mode: Option<String>,
     #[serde(rename = "-B")]
@@ -892,6 +894,12 @@ fn grep_search_impl(
         .map(Pattern::new)
         .transpose()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    let exclusions = input
+        .glob_exclude
+        .iter()
+        .map(|pattern| Pattern::new(pattern))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let file_type = input.file_type.as_deref();
     let output_mode = input
         .output_mode
@@ -908,7 +916,13 @@ fn grep_search_impl(
             let canonical_file = file_path.canonicalize()?;
             validate_workspace_boundary(&canonical_file, root)?;
         }
-        if !matches_optional_filters(&file_path, &base_path, glob_filter.as_ref(), file_type) {
+        if !matches_optional_filters(
+            &file_path,
+            &base_path,
+            glob_filter.as_ref(),
+            &exclusions,
+            file_type,
+        ) {
             continue;
         }
 
@@ -1141,9 +1155,10 @@ fn matches_optional_filters(
     path: &Path,
     base_path: &Path,
     glob_filter: Option<&Pattern>,
+    exclusions: &[Pattern],
     file_type: Option<&str>,
 ) -> bool {
-    if let Some(glob_filter) = glob_filter {
+    let matches = |glob_filter: &Pattern| {
         let path_string = path.to_string_lossy();
         // Files are collected as absolute paths, so a directory-qualified
         // filter such as `src/*.rs` also has to be tried against the path
@@ -1151,10 +1166,10 @@ fn matches_optional_filters(
         let relative_match = path
             .strip_prefix(base_path)
             .is_ok_and(|relative| glob_filter.matches_path(relative));
-        if !glob_filter.matches(&path_string) && !glob_filter.matches_path(path) && !relative_match
-        {
-            return false;
-        }
+        glob_filter.matches(&path_string) || glob_filter.matches_path(path) || relative_match
+    };
+    if glob_filter.is_some_and(|pattern| !matches(pattern)) || exclusions.iter().any(matches) {
+        return false;
     }
 
     if let Some(file_type) = file_type {
@@ -1801,6 +1816,7 @@ mod tests {
             pattern: String::from("hello"),
             path: Some(dir.to_string_lossy().into_owned()),
             glob: Some(String::from("**/*.rs")),
+            glob_exclude: vec![],
             output_mode: Some(String::from("content")),
             before: None,
             after: None,
@@ -1828,6 +1844,7 @@ mod tests {
                 pattern: String::from("hit"),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,
+                glob_exclude: vec![],
                 output_mode: Some(String::from("content")),
                 before: None,
                 after,
@@ -1875,11 +1892,12 @@ mod tests {
         std::fs::write(dir.join("src/lib.rs"), "needle").unwrap();
         std::fs::write(dir.join("src/nested/mod.rs"), "needle").unwrap();
         std::fs::write(dir.join("tests/it.rs"), "needle").unwrap();
-        let grep = |glob: &str| {
+        let grep = |glob: &str, glob_exclude: Vec<String>| {
             let mut filenames = grep_search(&GrepSearchInput {
                 pattern: String::from("needle"),
                 path: Some(dir.to_string_lossy().into_owned()),
                 glob: Some(String::from(glob)),
+                glob_exclude,
                 output_mode: Some(String::from("files_with_matches")),
                 before: None,
                 after: None,
@@ -1898,7 +1916,7 @@ mod tests {
             filenames
         };
 
-        let filenames = grep("src/*.rs");
+        let filenames = grep("src/*.rs", vec![]);
         assert!(
             filenames
                 .iter()
@@ -1912,11 +1930,14 @@ mod tests {
             "{filenames:?}"
         );
 
-        let filenames = grep("src/**/*.rs");
+        let filenames = grep("src/**/*.rs", vec![]);
         assert_eq!(filenames.len(), 2, "{filenames:?}");
+        let filtered = grep("src/**/*.rs", vec![String::from("src/nested/**")]);
+        assert_eq!(filtered.len(), 1);
+        assert!(Path::new(&filtered[0]).ends_with("src/lib.rs"));
 
         // Basename filters keep working.
-        assert_eq!(grep("*.rs").len(), 3);
+        assert_eq!(grep("*.rs", vec![]).len(), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1933,6 +1954,7 @@ mod tests {
                 pattern: String::from("needle"),
                 path: Some(path.to_string_lossy().into_owned()),
                 glob: None,
+                glob_exclude: vec![],
                 output_mode: Some(String::from("files_with_matches")),
                 before: None,
                 after: None,
@@ -1976,6 +1998,7 @@ mod tests {
                 pattern: String::from(r"struct Foo \{.*?\}"),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,
+                glob_exclude: vec![],
                 output_mode: Some(String::from(output_mode)),
                 before: None,
                 after: None,
@@ -2016,6 +2039,7 @@ mod tests {
                 pattern: String::from(pattern),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,
+                glob_exclude: vec![],
                 output_mode: Some(String::from(output_mode)),
                 before: None,
                 after: None,
@@ -2098,6 +2122,7 @@ mod tests {
                 pattern: String::from(";$"),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,
+                glob_exclude: vec![],
                 output_mode: Some(String::from(output_mode)),
                 before: None,
                 after: None,
