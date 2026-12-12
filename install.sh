@@ -132,41 +132,9 @@ print_troubleshooting() {
     cat <<EOF
 
 ${COLOR_BOLD}Troubleshooting${COLOR_RESET}
-${COLOR_DIM}---------------${COLOR_RESET}
-
-  ${COLOR_BOLD}1. Rust toolchain missing${COLOR_RESET}
-     Install Rust via rustup:
-       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-     Then reload your shell or run:
-       source "\$HOME/.cargo/env"
-
-  ${COLOR_BOLD}2. Linux: missing system packages${COLOR_RESET}
-     The build needs git, pkg-config, and OpenSSL headers.
-     Debian/Ubuntu:
-       sudo apt-get update && sudo apt-get install -y \\
-         git pkg-config libssl-dev ca-certificates build-essential
-     Fedora/RHEL:
-       sudo dnf install -y git pkgconf-pkg-config openssl-devel gcc
-     Arch:
-       sudo pacman -S --needed git pkgconf openssl base-devel
-
-  ${COLOR_BOLD}3. macOS: missing Xcode CLT${COLOR_RESET}
-     Install the command line tools:
-       xcode-select --install
-
-  ${COLOR_BOLD}4. Windows users${COLOR_RESET}
-     Run this script from inside a WSL distro (Ubuntu/Debian recommended).
-     Native Windows builds are not supported by this installer.
-
-  ${COLOR_BOLD}5. Build fails partway through${COLOR_RESET}
-     Try a clean build:
-       cd rust && cargo clean && cargo build --workspace
-     If the failure mentions ring/openssl, double check step 2.
-
-  ${COLOR_BOLD}6. 'claw' not found after install${COLOR_RESET}
-     The binary lives at:
-       rust/target/${BUILD_PROFILE}/claw
-     Add it to your PATH or invoke it with the full path.
+  - Missing Rust toolchain: install via https://rustup.rs and reload your shell.
+  - Missing system build deps or build failure: see rust/README.md.
+  - Built binary location: rust/target/${BUILD_PROFILE}/claw
 
 EOF
 }
@@ -279,7 +247,7 @@ fi
 if require_cmd git; then
     ok "git found:  $(git --version 2>/dev/null || echo 'unknown')"
 else
-    warn "git not found — some workflows (login, session export) may degrade"
+    warn "git not found — some workflows (diff, session export) may degrade"
 fi
 
 if [ "${OS_FAMILY}" = "linux" ]; then
@@ -305,9 +273,9 @@ fi
 # Step 4: build the workspace
 # ---------------------------------------------------------------------------
 
-step "Building the claw workspace (${BUILD_PROFILE})"
+step "Building the claw binary (${BUILD_PROFILE})"
 
-CARGO_FLAGS=("build" "--workspace")
+CARGO_FLAGS=("build" "-p" "rusty-claude-cli")
 if [ "${BUILD_PROFILE}" = "release" ]; then
     CARGO_FLAGS+=("--release")
 fi
@@ -369,25 +337,11 @@ ${COLOR_GREEN}Claw Code is built and ready.${COLOR_RESET}
   Binary:  ${COLOR_BOLD}${CLAW_BIN}${COLOR_RESET}
   Profile: ${BUILD_PROFILE}
 
-Try it out:
-
-  ${COLOR_DIM}# interactive REPL${COLOR_RESET}
-  ${CLAW_BIN}
-
-  ${COLOR_DIM}# one-shot prompt${COLOR_RESET}
-  ${CLAW_BIN} prompt "summarize this repository"
-
-  ${COLOR_DIM}# health check (run /doctor inside the REPL)${COLOR_RESET}
-  ${CLAW_BIN}
-  /doctor
-
-Authentication:
-
+Quick start:
   export ANTHROPIC_API_KEY="sk-ant-..."
-  ${COLOR_DIM}# or use OAuth:${COLOR_RESET}
-  ${CLAW_BIN} login
+  ${CLAW_BIN}
 
-For deeper docs, see USAGE.md and rust/README.md.
+For usage, configuration, and commands, see USAGE.md and rust/README.md.
 EOF
 
 # clear the failure trap on clean exit

@@ -7,7 +7,7 @@ from uuid import uuid4
 from .commands import build_command_backlog
 from .models import PermissionDenial, UsageSummary
 from .port_manifest import PortManifest, build_port_manifest
-from .session_store import StoredSession, load_session, save_session
+from .session_store import StoredSession, save_session
 from .tools import build_tool_backlog
 from .transcript import TranscriptStore
 
@@ -45,18 +45,6 @@ class QueryEnginePort:
     @classmethod
     def from_workspace(cls) -> 'QueryEnginePort':
         return cls(manifest=build_port_manifest())
-
-    @classmethod
-    def from_saved_session(cls, session_id: str) -> 'QueryEnginePort':
-        stored = load_session(session_id)
-        transcript = TranscriptStore(entries=list(stored.messages), flushed=True)
-        return cls(
-            manifest=build_port_manifest(),
-            session_id=stored.session_id,
-            mutable_messages=list(stored.messages),
-            total_usage=UsageSummary(stored.input_tokens, stored.output_tokens),
-            transcript_store=transcript,
-        )
 
     def submit_message(
         self,
@@ -137,9 +125,6 @@ class QueryEnginePort:
         if len(self.mutable_messages) > self.config.compact_after_turns:
             self.mutable_messages[:] = self.mutable_messages[-self.config.compact_after_turns :]
         self.transcript_store.compact(self.config.compact_after_turns)
-
-    def replay_user_messages(self) -> tuple[str, ...]:
-        return self.transcript_store.replay()
 
     def flush_transcript(self) -> None:
         self.transcript_store.flush()

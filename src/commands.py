@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from .models import PortingBacklog, PortingModule
+from .models import (
+    PortingBacklog, PortingModule, filter_mirrored_modules,
+    find_mirrored_module, load_mirrored_snapshot, render_mirrored_index,
+)
 
 SNAPSHOT_PATH = Path(__file__).resolve().parent / 'reference_data' / 'commands_snapshot.json'
 
@@ -21,16 +23,7 @@ class CommandExecution:
 
 @lru_cache(maxsize=1)
 def load_command_snapshot() -> tuple[PortingModule, ...]:
-    raw_entries = json.loads(SNAPSHOT_PATH.read_text())
-    return tuple(
-        PortingModule(
-            name=entry['name'],
-            responsibility=entry['responsibility'],
-            source_hint=entry['source_hint'],
-            status='mirrored',
-        )
-        for entry in raw_entries
-    )
+    return load_mirrored_snapshot(SNAPSHOT_PATH)
 
 
 PORTED_COMMANDS = load_command_snapshot()
@@ -50,17 +43,8 @@ def build_command_backlog() -> PortingBacklog:
     return PortingBacklog(title='Command surface', modules=list(PORTED_COMMANDS))
 
 
-def command_names() -> list[str]:
-    return [module.name for module in PORTED_COMMANDS]
-
-
 def get_command(name: str) -> PortingModule | None:
-    normalized = name.strip().lower()
-    needle = COMMAND_ALIASES.get(normalized, normalized)
-    for module in PORTED_COMMANDS:
-        if module.name.lower() == needle:
-            return module
-    return None
+    return find_mirrored_module(PORTED_COMMANDS, name, aliases=COMMAND_ALIASES, strip=True)
 
 
 def get_commands(cwd: str | None = None, include_plugin_commands: bool = True, include_skill_commands: bool = True) -> tuple[PortingModule, ...]:
@@ -73,16 +57,7 @@ def get_commands(cwd: str | None = None, include_plugin_commands: bool = True, i
 
 
 def find_commands(query: str, limit: int = 20) -> list[PortingModule]:
-    needle = query.strip().lower()
-    matches = [module for module in PORTED_COMMANDS if needle in module.name.lower() or needle in module.source_hint.lower()]
-    matches.sort(
-        key=lambda module: (
-            module.name.lower() != needle,
-            not module.name.lower().startswith(needle),
-            needle not in module.name.lower(),
-        )
-    )
-    return matches[:limit]
+    return filter_mirrored_modules(PORTED_COMMANDS, query, limit=limit, strip=True, sort_by_relevance=True)
 
 
 def execute_command(name: str, prompt: str = '') -> CommandExecution:
@@ -95,9 +70,4 @@ def execute_command(name: str, prompt: str = '') -> CommandExecution:
 
 def render_command_index(limit: int = 20, query: str | None = None) -> str:
     modules = find_commands(query, limit) if query else list(PORTED_COMMANDS[:limit])
-    lines = [f'Command entries: {len(PORTED_COMMANDS)}', '']
-    if query:
-        lines.append(f'Filtered by: {query}')
-        lines.append('')
-    lines.extend(f'- {module.name} — {module.source_hint}' for module in modules)
-    return '\n'.join(lines)
+    return render_mirrored_index('Command entries', PORTED_COMMANDS, modules, query)

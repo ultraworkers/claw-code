@@ -71,6 +71,7 @@ class WorkspacePathScope:
         if not path.is_absolute():
             path = base / path
         expanded = self._expand_glob(path)
+        first_resolved: str | None = None
         for expanded_path in expanded:
             try:
                 resolved = expanded_path.resolve(strict=False)
@@ -81,23 +82,16 @@ class WorkspacePathScope:
                     str(candidate),
                     str(expanded_path),
                 )
-            if not any(_is_relative_to(resolved, root) for root in self.roots):
+            if not any(resolved.is_relative_to(root) for root in self.roots):
                 return PathScopeDecision(
                     False,
                     'path resolves outside workspace scope',
                     str(candidate),
                     str(resolved),
                 )
-        try:
-            final_resolved = str(expanded[0].resolve(strict=False))
-        except (OSError, ValueError, RuntimeError):
-            return PathScopeDecision(
-                False,
-                'path cannot be resolved or is invalid',
-                str(candidate),
-                str(expanded[0]),
-            )
-        return PathScopeDecision(True, 'path is inside workspace scope', str(candidate), final_resolved)
+            if first_resolved is None:
+                first_resolved = str(resolved)
+        return PathScopeDecision(True, 'path is inside workspace scope', str(candidate), first_resolved)
 
     def _expand_glob(self, path: Path) -> tuple[Path, ...]:
         path_text = str(path)
@@ -153,7 +147,7 @@ def extract_path_candidates(payload: str) -> tuple[str, ...]:
 def _looks_like_path(token: str) -> bool:
     return (
         token in {'.', '..'}
-        or token.startswith(('./', '../', '/', '~/', '~/'))
+        or token.startswith(('./', '../', '/', '~/'))
         or '..' in token.split('/')
         or '/' in token
         or '\\' in token
@@ -171,11 +165,3 @@ def _strip_redirection_operator(token: str) -> str:
 
 def _is_windows_absolute(value: str) -> bool:
     return bool(_WINDOWS_DRIVE_RE.match(value) or _WINDOWS_UNC_RE.match(value))
-
-
-def _is_relative_to(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False

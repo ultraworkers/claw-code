@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from .models import PortingBacklog, PortingModule
+from .models import (
+    PortingBacklog, PortingModule, filter_mirrored_modules,
+    find_mirrored_module, load_mirrored_snapshot, render_mirrored_index,
+)
 from .permissions import ToolPermissionContext
 
 SNAPSHOT_PATH = Path(__file__).resolve().parent / 'reference_data' / 'tools_snapshot.json'
@@ -22,16 +24,7 @@ class ToolExecution:
 
 @lru_cache(maxsize=1)
 def load_tool_snapshot() -> tuple[PortingModule, ...]:
-    raw_entries = json.loads(SNAPSHOT_PATH.read_text())
-    return tuple(
-        PortingModule(
-            name=entry['name'],
-            responsibility=entry['responsibility'],
-            source_hint=entry['source_hint'],
-            status='mirrored',
-        )
-        for entry in raw_entries
-    )
+    return load_mirrored_snapshot(SNAPSHOT_PATH)
 
 
 PORTED_TOOLS = load_tool_snapshot()
@@ -41,16 +34,8 @@ def build_tool_backlog() -> PortingBacklog:
     return PortingBacklog(title='Tool surface', modules=list(PORTED_TOOLS))
 
 
-def tool_names() -> list[str]:
-    return [module.name for module in PORTED_TOOLS]
-
-
 def get_tool(name: str) -> PortingModule | None:
-    needle = name.lower()
-    for module in PORTED_TOOLS:
-        if module.name.lower() == needle:
-            return module
-    return None
+    return find_mirrored_module(PORTED_TOOLS, name)
 
 
 def filter_tools_by_permission_context(tools: tuple[PortingModule, ...], permission_context: ToolPermissionContext | None = None) -> tuple[PortingModule, ...]:
@@ -73,9 +58,7 @@ def get_tools(
 
 
 def find_tools(query: str, limit: int = 20) -> list[PortingModule]:
-    needle = query.lower()
-    matches = [module for module in PORTED_TOOLS if needle in module.name.lower() or needle in module.source_hint.lower()]
-    return matches[:limit]
+    return filter_mirrored_modules(PORTED_TOOLS, query, limit=limit)
 
 
 def execute_tool(name: str, payload: str = '', permission_context: ToolPermissionContext | None = None) -> ToolExecution:
@@ -103,9 +86,4 @@ def execute_tool(name: str, payload: str = '', permission_context: ToolPermissio
 
 def render_tool_index(limit: int = 20, query: str | None = None) -> str:
     modules = find_tools(query, limit) if query else list(PORTED_TOOLS[:limit])
-    lines = [f'Tool entries: {len(PORTED_TOOLS)}', '']
-    if query:
-        lines.append(f'Filtered by: {query}')
-        lines.append('')
-    lines.extend(f'- {module.name} — {module.source_hint}' for module in modules)
-    return '\n'.join(lines)
+    return render_mirrored_index('Tool entries', PORTED_TOOLS, modules, query)

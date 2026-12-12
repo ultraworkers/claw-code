@@ -12,9 +12,6 @@ class CommandGraph:
     plugin_like: tuple[PortingModule, ...]
     skill_like: tuple[PortingModule, ...]
 
-    def flattened(self) -> tuple[PortingModule, ...]:
-        return self.builtins + self.plugin_like + self.skill_like
-
     def as_markdown(self) -> str:
         lines = [
             '# Command Graph',
