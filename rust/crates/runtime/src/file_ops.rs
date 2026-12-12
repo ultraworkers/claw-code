@@ -250,7 +250,7 @@ pub struct GrepSearchInput {
     pub line_numbers: Option<bool>,
     #[serde(rename = "-i", alias = "i")]
     pub case_insensitive: Option<bool>,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", alias = "file_type")]
     pub file_type: Option<String>,
     #[serde(alias = "limit")]
     pub head_limit: Option<usize>,

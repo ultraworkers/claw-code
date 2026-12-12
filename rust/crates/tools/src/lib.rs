@@ -584,6 +584,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "-i": { "type": "boolean" },
                     "i": { "type": "boolean" },
                     "type": { "type": "string" },
+                    "file_type": { "type": "string" },
                     "head_limit": { "type": "integer", "minimum": 1 },
                     "limit": { "type": "integer", "minimum": 1 },
                     "offset": { "type": "integer", "minimum": 0 },
@@ -7393,6 +7394,39 @@ mod tests {
             assert_eq!(output["numLines"], 1, "{input}");
             assert_eq!(output["appliedLimit"], 1, "{input}");
         }
+    }
+
+    #[test]
+    fn given_grep_search_file_type_then_filters_by_extension() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for key in ["type", "file_type"] {
+            for (extension, expected) in [("toml", 1), ("rs", 0)] {
+                let input = json!({
+                    "path": "Cargo.toml",
+                    "pattern": r"^\[package\]",
+                    "output_mode": "files_with_matches",
+                    (key): extension
+                });
+                let result = registry.execute("grep_search", &input).expect("grep");
+                let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+                assert_eq!(output["numFiles"], expected, "{input}");
+            }
+        }
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_file_type() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        assert_eq!(
+            spec.input_schema["properties"]["file_type"]["type"],
+            "string"
+        );
     }
 
     #[test]
