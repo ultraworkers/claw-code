@@ -598,12 +598,13 @@ Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before 
 
 - **Hooks** (`hooks.*`): Project hooks are always stripped. User and local settings (`.claw/settings.local.json`) may define hooks.
 - **MCP servers** (`mcpServers`): Project servers are stripped before validation. See [Migrating project MCP servers](#migrating-project-mcp-servers).
-- **Permission grants** (`permissions.allow`, `permissions.defaultMode`, legacy top-level `permissionMode`): Project files cannot grant elevated permissions. User and local settings may set these.
+- **Permission grants** (`permissions.allow`): Only user and local settings may grant access.
+- **Permission modes** (`permissions.defaultMode`, legacy top-level `permissionMode`): Project files may select `read-only` or its aliases `plan` and `default`. All other project mode values are ignored.
 - **Permission restrictions** (`permissions.deny`, `permissions.ask`) remain active from project files, as they only limit access.
 
 `claw` warns about ignored settings. Project restrictions still apply alongside inherited user grants.
 
-**Migrating existing settings:** Both project mode keys are ignored even for `read-only`. If you relied on a project mode, set `permissions.defaultMode` in an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects. Review any `permissions.allow` rules before moving them to either file. Leave shared `deny` and `ask` rules in the project settings.
+**Migrating existing settings:** Leave shared read-only modes, `deny` and `ask` rules in the project settings. Move only reviewed `permissions.allow` rules or more permissive modes to an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects.
 
 ## Migrating project MCP servers
 

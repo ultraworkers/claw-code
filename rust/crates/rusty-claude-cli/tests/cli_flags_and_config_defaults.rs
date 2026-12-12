@@ -162,7 +162,7 @@ fn project_settings_cannot_override_user_grants_3414() {
 }
 
 #[test]
-fn project_read_only_and_reviewed_grants_migrate_to_local_settings_3414() {
+fn project_read_only_survives_while_only_reviewed_grants_migrate_3414() {
     let root = unique_temp_dir("permission-migration");
     let project = root.join("project");
     let home = root.join("home/.claw");
@@ -175,21 +175,24 @@ fn project_read_only_and_reviewed_grants_migrate_to_local_settings_3414() {
     )
     .unwrap();
     let before = permission_snapshot(&project, &home, "status");
-    assert_eq!(before["permission_mode"], "workspace-write");
-    assert_eq!(before["permission_mode_source"], "default");
+    assert_eq!(before["permission_mode"], "read-only");
+    assert_eq!(before["permission_mode_source"], "config");
     let config = permission_snapshot(&project, &home, "config");
     let permissions: Value =
         serde_json::from_str(config["merged"]["permissions"].as_str().unwrap()).unwrap();
-    assert_eq!(permissions, json!({"deny":["Edit"],"ask":["Write"]}));
+    assert_eq!(
+        permissions,
+        json!({"defaultMode":"read-only","deny":["Edit"],"ask":["Write"]})
+    );
 
     fs::write(
         &shared,
-        r#"{"permissions":{"deny":["Edit"],"ask":["Write"]}}"#,
+        r#"{"permissions":{"defaultMode":"read-only","deny":["Edit"],"ask":["Write"]}}"#,
     )
     .unwrap();
     fs::write(
         project.join(".claw/settings.local.json"),
-        r#"{"permissions":{"defaultMode":"read-only","allow":["Read"]}}"#,
+        r#"{"permissions":{"allow":["Read"]}}"#,
     )
     .unwrap();
     let after = permission_snapshot(&project, &home, "status");

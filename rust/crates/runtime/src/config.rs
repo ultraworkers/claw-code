@@ -675,6 +675,22 @@ impl ConfigLoader {
     }
 }
 
+fn strip_project_mode(settings: &mut BTreeMap<String, JsonValue>, key: &str) -> bool {
+    let Some(value) = settings.get(key) else {
+        return false;
+    };
+    if matches!(
+        value
+            .as_str()
+            .map(|mode| parse_permission_mode_label(mode, key)),
+        Some(Ok(ResolvedPermissionMode::ReadOnly))
+    ) {
+        return false;
+    }
+    settings.remove(key);
+    true
+}
+
 fn strip_untrusted_project_settings(
     source: ConfigSource,
     object: &mut BTreeMap<String, JsonValue>,
@@ -683,7 +699,7 @@ fn strip_untrusted_project_settings(
     // Project settings come from the repository and there is no project trust
     // approval flow yet. User and local settings remain eligible.
     // We strip hooks, MCP servers and permission grants,
-    // but keep permission restrictions (deny, ask) as they only limit access.
+    // but keep permission restrictions (read-only modes, deny, ask).
     let mut warnings = Vec::new();
 
     if source == ConfigSource::Project {
@@ -704,17 +720,16 @@ fn strip_untrusted_project_settings(
         }
 
         // The legacy top-level `permissionMode` key selects the mode too.
-        if object.remove("permissionMode").is_some() {
+        if strip_project_mode(object, "permissionMode") {
             warnings.push(format!(
                 "Ignoring project permissionMode in {} because project trust approval is not supported.",
                 path.display()
             ));
         }
 
-        // Strip permissions.allow and permissions.defaultMode, keep deny and ask
         if let Some(JsonValue::Object(permissions)) = object.get_mut("permissions") {
             let had_allow = permissions.remove("allow").is_some();
-            let had_default_mode = permissions.remove("defaultMode").is_some();
+            let had_default_mode = strip_project_mode(permissions, "defaultMode");
 
             if had_allow {
                 warnings.push(format!(
@@ -3917,6 +3932,39 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_modes_only_retain_read_only_labels() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        fs::create_dir_all(&cwd).unwrap();
+        let loader = ConfigLoader::new(&cwd, root.join("home/.claw"));
+        for label in [
+            "read-only",
+            "plan",
+            "default",
+            "workspace-write",
+            "auto",
+            "unknown",
+        ] {
+            let expected = matches!(label, "read-only" | "plan" | "default")
+                .then_some(ResolvedPermissionMode::ReadOnly);
+            for settings in [
+                format!(r#"{{"permissionMode":"{label}"}}"#),
+                format!(r#"{{"permissions":{{"defaultMode":"{label}"}}}}"#),
+            ] {
+                fs::write(cwd.join(".claw.json"), &settings).unwrap();
+                let (config, warnings) = loader.load_collecting_warnings().unwrap();
+                assert_eq!(config.permission_mode(), expected, "{settings}");
+                assert_eq!(
+                    warnings.iter().any(|w| w.contains("Ignoring project")),
+                    expected.is_none(),
+                    "{settings}"
+                );
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
