@@ -15482,7 +15482,7 @@ mod tests {
     }
 
     #[test]
-    fn default_permission_mode_uses_project_config_when_env_is_unset() {
+    fn default_permission_mode_uses_local_config_when_env_is_unset() {
         let _guard = env_lock();
         let root = temp_dir();
         let cwd = root.join("project");
@@ -15490,10 +15490,10 @@ mod tests {
         std::fs::create_dir_all(cwd.join(".claw")).expect("project config dir should exist");
         std::fs::create_dir_all(&config_home).expect("config home should exist");
         std::fs::write(
-            cwd.join(".claw").join("settings.json"),
-            r#"{"permissionMode":"acceptEdits"}"#,
+            cwd.join(".claw").join("settings.local.json"),
+            r#"{"permissions":{"defaultMode":"read-only"}}"#,
         )
-        .expect("project config should write");
+        .expect("local config should write");
 
         let original_config_home = std::env::var("CLAW_CONFIG_HOME").ok();
         let original_permission_mode = std::env::var("RUSTY_CLAUDE_PERMISSION_MODE").ok();
@@ -15512,11 +15512,11 @@ mod tests {
         }
         std::fs::remove_dir_all(root).expect("temp config root should clean up");
 
-        assert_eq!(resolved, PermissionMode::WorkspaceWrite);
+        assert_eq!(resolved, PermissionMode::ReadOnly);
     }
 
     #[test]
-    fn env_permission_mode_overrides_project_config_default() {
+    fn env_permission_mode_overrides_local_config_default() {
         let _guard = env_lock();
         let root = temp_dir();
         let cwd = root.join("project");
@@ -15524,10 +15524,10 @@ mod tests {
         std::fs::create_dir_all(cwd.join(".claw")).expect("project config dir should exist");
         std::fs::create_dir_all(&config_home).expect("config home should exist");
         std::fs::write(
-            cwd.join(".claw").join("settings.json"),
-            r#"{"permissionMode":"acceptEdits"}"#,
+            cwd.join(".claw").join("settings.local.json"),
+            r#"{"permissions":{"defaultMode":"danger-full-access"}}"#,
         )
-        .expect("project config should write");
+        .expect("local config should write");
 
         let original_config_home = std::env::var("CLAW_CONFIG_HOME").ok();
         let original_permission_mode = std::env::var("RUSTY_CLAUDE_PERMISSION_MODE").ok();
