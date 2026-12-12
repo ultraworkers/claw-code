@@ -543,7 +543,8 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "path": { "type": "string" },
                     "old_string": { "type": "string" },
                     "new_string": { "type": "string" },
-                    "replace_all": { "type": "boolean" }
+                    "replace_all": { "type": "boolean" },
+                    "all": { "type": "boolean", "description": "Replace every occurrence. Use instead of replace_all." }
                 },
                 "required": ["path", "old_string", "new_string"],
                 "additionalProperties": false
@@ -2928,6 +2929,7 @@ struct EditFileInput {
     path: String,
     old_string: String,
     new_string: String,
+    #[serde(alias = "all")]
     replace_all: Option<bool>,
 }
 
@@ -10466,6 +10468,15 @@ mod tests {
     }
 
     #[test]
+    fn edit_file_schema_exposes_all() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "edit_file")
+            .expect("edit_file");
+        assert_eq!(spec.input_schema["properties"]["all"]["type"], "boolean");
+    }
+
+    #[test]
     fn file_tools_cover_read_write_and_edit_behaviors() {
         let _guard = env_lock()
             .lock()
@@ -10536,27 +10547,29 @@ mod tests {
             "omega\nbeta\ngamma\n"
         );
 
-        execute_tool(
-            "write_file",
-            &json!({ "path": "nested/demo.txt", "content": "alpha\nbeta\nalpha\n" }),
-        )
-        .expect("reset file");
-        let edit_all = execute_tool(
-            "edit_file",
-            &json!({
-                "path": "nested/demo.txt",
-                "old_string": "alpha",
-                "new_string": "omega",
-                "replace_all": true
-            }),
-        )
-        .expect("replace all should succeed");
-        let edit_all_output: serde_json::Value = serde_json::from_str(&edit_all).expect("json");
-        assert_eq!(edit_all_output["replaceAll"], true);
-        assert_eq!(
-            fs::read_to_string(root.join("nested/demo.txt")).expect("read file"),
-            "omega\nbeta\nomega\n"
-        );
+        for flag in ["replace_all", "all"] {
+            execute_tool(
+                "write_file",
+                &json!({ "path": "nested/demo.txt", "content": "alpha\nbeta\nalpha\n" }),
+            )
+            .expect("reset file");
+            let edit_all = execute_tool(
+                "edit_file",
+                &json!({
+                    "path": "nested/demo.txt",
+                    "old_string": "alpha",
+                    "new_string": "omega",
+                    (flag): true
+                }),
+            )
+            .expect("replace all should succeed");
+            let edit_all_output: serde_json::Value = serde_json::from_str(&edit_all).expect("json");
+            assert_eq!(edit_all_output["replaceAll"], true);
+            assert_eq!(
+                fs::read_to_string(root.join("nested/demo.txt")).expect("read file"),
+                "omega\nbeta\nomega\n"
+            );
+        }
 
         let edit_same = execute_tool(
             "edit_file",
