@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,6 +16,7 @@ use crate::extra_headers::{ExtraHeadersContext, ExtraHeadersHook};
 use crate::http_client::build_http_client_or_default;
 use crate::prompt_cache::{PromptCache, PromptCacheRecord, PromptCacheStats};
 
+use super::retry::{DEFAULT_INITIAL_BACKOFF, DEFAULT_MAX_BACKOFF, DEFAULT_MAX_RETRIES};
 use super::{
     anthropic_missing_credentials, model_token_limit, resolve_model_alias, Provider, ProviderFuture,
 };
@@ -26,9 +26,6 @@ use crate::types::{MessageDeltaEvent, MessageRequest, MessageResponse, StreamEve
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 const REQUEST_ID_HEADER: &str = "request-id";
 const ALT_REQUEST_ID_HEADER: &str = "x-request-id";
-const DEFAULT_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
-const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(128);
-const DEFAULT_MAX_RETRIES: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthSource {
@@ -429,71 +426,52 @@ impl AnthropicClient {
         &self,
         request: &MessageRequest,
     ) -> Result<reqwest::Response, ApiError> {
-        let mut attempts = 0;
-        let mut last_error: Option<ApiError>;
-
-        loop {
-            attempts += 1;
-            if let Some(session_tracer) = &self.session_tracer {
-                session_tracer.record_http_request_started(
-                    attempts,
-                    "POST",
-                    "/v1/messages",
-                    Map::new(),
-                );
-            }
-            match self.send_raw_request(request).await {
-                Ok(response) => match expect_success(response).await {
-                    Ok(response) => {
-                        if let Some(session_tracer) = &self.session_tracer {
-                            session_tracer.record_http_request_succeeded(
-                                attempts,
-                                "POST",
-                                "/v1/messages",
-                                response.status().as_u16(),
-                                request_id_from_headers(response.headers()),
-                                Map::new(),
-                            );
+        super::retry::send_with_retry(
+            self.max_retries,
+            self.initial_backoff,
+            self.max_backoff,
+            |attempt| async move {
+                if let Some(session_tracer) = &self.session_tracer {
+                    session_tracer.record_http_request_started(
+                        attempt,
+                        "POST",
+                        "/v1/messages",
+                        Map::new(),
+                    );
+                }
+                match self.send_raw_request(request).await {
+                    Ok(response) => match expect_success(response).await {
+                        Ok(response) => {
+                            if let Some(session_tracer) = &self.session_tracer {
+                                session_tracer.record_http_request_succeeded(
+                                    attempt,
+                                    "POST",
+                                    "/v1/messages",
+                                    response.status().as_u16(),
+                                    request_id_from_headers(response.headers()),
+                                    Map::new(),
+                                );
+                            }
+                            Ok(response)
                         }
-                        return Ok(response);
-                    }
-                    Err(error) if error.is_retryable() && attempts <= self.max_retries + 1 => {
-                        self.record_request_failure(attempts, &error);
-                        last_error = Some(error);
-                    }
+                        Err(error) => {
+                            let error = if error.is_retryable() {
+                                error
+                            } else {
+                                enrich_bearer_auth_error(error, &self.auth)
+                            };
+                            self.record_request_failure(attempt, &error);
+                            Err(error)
+                        }
+                    },
                     Err(error) => {
-                        let error = enrich_bearer_auth_error(error, &self.auth);
-                        self.record_request_failure(attempts, &error);
-                        return Err(error);
+                        self.record_request_failure(attempt, &error);
+                        Err(error)
                     }
-                },
-                Err(error) if error.is_retryable() && attempts <= self.max_retries + 1 => {
-                    self.record_request_failure(attempts, &error);
-                    last_error = Some(error);
                 }
-                Err(error) => {
-                    self.record_request_failure(attempts, &error);
-                    return Err(error);
-                }
-            }
-
-            if attempts > self.max_retries {
-                break;
-            }
-
-            let delay = if let Some(retry_after) = last_error.as_ref().and_then(|e| e.retry_after())
-            {
-                retry_after
-            } else {
-                self.jittered_backoff_for_attempt(attempts)?
-            };
-            tokio::time::sleep(delay).await;
-        }
-
-        Err(ApiError::RetriesExhausted {
-            attempts,
-            last_error: Box::new(last_error.expect("retry loop must capture an error")),
-        })
+            },
+        )
+        .await
     }
 
     async fn send_raw_request(
@@ -607,55 +585,15 @@ impl AnthropicClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(record);
     }
 
+    #[cfg(test)]
     fn backoff_for_attempt(&self, attempt: u32) -> Result<Duration, ApiError> {
-        let Some(multiplier) = 1_u32.checked_shl(attempt.saturating_sub(1)) else {
-            return Err(ApiError::BackoffOverflow {
-                attempt,
-                base_delay: self.initial_backoff,
-            });
-        };
-        Ok(self
-            .initial_backoff
-            .checked_mul(multiplier)
-            .map_or(self.max_backoff, |delay| delay.min(self.max_backoff)))
+        super::retry::backoff_for_attempt(self.initial_backoff, self.max_backoff, attempt)
     }
 
+    #[cfg(test)]
     fn jittered_backoff_for_attempt(&self, attempt: u32) -> Result<Duration, ApiError> {
-        let base = self.backoff_for_attempt(attempt)?;
-        Ok(base + jitter_for_base(base))
+        super::retry::jittered_backoff_for_attempt(self.initial_backoff, self.max_backoff, attempt)
     }
-}
-
-/// Process-wide counter that guarantees distinct jitter samples even when
-/// the system clock resolution is coarser than consecutive retry sleeps.
-static JITTER_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Returns a random additive jitter in `[0, base]` to decorrelate retries
-/// from multiple concurrent clients. Entropy is drawn from the nanosecond
-/// wall clock mixed with a monotonic counter and run through a splitmix64
-/// finalizer; adequate for retry jitter (no cryptographic requirement).
-fn jitter_for_base(base: Duration) -> Duration {
-    let base_nanos = u64::try_from(base.as_nanos()).unwrap_or(u64::MAX);
-    if base_nanos == 0 {
-        return Duration::ZERO;
-    }
-    let raw_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
-        });
-    let tick = JITTER_COUNTER.fetch_add(1, Ordering::Relaxed);
-    // splitmix64 finalizer — mixes the low bits so large bases still see
-    // jitter across their full range instead of being clamped to subsec nanos.
-    let mut mixed = raw_nanos
-        .wrapping_add(tick)
-        .wrapping_add(0x9E37_79B9_7F4A_7C15);
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    mixed ^= mixed >> 31;
-    // Inclusive upper bound: jitter may equal `base`, matching "up to base".
-    let jitter_nanos = mixed % base_nanos.saturating_add(1);
-    Duration::from_nanos(jitter_nanos)
 }
 
 impl AuthSource {

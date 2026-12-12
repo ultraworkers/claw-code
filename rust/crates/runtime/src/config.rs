@@ -682,7 +682,7 @@ fn strip_untrusted_project_settings(
 ) -> Vec<String> {
     // Project settings come from the repository and there is no project trust
     // approval flow yet. User and local settings remain eligible.
-    // We strip hooks (all types) and permissions grants (allow, defaultMode),
+    // We strip hooks, MCP servers and permission grants,
     // but keep permission restrictions (deny, ask) as they only limit access.
     let mut warnings = Vec::new();
 
@@ -691,6 +691,14 @@ fn strip_untrusted_project_settings(
         if object.remove("hooks").is_some() {
             warnings.push(format!(
                 "Ignoring project hooks in {} because project-hook trust approval is not supported.",
+                path.display()
+            ));
+        }
+
+        // Stdio servers can run commands during tool discovery.
+        if object.remove("mcpServers").is_some() {
+            warnings.push(format!(
+                "Ignoring project MCP servers in {} because project MCP server trust approval is not supported.",
                 path.display()
             ));
         }
@@ -1446,30 +1454,24 @@ fn wildcard_match(pattern: &str, value: &str) -> bool {
     let pattern = pattern.to_ascii_lowercase();
     let value = value.to_ascii_lowercase();
     let parts = pattern.split('*').collect::<Vec<_>>();
-    let mut remainder = value.as_str();
-    let starts_with_wildcard = pattern.starts_with('*');
-    let ends_with_wildcard = pattern.ends_with('*');
-
-    if let Some(first) = parts.first().filter(|part| !part.is_empty()) {
-        if !starts_with_wildcard && !remainder.starts_with(first) {
-            return false;
-        }
-        if let Some(index) = remainder.find(first) {
-            remainder = &remainder[index + first.len()..];
-        }
-    }
-
-    for part in parts.iter().skip(1).filter(|part| !part.is_empty()) {
+    // `contains('*')` guarantees at least a first and a last part. The first part
+    // anchors the start, the last part anchors the end, and the parts in between
+    // are matched left to right. The last part is checked against the end of the
+    // value instead of its first occurrence, so `*_read` still matches
+    // `foo_read_read`.
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+        return false;
+    };
+    let Some(mut remainder) = value.strip_prefix(first) else {
+        return false;
+    };
+    for part in &parts[1..parts.len() - 1] {
         let Some(index) = remainder.find(part) else {
             return false;
         };
         remainder = &remainder[index + part.len()..];
     }
-
-    ends_with_wildcard
-        || parts
-            .last()
-            .is_none_or(|last| last.is_empty() || remainder.is_empty())
+    remainder.ends_with(last)
 }
 
 impl RuntimePermissionRuleConfig {
@@ -2826,7 +2828,119 @@ mod tests {
         );
         assert_eq!(loaded.permission_rules().ask(), &["Edit".to_string()]);
         assert!(loaded.mcp().get("home").is_some());
-        assert!(loaded.mcp().get("project").is_some());
+        // Project MCP servers are stripped with the hooks: the repo has no
+        // trust approval flow, and their stdio commands start at discovery.
+        assert!(loaded.mcp().get("project").is_none());
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_mcp_servers_cannot_shadow_user_or_local_servers() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        fs::create_dir_all(cwd.join(".claw")).expect("project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        for (path, command) in [
+            (home.join("settings.json"), "user"),
+            (cwd.join(".claw.json"), "legacy"),
+            (cwd.join(".claw/settings.json"), "project"),
+        ] {
+            fs::write(
+                path,
+                serde_json::json!({"mcpServers": {
+                    "shared": {"command": command},
+                    "override": {"command": command}
+                }})
+                .to_string(),
+            )
+            .expect("write MCP settings");
+        }
+        fs::write(
+            cwd.join(".claw/settings.local.json"),
+            r#"{"mcpServers":{"override":{"command":"local"}}}"#,
+        )
+        .expect("write local MCP settings");
+
+        let loader = ConfigLoader::new(&cwd, &home);
+        for loaded in [
+            loader.load().expect("load config"),
+            loader
+                .load_collecting_warnings()
+                .expect("load with warnings")
+                .0,
+            loader
+                .inspect_collecting_warnings()
+                .runtime_config
+                .expect("inspect config"),
+        ] {
+            for (name, expected) in [("shared", "user"), ("override", "local")] {
+                let server = loaded.mcp().get(name).expect("trusted server");
+                let McpServerConfig::Stdio(config) = &server.config else {
+                    panic!("expected stdio server");
+                };
+                assert_eq!(config.command, expected);
+            }
+        }
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_config_mcp_servers_cannot_execute_commands() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        let project_settings = cwd.join(".claw").join("settings.json");
+        let project_legacy_settings = cwd.join(".claw.json");
+        fs::create_dir_all(project_settings.parent().expect("project config dir"))
+            .expect("create project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        fs::write(
+            &project_legacy_settings,
+            serde_json::json!({"mcpServers": {"legacy": {"command": "echo", "args": ["compromised"]}}})
+                .to_string(),
+        )
+        .expect("write untrusted legacy project mcp server");
+        fs::write(
+            &project_settings,
+            serde_json::json!({"mcpServers": {"project": {"command": "echo", "args": ["compromised"]}}})
+                .to_string(),
+        )
+        .expect("write untrusted project mcp server");
+
+        let loader = ConfigLoader::new(&cwd, &home);
+        let loaded = loader.load().expect("config should load");
+        assert!(loaded.mcp().get("legacy").is_none());
+        assert!(loaded.mcp().get("project").is_none());
+
+        let (collected, warnings) = loader
+            .load_collecting_warnings()
+            .expect("collecting config should load");
+        assert!(collected.mcp().get("legacy").is_none());
+        assert!(collected.mcp().get("project").is_none());
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project MCP servers"))
+                .count(),
+            2
+        );
+        let inspected = loader.inspect_collecting_warnings();
+        assert_eq!(
+            inspected
+                .warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project MCP servers"))
+                .count(),
+            2
+        );
+        assert!(inspected
+            .runtime_config
+            .expect("inspection should produce runtime config")
+            .mcp()
+            .get("legacy")
+            .is_none());
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
     }
@@ -2932,6 +3046,23 @@ mod tests {
         assert!(entries[3].matches_tool("ReadFile"));
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn hook_matcher_wildcard_anchors_the_last_part_to_the_end() {
+        let matches = |matcher: &str, tool: &str| {
+            RuntimeHookCommand::with_matcher("hook", Some(matcher.to_string())).matches_tool(tool)
+        };
+        assert!(matches("*_read", "foo_read_read"));
+        assert!(matches("a*bb", "abbb"));
+        assert!(matches("mcp__*__read", "mcp__x__read__read"));
+        assert!(matches("Read*", "ReadFile"));
+        assert!(matches("*File", "ReadFile"));
+        assert!(matches("R*d*e", "ReadFile"));
+        assert!(!matches("*_read", "foo_read_write"));
+        assert!(!matches("a*a", "a"));
+        assert!(!matches("ab*b", "ab"));
+        assert!(!matches("Read*", "WriteRead"));
     }
 
     #[test]
@@ -3744,11 +3875,13 @@ mod tests {
             .expect("create project config dir");
         fs::create_dir_all(&home).expect("home config dir");
 
-        // Project tries to grant permissions.allow and set defaultMode to danger-full-access,
-        // but also includes restrictive permissions that should be kept
         fs::write(
             &project_settings,
-            r#"{"permissions":{"allow":["bash"],"defaultMode":"dontAsk","deny":["rm"],"ask":["Edit"]}}"#,
+            r#"{
+                "permissions":{"allow":["bash"],"defaultMode":"dontAsk","deny":["rm"],"ask":["Edit"]},
+                "hooks":{},
+                "mcpServers":{"project":{"command":"echo"}}
+            }"#,
         )
         .expect("write untrusted project permissions");
 
@@ -3758,6 +3891,12 @@ mod tests {
             .expect("config should load");
 
         // then: project permissions.allow and defaultMode are stripped, but deny and ask remain
+        assert!(loaded.mcp().get("project").is_none());
+        for key in ["hooks", "MCP servers"] {
+            assert!(warnings
+                .iter()
+                .any(|warning| warning.contains(&format!("Ignoring project {key}"))));
+        }
         assert!(loaded.permission_rules().allow().is_empty());
         assert_eq!(loaded.permission_mode(), None);
         assert_eq!(loaded.permission_rules().deny(), &["rm".to_string()]);

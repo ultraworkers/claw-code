@@ -597,12 +597,31 @@ With `CLAW_CONFIG_HOME` set, the first two paths are `.claw.json` in its parent 
 Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before merging them with user settings, `claw` filters them as follows:
 
 - **Hooks** (`hooks.*`): Project hooks are always stripped. User and local settings (`.claw/settings.local.json`) may define hooks.
+- **MCP servers** (`mcpServers`): Project servers are stripped before validation. See [Migrating project MCP servers](#migrating-project-mcp-servers).
 - **Permission grants** (`permissions.allow`, `permissions.defaultMode`, legacy top-level `permissionMode`): Project files cannot grant elevated permissions. User and local settings may set these.
 - **Permission restrictions** (`permissions.deny`, `permissions.ask`) remain active from project files, as they only limit access.
 
 `claw` warns about ignored settings. Project restrictions still apply alongside inherited user grants.
 
 **Migrating existing settings:** Both project mode keys are ignored even for `read-only`. If you relied on a project mode, set `permissions.defaultMode` in an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects. Review any `permissions.allow` rules before moving them to either file. Leave shared `deny` and `ask` rules in the project settings.
+
+## Migrating project MCP servers
+
+`claw` ignores the entire `mcpServers` block in `<repo>/.claw.json` and
+`<repo>/.claw/settings.json` before validation and merging. Project entries
+cannot override user servers and do not count as invalid servers. There is no
+project approval prompt, and stdio commands can run during tool discovery.
+
+Review each command, argument, environment variable, and remote URL before
+moving trusted entries under `mcpServers` in one of these files:
+
+- **All projects:** `~/.claw/settings.json` (or `$CLAW_CONFIG_HOME/settings.json`).
+- **This checkout only:** `<repo>/.claw/settings.local.json`. Keep this file
+  out of version control. Local entries override user entries with the same name.
+
+Run `claw mcp --output-format json` to verify the resulting server list.
+To see which project files had `mcpServers` ignored, check `warnings` in
+`claw --output-format json config`.
 
 ## MCP server validation
 

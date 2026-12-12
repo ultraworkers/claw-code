@@ -1835,7 +1835,7 @@ fn mcp_json_reports_required_optional_and_redacts_secret_values() {
     fs::create_dir_all(&config_home).expect("config home should exist");
     fs::create_dir_all(&home).expect("home should exist");
     fs::write(
-        root.join(".claw").join("settings.json"),
+        root.join(".claw").join("settings.local.json"),
         r#"{
           "mcpServers": {
             "required-stdio": {
@@ -1923,11 +1923,11 @@ fn mcp_degraded_config_and_failed_usage_are_distinct_json_contracts() {
     let workspace = root.join("workspace");
     let config_home = root.join("config-home");
     let home = root.join("home");
-    fs::create_dir_all(&workspace).expect("workspace should exist");
+    fs::create_dir_all(workspace.join(".claw")).expect("local config dir should exist");
     fs::create_dir_all(&config_home).expect("config home should exist");
     fs::create_dir_all(&home).expect("home should exist");
     fs::write(
-        workspace.join(".claw.json"),
+        workspace.join(".claw").join("settings.local.json"),
         r#"{
           "mcpServers": {
             "valid-server": {

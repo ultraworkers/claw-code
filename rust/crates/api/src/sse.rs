@@ -57,25 +57,46 @@ impl SseParser {
     }
 
     fn next_frame(&mut self) -> Option<String> {
-        let separator = self
-            .buffer
-            .windows(2)
-            .position(|window| window == b"\n\n")
-            .map(|position| (position, 2))
-            .or_else(|| {
-                self.buffer
-                    .windows(4)
-                    .position(|window| window == b"\r\n\r\n")
-                    .map(|position| (position, 4))
-            })?;
+        next_sse_frame(&mut self.buffer)
+    }
+}
 
-        let (position, separator_len) = separator;
-        let frame = self
-            .buffer
-            .drain(..position + separator_len)
-            .collect::<Vec<_>>();
-        let frame_len = frame.len().saturating_sub(separator_len);
-        Some(String::from_utf8_lossy(&frame[..frame_len]).into_owned())
+pub(crate) fn next_sse_frame(buffer: &mut Vec<u8>) -> Option<String> {
+    let (position, separator_len) = buffer.iter().enumerate().find_map(|(i, byte)| match byte {
+        b'\n' if buffer[i..].starts_with(b"\n\n") => Some((i, 2)),
+        b'\r' if buffer[i..].starts_with(b"\r\n\r\n") => Some((i, 4)),
+        _ => None,
+    })?;
+    let frame = buffer.drain(..position + separator_len).collect::<Vec<_>>();
+    let frame_len = frame.len().saturating_sub(separator_len);
+    Some(String::from_utf8_lossy(&frame[..frame_len]).into_owned())
+}
+
+pub(crate) struct RawSseFrame<'a> {
+    pub(crate) event_name: Option<&'a str>,
+    pub(crate) data_lines: Vec<&'a str>,
+}
+
+pub(crate) fn split_sse_frame(trimmed: &str) -> RawSseFrame<'_> {
+    let mut data_lines = Vec::new();
+    let mut event_name: Option<&str> = None;
+
+    for line in trimmed.lines() {
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("event:") {
+            event_name = Some(name.trim());
+            continue;
+        }
+        if let Some(data) = line.strip_prefix("data:") {
+            data_lines.push(data.trim_start());
+        }
+    }
+
+    RawSseFrame {
+        event_name,
+        data_lines,
     }
 }
 
@@ -93,31 +114,17 @@ pub(crate) fn parse_frame_with_provider(
         return Ok(None);
     }
 
-    let mut data_lines = Vec::new();
-    let mut event_name: Option<&str> = None;
+    let parsed = split_sse_frame(trimmed);
 
-    for line in trimmed.lines() {
-        if line.starts_with(':') {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix("event:") {
-            event_name = Some(name.trim());
-            continue;
-        }
-        if let Some(data) = line.strip_prefix("data:") {
-            data_lines.push(data.trim_start());
-        }
-    }
-
-    if matches!(event_name, Some("ping")) {
+    if matches!(parsed.event_name, Some("ping")) {
         return Ok(None);
     }
 
-    if data_lines.is_empty() {
+    if parsed.data_lines.is_empty() {
         return Ok(None);
     }
 
-    let payload = data_lines.join("\n");
+    let payload = parsed.data_lines.join("\n");
     if payload == "[DONE]" {
         return Ok(None);
     }
@@ -129,7 +136,7 @@ pub(crate) fn parse_frame_with_provider(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_frame, SseParser};
+    use super::{next_sse_frame, parse_frame, split_sse_frame, SseParser};
     use crate::types::{ContentBlockDelta, MessageDelta, OutputContentBlock, StreamEvent, Usage};
 
     #[test]
@@ -326,5 +333,31 @@ mod tests {
                 usage: Usage::default(),
             }))
         );
+    }
+
+    #[test]
+    fn next_sse_frame_handles_lf_and_crlf_delimiters() {
+        let mut buf = b"data: one\n\ndata: two\r\n\r\ndata: partial".to_vec();
+        assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: one"));
+        assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: two"));
+        assert_eq!(next_sse_frame(&mut buf), None);
+        assert_eq!(buf, b"data: partial");
+    }
+
+    #[test]
+    fn next_sse_frame_preserves_crlf_before_lf() {
+        let mut buf = b"data: one\r\n\r\ndata: two\n\ndata: partial".to_vec();
+        assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: one"));
+        assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: two"));
+        assert_eq!(next_sse_frame(&mut buf), None);
+        assert_eq!(buf, b"data: partial");
+    }
+
+    #[test]
+    fn split_sse_frame_skips_comments_and_extracts_event_and_data_lines() {
+        let frame = ": keepalive\nevent: delta\ndata: first\ndata:  second";
+        let parsed = split_sse_frame(frame);
+        assert_eq!(parsed.event_name, Some("delta"));
+        assert_eq!(parsed.data_lines, vec!["first", "second"]);
     }
 }

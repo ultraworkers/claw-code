@@ -506,7 +506,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides `offset`/`limit`): `50` single line, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Without `selector`, `offset` (0-based) and `limit` pick the lines; with neither, the whole file is read.",
+            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides `offset`/`limit`): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, `offset` (0-based) and `limit` pick the lines; with neither, the whole file is read.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -566,7 +566,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "grep_search",
-            description: "Search file contents with a regex pattern.",
+            description: "Search file contents with a regex pattern. Set `i` or `-i` to true for case-insensitive matching.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -580,8 +580,10 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "context": { "type": "integer", "minimum": 0 },
                     "-n": { "type": "boolean" },
                     "-i": { "type": "boolean" },
+                    "i": { "type": "boolean" },
                     "type": { "type": "string" },
                     "head_limit": { "type": "integer", "minimum": 1 },
+                    "limit": { "type": "integer", "minimum": 1 },
                     "offset": { "type": "integer", "minimum": 0 },
                     "multiline": { "type": "boolean" }
                 },
@@ -2573,15 +2575,20 @@ fn branch_divergence_output(
 #[allow(clippy::needless_pass_by_value)]
 fn run_read_file(input: ReadFileInput) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
+    let selector = input.selector.as_deref();
+    let (offset, limit, selector) = match selector.and_then(|s| s.strip_prefix(':')) {
+        Some("") => return Err("missing selector after ':'".into()),
+        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
+            let start = s.parse::<usize>().map_err(|e| e.to_string())?;
+            let offset = start.checked_sub(1).ok_or("line numbers start at 1")?;
+            (Some(offset), None, None)
+        }
+        Some(s) => (None, None, Some(s)),
+        None => (input.offset, input.limit, selector),
+    };
     to_pretty_json(
-        read_file_in_workspace_with_selector(
-            &input.path,
-            input.offset,
-            input.limit,
-            input.selector.as_deref(),
-            &workspace,
-        )
-        .map_err(io_to_string)?,
+        read_file_in_workspace_with_selector(&input.path, offset, limit, selector, &workspace)
+            .map_err(io_to_string)?,
     )
 }
 
@@ -2797,7 +2804,9 @@ fn classify_powershell_permission(command: &str) -> PermissionMode {
 /// Extract the path argument from a `PowerShell` command.
 fn extract_powershell_path(command: &str) -> Option<String> {
     // Look for -Path parameter
-    if let Some(idx) = command.to_lowercase().find("-path") {
+    // ASCII-only lowercasing keeps byte offsets aligned with `command`; full Unicode
+    // lowercasing can change a character's UTF-8 length and shift `idx`.
+    if let Some(idx) = command.to_ascii_lowercase().find("-path") {
         let after_path = &command[idx + 5..];
         let path = after_path.split_whitespace().next()?;
         return Some(path.trim_matches('"').trim_matches('\'').to_string());
@@ -3604,8 +3613,10 @@ fn build_http_client() -> Result<Client, String> {
 fn normalize_fetch_url(url: &str) -> Result<String, String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
     if parsed.scheme() == "http" {
+        // host_str() keeps the brackets around an IPv6 address, so the IPv6
+        // loopback is "[::1]", not "::1".
         let host = parsed.host_str().unwrap_or_default();
-        if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+        if host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
             let mut upgraded = parsed;
             upgraded
                 .set_scheme("https")
@@ -3614,6 +3625,26 @@ fn normalize_fetch_url(url: &str) -> Result<String, String> {
         }
     }
     Ok(parsed.to_string())
+}
+
+#[cfg(test)]
+mod normalize_fetch_url_tests {
+    use super::normalize_fetch_url;
+
+    #[test]
+    fn plain_http_to_a_loopback_host_is_not_upgraded() {
+        for url in [
+            "http://localhost:8080/a",
+            "http://127.0.0.1:8080/a",
+            "http://[::1]:8080/a",
+        ] {
+            assert_eq!(normalize_fetch_url(url).unwrap(), url);
+        }
+        assert_eq!(
+            normalize_fetch_url("http://example.com/a").unwrap(),
+            "https://example.com/a"
+        );
+    }
 }
 
 fn build_search_url(query: &str) -> Result<reqwest::Url, String> {
@@ -3664,7 +3695,9 @@ fn summarize_web_fetch(
 
 fn extract_title(content: &str, raw_body: &str, content_type: &str) -> Option<String> {
     if content_type.contains("html") {
-        let lowered = raw_body.to_lowercase();
+        // ASCII-only lowercasing keeps byte offsets aligned with `raw_body`;
+        // full Unicode lowercasing can change a character's UTF-8 length.
+        let lowered = raw_body.to_ascii_lowercase();
         if let Some(start) = lowered.find("<title>") {
             let after = start + "<title>".len();
             if let Some(end_rel) = lowered[after..].find("</title>") {
@@ -3684,6 +3717,31 @@ fn extract_title(content: &str, raw_body: &str, content_type: &str) -> Option<St
         }
     }
     None
+}
+
+#[cfg(test)]
+mod extract_title_tests {
+    use super::extract_title;
+
+    #[test]
+    fn title_offsets_survive_characters_that_change_length_when_lowercased() {
+        // U+0130 is two bytes but lowercases to three, which used to shift
+        // every offset found in the lowercased copy.
+        let body = "<html><head>\u{130}\u{130}\u{130}<title>Hello World</title></head></html>";
+        assert_eq!(
+            extract_title("", body, "text/html"),
+            Some("Hello World".to_string())
+        );
+    }
+
+    #[test]
+    fn title_tag_is_matched_case_insensitively() {
+        let body = "<HTML><TITLE>Upper</TITLE></HTML>";
+        assert_eq!(
+            extract_title("", body, "text/html"),
+            Some("Upper".to_string())
+        );
+    }
 }
 
 fn html_to_text(html: &str) -> String {
@@ -3717,13 +3775,89 @@ fn html_to_text(html: &str) -> String {
 }
 
 fn decode_html_entities(input: &str) -> String {
-    input
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+    // One left-to-right pass, so the escaped text "&amp;lt;" decodes once, to
+    // "&lt;", and never on to "<".
+    let mut decoded = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        decoded.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        if let Some((ch, len)) = decode_html_entity(rest) {
+            decoded.push(ch);
+            rest = &rest[len..];
+        } else {
+            decoded.push('&');
+            rest = &rest[1..];
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+/// Longest entity this decoder reads, `&#x10FFFF;` with room to spare, so a
+/// stray `&` never scans far ahead for a `;`.
+const MAX_HTML_ENTITY_LEN: usize = 12;
+
+/// Decode the entity at the start of `input` (which starts with `&`) into its
+/// character and byte length: a few named entities plus decimal (`&#039;`)
+/// and hexadecimal (`&#x27;`) character references.
+fn decode_html_entity(input: &str) -> Option<(char, usize)> {
+    let end = input
+        .bytes()
+        .take(MAX_HTML_ENTITY_LEN)
+        .position(|byte| byte == b';')?;
+    let ch = match &input[1..end] {
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "amp" => '&',
+        "nbsp" => ' ',
+        name => {
+            let reference = name.strip_prefix('#')?;
+            let (digits, radix) = match reference.strip_prefix(['x', 'X']) {
+                Some(hex) => (hex, 16),
+                None => (reference, 10),
+            };
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            let code = u32::from_str_radix(digits, radix).ok()?;
+            char::from_u32(code).filter(|ch| *ch != '\0')?
+        }
+    };
+    Some((ch, end + 1))
+}
+
+#[cfg(test)]
+mod decode_html_entities_tests {
+    use super::decode_html_entities;
+
+    #[test]
+    fn an_escaped_entity_is_decoded_only_once() {
+        assert_eq!(decode_html_entities("a &lt;b&gt; &amp; c"), "a <b> & c");
+        assert_eq!(
+            decode_html_entities("write &amp;lt;div&amp;gt; for &amp;quot;"),
+            "write &lt;div&gt; for &quot;"
+        );
+        assert_eq!(
+            decode_html_entities("https://e.com/?a=1&amp;amp;b=2"),
+            "https://e.com/?a=1&amp;b=2"
+        );
+    }
+
+    #[test]
+    fn numeric_character_references_are_decoded() {
+        // PHP's htmlspecialchars writes &#039;, Python's html.escape &#x27;.
+        assert_eq!(
+            decode_html_entities("It&#039;s &#x27;quoted&#X27; &#8212; caf&#233;"),
+            "It's 'quoted' \u{2014} caf\u{e9}"
+        );
+        // Still decoded once, and malformed or out-of-range references stay as written.
+        assert_eq!(
+            decode_html_entities("&amp;#39; &#; &#xZZ; &#1114112; &#39"),
+            "&#39; &#; &#xZZ; &#1114112; &#39"
+        );
+    }
 }
 
 fn collapse_whitespace(input: &str) -> String {
@@ -5822,7 +5956,9 @@ fn search_tool_specs(query: &str, max_results: usize, specs: &[SearchableToolSpe
                 spec.description.to_lowercase()
             );
             let normalized_haystack = format!("{canonical_name} {normalized_description}");
-            if required.iter().any(|term| !haystack.contains(term)) {
+            if required.iter().any(|term| {
+                !haystack.contains(term) && canonical_tool_token(term) != canonical_name
+            }) {
                 return None;
             }
 
@@ -7209,6 +7345,65 @@ mod tests {
             spec.input_schema["properties"]["format"]["enum"],
             json!(["patch", "stat", "metadata"])
         );
+    }
+
+    #[test]
+    fn given_grep_search_when_using_i_then_matches_case_insensitively() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for (flag, enabled, expected) in [("-i", true, 1), ("i", false, 0), ("i", true, 1)] {
+            let input = json!({
+                "path": "Cargo.toml",
+                "pattern": r"^\[PACKAGE\]$",
+                (flag): enabled
+            });
+            let result = registry.execute("grep_search", &input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+            assert_eq!(output["numFiles"], expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn given_grep_search_when_using_limit_then_caps_content_lines() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for key in ["head_limit", "limit"] {
+            let input = json!({
+                "path": "Cargo.toml",
+                "pattern": r"^\[",
+                "output_mode": "content",
+                (key): 1
+            });
+            let result = registry.execute("grep_search", &input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+            assert_eq!(output["numLines"], 1, "{input}");
+            assert_eq!(output["appliedLimit"], 1, "{input}");
+        }
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_limit() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        let properties = &spec.input_schema["properties"];
+        assert_eq!(properties["limit"], properties["head_limit"]);
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_case_flags() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        for flag in ["-i", "i"] {
+            assert_eq!(spec.input_schema["properties"][flag]["type"], "boolean");
+        }
     }
 
     #[test]
@@ -9027,6 +9222,15 @@ mod tests {
     }
 
     #[test]
+    fn given_required_web_fetch_when_searching_then_only_web_fetch_matches() {
+        let registry = GlobalToolRegistry::builtin();
+        let result = registry.search("+web_fetch web_search", 5, None, None);
+        assert_eq!(result.matches, ["WebFetch"]);
+        let incompatible = registry.search("+web_fetch +web_search", 5, None, None);
+        assert!(incompatible.matches.is_empty());
+    }
+
+    #[test]
     fn tool_search_supports_keyword_and_select_queries() {
         let keyword = execute_tool(
             "ToolSearch",
@@ -10793,6 +10997,26 @@ mod tests {
     }
 
     #[test]
+    fn powershell_path_lookup_ignores_unicode_lowercase_length_changes() {
+        // `İ` is 2 bytes but lowercases to 3, so a lowercased copy of the command
+        // used to put `-path` later than it is in the original string and the
+        // parent-directory path after it was cut down to `./secret`.
+        let command = "Get-Content \u{130}\u{130} -Path ../secret";
+        assert_eq!(
+            super::extract_powershell_path(command).as_deref(),
+            Some("../secret")
+        );
+        assert_eq!(
+            super::classify_powershell_permission(command),
+            PermissionMode::DangerFullAccess
+        );
+        assert_eq!(
+            super::classify_powershell_permission("Get-Content notes.txt -Path docs/readme.md"),
+            PermissionMode::WorkspaceWrite
+        );
+    }
+
+    #[test]
     fn powershell_runs_via_stub_shell() {
         let _guard = env_lock()
             .lock()
@@ -11061,28 +11285,31 @@ printf 'pwsh:%s' "$1"
         std::env::set_current_dir(&root).expect("set cwd");
 
         let registry = read_only_registry();
-        let result = registry.execute(
-            "read_file",
-            &json!({
-                "path": file.display().to_string(),
-                "selector": "2-4"
-            }),
-        );
-        assert!(
-            result.is_ok(),
-            "read_file with selector should succeed: {result:?}"
-        );
-
-        // Verify the output contains the expected lines
-        let output: serde_json::Value =
-            serde_json::from_str(&result.unwrap()).expect("json output");
-        let content = output["file"]["content"].as_str().expect("content field");
-        assert!(content.contains("line2"));
-        assert!(content.contains("line3"));
-        assert!(content.contains("line4"));
-
+        let read = |selector: &str| {
+            registry.execute(
+                "read_file",
+                &json!({"path": file, "selector": selector, "offset": 4, "limit": 1}),
+            )
+        };
+        let cases = [
+            ("2", "line2"),
+            ("2-4", "line2\nline3\nline4"),
+            (":2-4", "line2\nline3\nline4"),
+            (":2+3", "line2\nline3\nline4"),
+            (":2", "line2\nline3\nline4\nline5"),
+            (":raw", "line1\nline2\nline3\nline4\nline5"),
+        ];
+        let results = cases.map(|(selector, expected)| (selector, expected, read(selector)));
+        let invalid = [":", ":0"].map(read);
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         let _ = fs::remove_dir_all(root);
+
+        for (selector, expected, result) in results {
+            let output: serde_json::Value =
+                serde_json::from_str(&result.expect(selector)).expect("json");
+            assert_eq!(output["file"]["content"], expected, "{selector}");
+        }
+        assert!(invalid.iter().all(Result::is_err));
     }
 
     #[test]

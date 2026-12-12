@@ -457,13 +457,26 @@ fn parse_host_port(url: &str) -> Result<(String, u16), String> {
         .next()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "missing host".to_string())?;
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    // An IPv6 literal is bracketed, `[::1]` or `[::1]:8080`; the brackets are not part of the address.
+    if let Some(inner) = host_part.strip_prefix('[') {
+        let (host, after) = inner
+            .split_once(']')
+            .ok_or_else(|| "unclosed [ in IPv6 host".to_string())?;
+        let port = match after.strip_prefix(':') {
+            Some(port_s) => port_s
+                .parse::<u16>()
+                .map_err(|_| format!("invalid port: {port_s}"))?,
+            None if after.is_empty() => default_port,
+            None => return Err(format!("unexpected text after IPv6 host: {after}")),
+        };
+        return Ok((host.to_string(), port));
+    }
     if let Some((host, port_s)) = host_part.rsplit_once(':') {
         if let Ok(p) = port_s.parse::<u16>() {
-            let host = host.trim_start_matches('[').trim_end_matches(']');
             return Ok((host.to_string(), p));
         }
     }
-    let default_port = if scheme == "https" { 443 } else { 80 };
     Ok((host_part.to_string(), default_port))
 }
 
@@ -729,5 +742,20 @@ mod tests {
             parse_host_port("https://api.anthropic.com").unwrap(),
             ("api.anthropic.com".into(), 443)
         );
+    }
+
+    #[test]
+    fn parses_bracketed_ipv6_host_with_and_without_port() {
+        assert_eq!(
+            parse_host_port("http://[::1]:8080/v1").unwrap(),
+            ("::1".into(), 8080)
+        );
+        assert_eq!(parse_host_port("http://[::1]").unwrap(), ("::1".into(), 80));
+        assert_eq!(
+            parse_host_port("https://[2001:db8::1]/v1").unwrap(),
+            ("2001:db8::1".into(), 443)
+        );
+        let (host, port) = parse_host_port("http://[::1]").unwrap();
+        assert!((host.as_str(), port).to_socket_addrs().is_ok());
     }
 }

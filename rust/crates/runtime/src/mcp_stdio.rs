@@ -1256,7 +1256,8 @@ impl McpStdioProcess {
                     "MCP stdio stream closed while reading headers",
                 ));
             }
-            if line == "\r\n" {
+            // Same as the server side in mcp_server.rs: a bare LF also ends the headers.
+            if line == "\r\n" || line == "\n" {
                 break;
             }
             let header = line.trim_end_matches(['\r', '\n']);
@@ -1895,6 +1896,38 @@ mod tests {
 
             let echoed = process.read_line().await.expect("read echo");
             assert_eq!(echoed, "ECHO:ping from client\n");
+
+            let status = process.wait().await.expect("wait for exit");
+            assert!(status.success());
+
+            cleanup_script(&script_path);
+        });
+    }
+
+    #[test]
+    fn read_frame_accepts_headers_ended_by_a_bare_newline() {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let root = temp_dir();
+            fs::create_dir_all(&root).expect("temp dir");
+            let script_path = root.join("lf-frame-mcp.py");
+            let script = [
+                "import sys",
+                r#"payload = b'{"jsonrpc":"2.0","id":1,"result":{}}'"#,
+                r"sys.stdout.buffer.write(b'Content-Length: ' + str(len(payload)).encode() + b'\n\n' + payload)",
+                "sys.stdout.buffer.flush()",
+                "",
+            ]
+            .join("\n");
+            fs::write(&script_path, script).expect("write script");
+            let bootstrap = sample_bootstrap(&script_path);
+            let mut process = spawn_mcp_stdio_process(&bootstrap).expect("spawn stdio process");
+
+            let payload = process.read_frame().await.expect("read LF-framed payload");
+            assert_eq!(payload, br#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
 
             let status = process.wait().await.expect("wait for exit");
             assert!(status.success());

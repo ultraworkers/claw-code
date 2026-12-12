@@ -287,9 +287,9 @@ impl TokenUsage {
     #[must_use]
     pub fn total_tokens(self) -> u32 {
         self.input_tokens
-            + self.output_tokens
-            + self.cache_creation_input_tokens
-            + self.cache_read_input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_creation_input_tokens)
+            .saturating_add(self.cache_read_input_tokens)
     }
 
     #[must_use]
@@ -394,11 +394,18 @@ impl UsageTracker {
 
     pub fn record(&mut self, usage: TokenUsage) {
         self.latest_turn = usage;
-        self.cumulative.input_tokens += usage.input_tokens;
-        self.cumulative.output_tokens += usage.output_tokens;
-        self.cumulative.cache_creation_input_tokens += usage.cache_creation_input_tokens;
-        self.cumulative.cache_read_input_tokens += usage.cache_read_input_tokens;
-        self.turns += 1;
+        // Cache reads in a long session can exceed u32::MAX in total; saturate
+        // instead of panicking (debug) or wrapping to a tiny count (release).
+        let cumulative = &mut self.cumulative;
+        cumulative.input_tokens = cumulative.input_tokens.saturating_add(usage.input_tokens);
+        cumulative.output_tokens = cumulative.output_tokens.saturating_add(usage.output_tokens);
+        cumulative.cache_creation_input_tokens = cumulative
+            .cache_creation_input_tokens
+            .saturating_add(usage.cache_creation_input_tokens);
+        cumulative.cache_read_input_tokens = cumulative
+            .cache_read_input_tokens
+            .saturating_add(usage.cache_read_input_tokens);
+        self.turns = self.turns.saturating_add(1);
     }
 
     #[must_use]
@@ -645,5 +652,24 @@ mod tests {
         let tracker = UsageTracker::from_session(&session);
         assert_eq!(tracker.turns(), 1);
         assert_eq!(tracker.cumulative_usage().total_tokens(), 8);
+    }
+
+    #[test]
+    fn token_counts_saturate_instead_of_overflowing() {
+        let big = TokenUsage {
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_creation_input_tokens: 1,
+            cache_read_input_tokens: u32::MAX / 2 + 1,
+        };
+        let mut tracker = UsageTracker::new();
+        tracker.record(big);
+        tracker.record(big);
+
+        let cumulative = tracker.cumulative_usage();
+        assert_eq!(cumulative.cache_read_input_tokens, u32::MAX);
+        assert_eq!(cumulative.input_tokens, 2);
+        assert_eq!(cumulative.total_tokens(), u32::MAX);
+        assert_eq!(tracker.turns(), 2);
     }
 }

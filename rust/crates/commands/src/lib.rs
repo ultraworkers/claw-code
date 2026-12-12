@@ -4291,27 +4291,71 @@ fn load_skills_from_roots_with_drift(roots: &[SkillRoot]) -> std::io::Result<Ski
 }
 
 fn parse_toml_string(contents: &str, key: &str) -> Option<String> {
-    let prefix = format!("{key} =");
     for line in contents.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('#') {
             continue;
         }
-        let Some(value) = trimmed.strip_prefix(&prefix) else {
-            continue;
-        };
-        let value = value.trim();
-        let Some(value) = value
-            .strip_prefix('"')
-            .and_then(|value| value.strip_suffix('"'))
+        // TOML allows any whitespace (or none) around `=`.
+        let Some(value) = trimmed
+            .strip_prefix(key)
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
         else {
             continue;
         };
+        let Some(value) = parse_toml_string_value(value.trim()) else {
+            continue;
+        };
         if !value.is_empty() {
-            return Some(value.to_string());
+            return Some(value);
         }
     }
     None
+}
+
+/// Read one TOML basic (`"..."`) or literal (`'...'`) string, allowing a
+/// trailing `# comment` after it and resolving basic-string escapes.
+fn parse_toml_string_value(value: &str) -> Option<String> {
+    let ends_cleanly = |rest: &str| {
+        let rest = rest.trim();
+        rest.is_empty() || rest.starts_with('#')
+    };
+    if let Some(literal) = value.strip_prefix('\'') {
+        let (literal, rest) = literal.split_once('\'')?;
+        return ends_cleanly(rest).then(|| literal.to_string());
+    }
+    let mut chars = value.strip_prefix('"')?.chars();
+    let mut parsed = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return ends_cleanly(chars.as_str()).then_some(parsed),
+            '\\' => {
+                let escaped = match chars.next()? {
+                    'b' => '\u{8}',
+                    't' => '\t',
+                    'n' => '\n',
+                    'f' => '\u{c}',
+                    'r' => '\r',
+                    '"' => '"',
+                    '\\' => '\\',
+                    'u' => parse_toml_unicode_escape(&mut chars, 4)?,
+                    'U' => parse_toml_unicode_escape(&mut chars, 8)?,
+                    _ => return None,
+                };
+                parsed.push(escaped);
+            }
+            _ => parsed.push(ch),
+        }
+    }
+    None
+}
+
+fn parse_toml_unicode_escape(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
+    let hex: String = chars.by_ref().take(digits).collect();
+    if hex.len() != digits {
+        return None;
+    }
+    char::from_u32(u32::from_str_radix(&hex, 16).ok()?)
 }
 
 fn parse_skill_frontmatter(contents: &str) -> (Option<String>, Option<String>) {
@@ -5503,6 +5547,31 @@ mod tests {
         validate_slash_command_input, AgentCollection, DefinitionSource, SkillOrigin, SkillRoot,
         SkillSlashDispatch, SlashCommand,
     };
+
+    #[test]
+    fn parse_toml_string_reads_unspaced_commented_and_escaped_values() {
+        let contents = r#"name="reviewer"
+description = "Reviews \"risky\" diffs" # shown in /agents
+model = 'gpt-x'
+"#;
+        assert_eq!(
+            super::parse_toml_string(contents, "name").as_deref(),
+            Some("reviewer")
+        );
+        assert_eq!(
+            super::parse_toml_string(contents, "description").as_deref(),
+            Some(r#"Reviews "risky" diffs"#)
+        );
+        assert_eq!(
+            super::parse_toml_string(contents, "model").as_deref(),
+            Some("gpt-x")
+        );
+        // A longer key that merely starts with the requested one is a different key.
+        assert_eq!(
+            super::parse_toml_string("model_reasoning_effort = \"high\"\n", "model"),
+            None
+        );
+    }
     use plugins::{
         PluginError, PluginKind, PluginLifecycle, PluginLoadFailure, PluginManager,
         PluginManagerConfig, PluginMetadata, PluginSummary,
@@ -6897,7 +6966,7 @@ mod tests {
         fs::create_dir_all(workspace.join(".claw")).expect("workspace config dir");
         fs::create_dir_all(&config_home).expect("config home");
         fs::write(
-            workspace.join(".claw").join("settings.json"),
+            config_home.join("settings.json"),
             r#"{
               "mcpServers": {
                 "alpha": {
@@ -6940,7 +7009,7 @@ mod tests {
         assert!(list.contains("Configured servers 2"));
         assert!(list.contains("alpha"));
         assert!(list.contains("stdio"));
-        assert!(list.contains("project"));
+        assert!(list.contains("user"));
         assert!(list.contains("uvx alpha-server"));
         assert!(list.contains("remote"));
         assert!(list.contains("ws"));
@@ -6976,7 +7045,7 @@ mod tests {
         fs::create_dir_all(workspace.join(".claw")).expect("workspace config dir");
         fs::create_dir_all(&config_home).expect("config home");
         fs::write(
-            workspace.join(".claw").join("settings.json"),
+            config_home.join("settings.json"),
             r#"{
               "mcpServers": {
                 "alpha": {
@@ -7065,7 +7134,7 @@ mod tests {
         fs::create_dir_all(&config_home).expect("create config home");
         // One valid server + one malformed entry missing `command`.
         fs::write(
-            workspace.join(".claw.json"),
+            workspace.join(".claw").join("settings.local.json"),
             r#"{
   "mcpServers": {
     "everything": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"]},
@@ -7074,7 +7143,7 @@ mod tests {
 }
 "#,
         )
-        .expect("write malformed .claw.json");
+        .expect("write malformed local MCP settings");
 
         let loader = ConfigLoader::new(&workspace, &config_home);
         // list action: must return Ok (not Err) with degraded envelope.

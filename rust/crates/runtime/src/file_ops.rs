@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
-use glob::Pattern;
+use glob::{MatchOptions, Pattern};
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use walkdir::{DirEntry, WalkDir};
@@ -248,10 +248,11 @@ pub struct GrepSearchInput {
     pub context: Option<usize>,
     #[serde(rename = "-n")]
     pub line_numbers: Option<bool>,
-    #[serde(rename = "-i")]
+    #[serde(rename = "-i", alias = "i")]
     pub case_insensitive: Option<bool>,
     #[serde(rename = "type")]
     pub file_type: Option<String>,
+    #[serde(alias = "limit")]
     pub head_limit: Option<usize>,
     pub offset: Option<usize>,
     pub multiline: Option<bool>,
@@ -427,9 +428,18 @@ fn extract_merge_conflicts(lines: &[&str]) -> Vec<ConflictBlock> {
             while j < lines.len() {
                 let current = lines[j];
 
-                // Check for base marker (3-way)
+                // A new start marker before any separator means the earlier
+                // block was never finished; let the outer scan restart there
+                // instead of swallowing the next block into this one.
+                if separator_line.is_none() && extract_marker_label(current, OURS_PREFIX).is_some()
+                {
+                    break;
+                }
+
+                // Check for base marker (3-way). The base section sits between
+                // ours and the separator, so a `|||||||` line in theirs is content.
                 if let Some(label) = extract_marker_label(current, BASE_PREFIX) {
-                    if base_line.is_none() {
+                    if base_line.is_none() && separator_line.is_none() {
                         base_line = Some(j + 1);
                         base_label = if label.is_empty() {
                             None
@@ -591,7 +601,13 @@ fn apply_line_selector(
             let mut selected_indices = std::collections::BTreeSet::new();
             for range in ranges {
                 let (start_zero, end_zero) = range.zero_indexed();
-                for i in start_zero..=end_zero.min(lines.len().saturating_sub(1)) {
+                // Ranges that start past the last line select nothing. An
+                // empty file has no last line, so clamping the end to
+                // `len - 1` would otherwise select a nonexistent line 1.
+                if start_zero >= lines.len() {
+                    continue;
+                }
+                for i in start_zero..=end_zero.min(lines.len() - 1) {
                     selected_indices.insert(i);
                 }
             }
@@ -637,6 +653,9 @@ pub fn write_file(path: &str, content: &str) -> io::Result<WriteFileOutput> {
     }
 
     let absolute_path = normalize_path_allow_missing(path)?;
+    // A file that is not valid UTF-8 has no text to show, but it still existed
+    // and is being overwritten, so the write is an update, not a create.
+    let existed = absolute_path.is_file();
     let original_file = fs::read_to_string(&absolute_path).ok();
     if let Some(parent) = absolute_path.parent() {
         fs::create_dir_all(parent)?;
@@ -644,7 +663,7 @@ pub fn write_file(path: &str, content: &str) -> io::Result<WriteFileOutput> {
     fs::write(&absolute_path, content)?;
 
     Ok(WriteFileOutput {
-        kind: if original_file.is_some() {
+        kind: if existed {
             String::from("update")
         } else {
             String::from("create")
@@ -678,6 +697,14 @@ pub fn edit_file(
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "old_string and new_string must differ",
+        ));
+    }
+    // An empty pattern "matches" everywhere: replace() would insert the new
+    // text between every character and replacen() would prepend it.
+    if target.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "old_string must not be empty; use write_file to create or overwrite a file",
         ));
     }
     if !original_file.contains(&target) {
@@ -721,6 +748,14 @@ pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOu
     glob_search_impl(pattern, path, None)
 }
 
+/// `*` and `?` stay inside one path component, as in a shell or ripgrep, so
+/// `*.rs` lists only the top-level files and `**/*.rs` is needed to recurse.
+const GLOB_MATCH_OPTIONS: MatchOptions = MatchOptions {
+    case_sensitive: true,
+    require_literal_separator: true,
+    require_literal_leading_dot: false,
+};
+
 fn glob_search_impl(
     pattern: &str,
     path: Option<&str>,
@@ -735,41 +770,49 @@ fn glob_search_impl(
     if let Some(root) = canonical_root.as_deref() {
         validate_workspace_boundary(&base_dir, root)?;
     }
-    let search_pattern = if Path::new(pattern).is_absolute() {
-        pattern.to_owned()
-    } else {
-        base_dir.join(pattern).to_string_lossy().into_owned()
-    };
-
-    #[cfg(windows)]
-    let search_pattern = normalize_for_comparison(Path::new(&search_pattern))
-        .to_string_lossy()
-        .replace('\\', "/");
-
     // The `glob` crate does not support brace expansion ({a,b,c}).
     // Expand braces into multiple patterns so patterns like
-    // `Assets/**/*.{cs,uxml,uss}` work correctly.
-    let expanded = expand_braces(&search_pattern);
+    // `Assets/**/*.{cs,uxml,uss}` work correctly. A relative pattern is
+    // expanded before it is joined to `base_dir`, and `base_dir` is escaped,
+    // so a directory named like `app/[id]` or `{a,b}` is matched literally.
+    let expanded: Vec<(String, PathBuf)> = if Path::new(pattern).is_absolute() {
+        expand_braces(&glob_pattern_string(Path::new(pattern)))
+            .into_iter()
+            .map(|pat| {
+                let walk_root = derive_glob_walk_root(&pat);
+                (pat, walk_root)
+            })
+            .collect()
+    } else {
+        let glob_base = glob_pattern_string(&base_dir);
+        let escaped_base = Pattern::escape(&glob_base);
+        expand_braces(pattern)
+            .into_iter()
+            .map(|alt| {
+                let pat = glob_pattern_string(&Path::new(&escaped_base).join(&alt));
+                (pat, Path::new(&glob_base).join(literal_glob_prefix(&alt)))
+            })
+            .collect()
+    };
 
     let mut seen = HashSet::new();
     let mut matches = Vec::new();
-    for pat in &expanded {
+    for (pat, walk_root) in &expanded {
         let compiled = Pattern::new(pat)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-        let walk_root = derive_glob_walk_root(pat);
         if let Some(root) = canonical_root.as_deref() {
             let canonical_walk_root = walk_root
                 .canonicalize()
                 .unwrap_or_else(|_| walk_root.clone());
             validate_workspace_boundary(&canonical_walk_root, root)?;
         }
-        let entries = WalkDir::new(&walk_root)
+        let entries = WalkDir::new(walk_root)
             .into_iter()
             .filter_entry(|entry| !should_skip_glob_dir(entry));
         for entry in entries.flatten() {
             let candidate = entry.path();
             if entry.file_type().is_file()
-                && compiled.matches_path(candidate)
+                && compiled.matches_path_with(candidate, GLOB_MATCH_OPTIONS)
                 && seen.insert(candidate.to_path_buf())
             {
                 if let Some(root) = canonical_root.as_deref() {
@@ -826,6 +869,13 @@ fn grep_search_impl(
     let regex = RegexBuilder::new(&input.pattern)
         .case_insensitive(input.case_insensitive.unwrap_or(false))
         .dot_matches_new_line(input.multiline.unwrap_or(false))
+        // `count` and `multiline` match the whole file at once; keep `^` and `$`
+        // anchored to each line there, as they are in the line-by-line search.
+        .multi_line(true)
+        // In a CRLF file `$` must also match before `\r\n`, or `;$` misses
+        // every line in the whole-file modes while line mode (which strips
+        // the `\r`) finds them.
+        .crlf(true)
         .build()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
@@ -851,7 +901,7 @@ fn grep_search_impl(
             let canonical_file = file_path.canonicalize()?;
             validate_workspace_boundary(&canonical_file, root)?;
         }
-        if !matches_optional_filters(&file_path, glob_filter.as_ref(), file_type) {
+        if !matches_optional_filters(&file_path, &base_path, glob_filter.as_ref(), file_type) {
             continue;
         }
 
@@ -870,10 +920,36 @@ fn grep_search_impl(
 
         let lines: Vec<&str> = file_contents.lines().collect();
         let mut matched_lines = Vec::new();
-        for (index, line) in lines.iter().enumerate() {
-            if regex.is_match(line) {
+        if input.multiline.unwrap_or(false) {
+            // A multiline pattern can span lines, so match the whole file and
+            // report every line a match touches.
+            let line_starts: Vec<usize> = std::iter::once(0)
+                .chain(
+                    file_contents
+                        .match_indices('\n')
+                        .map(|(offset, _)| offset + 1),
+                )
+                .collect();
+            let line_of = |offset: usize| {
+                (line_starts.partition_point(|&start| start <= offset) - 1)
+                    .min(lines.len().saturating_sub(1))
+            };
+            for found in regex.find_iter(&file_contents) {
                 total_matches += 1;
-                matched_lines.push(index);
+                let first =
+                    line_of(found.start()).max(matched_lines.last().map_or(0, |last| last + 1));
+                let last = line_of(found.end().saturating_sub(1).max(found.start()));
+                matched_lines.extend(first..=last);
+            }
+            if lines.is_empty() {
+                matched_lines.clear();
+            }
+        } else {
+            for (index, line) in lines.iter().enumerate() {
+                if regex.is_match(line) {
+                    total_matches += 1;
+                    matched_lines.push(index);
+                }
             }
         }
 
@@ -883,9 +959,17 @@ fn grep_search_impl(
 
         filenames.push(file_path.to_string_lossy().into_owned());
         if output_mode == "content" {
+            // Context windows of nearby matches overlap; print each line once, as rg does.
+            let mut next_unprinted = 0;
             for index in matched_lines {
-                let start = index.saturating_sub(input.before.unwrap_or(context));
-                let end = (index + input.after.unwrap_or(context) + 1).min(lines.len());
+                let start = index
+                    .saturating_sub(input.before.unwrap_or(context))
+                    .max(next_unprinted);
+                let end = index
+                    .saturating_add(input.after.unwrap_or(context))
+                    .saturating_add(1)
+                    .min(lines.len());
+                next_unprinted = next_unprinted.max(end);
                 for (current, line) in lines.iter().enumerate().take(end).skip(start) {
                     let prefix = if input.line_numbers.unwrap_or(true) {
                         format!("{}:{}:", file_path.to_string_lossy(), current + 1)
@@ -981,6 +1065,28 @@ fn should_skip_glob_dir(entry: &DirEntry) -> bool {
             .is_some_and(|name| GLOB_SEARCH_IGNORED_DIRS.contains(&name))
 }
 
+/// The pattern text for a path, with Windows separators turned into `/`.
+fn glob_pattern_string(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        normalize_for_comparison(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+/// The leading components of a relative pattern that hold no glob syntax.
+fn literal_glob_prefix(pattern: &str) -> PathBuf {
+    Path::new(pattern)
+        .components()
+        .take_while(|component| !component_contains_glob(&component.as_os_str().to_string_lossy()))
+        .collect()
+}
+
 fn derive_glob_walk_root(pattern: &str) -> PathBuf {
     let path = Path::new(pattern);
     let mut prefix = PathBuf::new();
@@ -1026,12 +1132,20 @@ fn collect_search_files(base_path: &Path) -> io::Result<Vec<PathBuf>> {
 
 fn matches_optional_filters(
     path: &Path,
+    base_path: &Path,
     glob_filter: Option<&Pattern>,
     file_type: Option<&str>,
 ) -> bool {
     if let Some(glob_filter) = glob_filter {
         let path_string = path.to_string_lossy();
-        if !glob_filter.matches(&path_string) && !glob_filter.matches_path(path) {
+        // Files are collected as absolute paths, so a directory-qualified
+        // filter such as `src/*.rs` also has to be tried against the path
+        // relative to the search root, or it never matches.
+        let relative_match = path
+            .strip_prefix(base_path)
+            .is_ok_and(|relative| glob_filter.matches_path(relative));
+        if !glob_filter.matches(&path_string) && !glob_filter.matches_path(path) && !relative_match
+        {
             return false;
         }
     }
@@ -1213,15 +1327,51 @@ fn expand_braces(pattern: &str) -> Vec<String> {
     let Some(open) = pattern.find('{') else {
         return vec![pattern.to_owned()];
     };
-    let Some(close) = pattern[open..].find('}').map(|i| open + i) else {
-        // Unmatched brace — treat as literal.
-        return vec![pattern.to_owned()];
+    // Find the `}` that closes this `{`, and the commas at this nesting
+    // level, so a group such as `{rs,{toml,md}}` splits into `rs` and
+    // `{toml,md}` instead of stopping at the inner `}`.
+    let mut depth = 0usize;
+    let mut close = None;
+    let mut commas = Vec::new();
+    for (offset, ch) in pattern[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + offset);
+                    break;
+                }
+            }
+            ',' if depth == 1 => commas.push(open + offset),
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        // This `{` is never closed, so it is literal. A later group with
+        // alternatives can still be complete (`a{b/*.{rs,toml}`), so expand it
+        // as a shell would; otherwise keep the whole pattern literal.
+        let rest = expand_braces(&pattern[open + 1..]);
+        if rest.len() < 2 {
+            return vec![pattern.to_owned()];
+        }
+        let literal = &pattern[..=open];
+        return rest
+            .into_iter()
+            .map(|rest| format!("{literal}{rest}"))
+            .collect();
     };
     let prefix = &pattern[..open];
     let suffix = &pattern[close + 1..];
-    let alternatives = &pattern[open + 1..close];
+    let mut start = open + 1;
+    let mut alternatives = Vec::with_capacity(commas.len() + 1);
+    for comma in commas {
+        alternatives.push(&pattern[start..comma]);
+        start = comma + 1;
+    }
+    alternatives.push(&pattern[start..close]);
     alternatives
-        .split(',')
+        .into_iter()
         .flat_map(|alt| expand_braces(&format!("{prefix}{alt}{suffix}")))
         .collect()
 }
@@ -1267,6 +1417,22 @@ mod tests {
         let output = edit_file(path.to_string_lossy().as_ref(), "alpha", "omega", true)
             .expect("edit should succeed");
         assert!(output.replace_all);
+    }
+
+    #[test]
+    fn edit_rejects_empty_old_string_and_leaves_file_unchanged() {
+        let path = temp_path("edit-empty-old.txt");
+        std::fs::write(&path, "abc\n").expect("initial write should succeed");
+
+        for replace_all in [false, true] {
+            let error = edit_file(path.to_string_lossy().as_ref(), "", "X", replace_all)
+                .expect_err("empty old_string should be rejected");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(
+                std::fs::read_to_string(&path).expect("file should still be readable"),
+                "abc\n"
+            );
+        }
     }
 
     #[test]
@@ -1643,6 +1809,110 @@ mod tests {
     }
 
     #[test]
+    fn grep_content_prints_overlapping_context_lines_once() {
+        let dir = temp_path("grep-context-overlap");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "one\nhit two\nhit three\nfour\nfive\n").unwrap();
+        let grep = |after: Option<usize>, context: Option<usize>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from("hit"),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from("content")),
+                before: None,
+                after,
+                context_short: None,
+                context,
+                line_numbers: Some(false),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline: None,
+            })
+            .expect("grep should succeed")
+        };
+        // grep reports canonical paths (`\\?\` on Windows), so strip that form.
+        let shown = file.canonicalize().expect("file should canonicalize");
+        let prefix = format!("{}:", shown.to_string_lossy());
+        let lines = |output: super::GrepSearchOutput| -> Vec<String> {
+            output
+                .content
+                .unwrap_or_default()
+                .lines()
+                .map(|line| line.strip_prefix(&prefix).unwrap_or(line).to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            lines(grep(None, Some(1))),
+            vec!["one", "hit two", "hit three", "four"]
+        );
+        // A huge `after` reads to the end of the file instead of overflowing.
+        assert_eq!(
+            lines(grep(Some(usize::MAX), None)),
+            vec!["hit two", "hit three", "four", "five"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grep_glob_filter_matches_paths_relative_to_search_root() {
+        let dir = temp_path("grep-relative-glob");
+        std::fs::create_dir_all(dir.join("src/nested")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "needle").unwrap();
+        std::fs::write(dir.join("src/nested/mod.rs"), "needle").unwrap();
+        std::fs::write(dir.join("tests/it.rs"), "needle").unwrap();
+        let grep = |glob: &str| {
+            let mut filenames = grep_search(&GrepSearchInput {
+                pattern: String::from("needle"),
+                path: Some(dir.to_string_lossy().into_owned()),
+                glob: Some(String::from(glob)),
+                output_mode: Some(String::from("files_with_matches")),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: None,
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline: None,
+            })
+            .expect("grep should succeed")
+            .filenames;
+            filenames.sort();
+            filenames
+        };
+
+        let filenames = grep("src/*.rs");
+        assert!(
+            filenames
+                .iter()
+                .any(|f| Path::new(f).ends_with("src/lib.rs")),
+            "{filenames:?}"
+        );
+        assert!(
+            !filenames
+                .iter()
+                .any(|f| Path::new(f).ends_with("tests/it.rs")),
+            "{filenames:?}"
+        );
+
+        let filenames = grep("src/**/*.rs");
+        assert_eq!(filenames.len(), 2, "{filenames:?}");
+
+        // Basename filters keep working.
+        assert_eq!(grep("*.rs").len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn grep_search_skips_common_heavy_directories() {
         let dir = temp_path("grep-ignored-dirs");
         for sub in ["src", ".git/refs", "node_modules/pkg", "target/debug/build"] {
@@ -1687,8 +1957,173 @@ mod tests {
     }
 
     #[test]
+    fn grep_multiline_matches_patterns_that_span_lines() {
+        let dir = temp_path("grep-multiline");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("demo.rs");
+        std::fs::write(&file, "struct Foo {\n    bar: u8,\n}\nfn other() {}\n").unwrap();
+        let grep = |output_mode: &str, multiline: Option<bool>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from(r"struct Foo \{.*?\}"),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from(output_mode)),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: Some(true),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline,
+            })
+            .expect("grep should succeed")
+        };
+
+        assert_eq!(grep("files_with_matches", Some(true)).num_files, 1);
+        // grep reports canonical paths (`\\?\` on Windows), so compare with that form.
+        let shown = file.canonicalize().expect("file should canonicalize");
+        let path = shown.to_string_lossy();
+        assert_eq!(
+            grep("content", Some(true)).content.unwrap_or_default(),
+            format!("{path}:1:struct Foo {{\n{path}:2:    bar: u8,\n{path}:3:}}")
+        );
+        // Without multiline, matching stays line by line.
+        assert_eq!(grep("files_with_matches", None).num_files, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grep_anchors_match_each_line_in_count_and_multiline_modes() {
+        let dir = temp_path("grep-anchors");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("demo.rs");
+        std::fs::write(&file, "use a;\nuse b;\nfn main() {}\n").unwrap();
+        let grep = |pattern: &str, output_mode: &str, multiline: Option<bool>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from(pattern),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from(output_mode)),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: Some(true),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline,
+            })
+            .expect("grep should succeed")
+        };
+
+        // Line-by-line content search already sees both `use` lines.
+        assert_eq!(grep("^use ", "content", None).num_lines, Some(2));
+        assert_eq!(grep("^use ", "count", None).num_matches, Some(2));
+        assert_eq!(grep(";$", "count", None).num_matches, Some(2));
+        assert_eq!(
+            grep("^fn main", "files_with_matches", Some(true)).num_files,
+            1
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_star_does_not_cross_directories() {
+        let dir = temp_path("glob-star-depth");
+        std::fs::create_dir_all(dir.join("sub")).expect("directories should be created");
+        std::fs::write(dir.join("top.rs"), "").unwrap();
+        std::fs::write(dir.join("sub").join("nested.rs"), "").unwrap();
+        let names = |pattern: &str| {
+            let mut names = glob_search(pattern, Some(dir.to_string_lossy().as_ref()))
+                .expect("glob should succeed")
+                .filenames
+                .iter()
+                .map(|name| {
+                    Path::new(name)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+
+        assert_eq!(names("*.rs"), vec!["top.rs"]);
+        assert_eq!(names("**/*.rs"), vec!["nested.rs", "top.rs"]);
+        assert_eq!(names("sub/*.rs"), vec!["nested.rs"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_file_over_non_utf8_file_is_an_update() {
+        let path = temp_path("write-non-utf8.bin");
+        std::fs::write(&path, [0xff, 0xfe, 0x00, 0x01]).unwrap();
+
+        let output =
+            write_file(path.to_string_lossy().as_ref(), "text\n").expect("write should succeed");
+
+        assert_eq!(output.kind, "update");
+        assert_eq!(output.original_file, None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "text\n");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn grep_end_anchor_matches_crlf_lines_in_count_and_multiline_modes() {
+        let dir = temp_path("grep-crlf-anchors");
+        std::fs::create_dir_all(&dir).expect("directory should be created");
+        let file = dir.join("demo.rs");
+        std::fs::write(&file, "use a;\r\nuse b;\r\nfn main() {}\r\n").unwrap();
+        let grep = |output_mode: &str, multiline: Option<bool>| {
+            grep_search(&GrepSearchInput {
+                pattern: String::from(";$"),
+                path: Some(file.to_string_lossy().into_owned()),
+                glob: None,
+                output_mode: Some(String::from(output_mode)),
+                before: None,
+                after: None,
+                context_short: None,
+                context: None,
+                line_numbers: Some(true),
+                case_insensitive: None,
+                file_type: None,
+                head_limit: None,
+                offset: None,
+                multiline,
+            })
+            .expect("grep should succeed")
+        };
+
+        // Line mode strips the `\r`, so it already sees both lines.
+        assert_eq!(grep("content", None).num_lines, Some(2));
+        assert_eq!(grep("count", None).num_matches, Some(2));
+        assert_eq!(grep("content", Some(true)).num_lines, Some(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn expand_braces_no_braces() {
         assert_eq!(expand_braces("*.rs"), vec!["*.rs"]);
+    }
+
+    #[test]
+    fn expand_braces_expands_groups_after_an_unclosed_brace() {
+        let mut result = expand_braces("src/a{b/*.{rs,toml}");
+        result.sort();
+        assert_eq!(result, vec!["src/a{b/*.rs", "src/a{b/*.toml"]);
+        assert_eq!(expand_braces("a{b"), vec!["a{b"]);
+        assert_eq!(expand_braces("{{x,y}"), vec!["{x", "{y"]);
     }
 
     #[test]
@@ -1712,6 +2147,29 @@ mod tests {
     }
 
     #[test]
+    fn expand_braces_nested_groups() {
+        let mut result = expand_braces("src/*.{rs,{toml,md}}");
+        result.sort();
+        assert_eq!(result, vec!["src/*.md", "src/*.rs", "src/*.toml"]);
+
+        let mut result = expand_braces("{crates/{api,runtime},docs}/**/*.md");
+        result.sort();
+        assert_eq!(
+            result,
+            vec![
+                "crates/api/**/*.md",
+                "crates/runtime/**/*.md",
+                "docs/**/*.md"
+            ]
+        );
+    }
+
+    #[test]
+    fn expand_braces_unmatched_outer_group_is_literal() {
+        assert_eq!(expand_braces("foo.{a,{b}"), vec!["foo.{a,{b}"]);
+    }
+
+    #[test]
     fn expand_braces_unmatched() {
         assert_eq!(expand_braces("foo.{bar"), vec!["foo.{bar"]);
     }
@@ -1729,6 +2187,24 @@ mod tests {
         assert_eq!(
             result.num_files, 2,
             "should match .rs and .toml but not .txt"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_search_with_nested_braces_finds_files() {
+        let dir = temp_path("glob-nested-braces");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.join("b.toml"), "[package]").unwrap();
+        std::fs::write(dir.join("c.md"), "# c").unwrap();
+        std::fs::write(dir.join("d.txt"), "hello").unwrap();
+
+        let result = glob_search("*.{rs,{toml,md}}", Some(dir.to_str().unwrap()))
+            .expect("glob should succeed");
+        assert_eq!(
+            result.num_files, 3,
+            "should match .rs, .toml and .md but not .txt"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1777,6 +2253,36 @@ mod tests {
     }
 
     #[test]
+    fn glob_search_matches_base_dir_with_glob_characters_literally() {
+        let dir = temp_path("glob-literal-base");
+        for sub in ["app/[id]", "app/{a,b}"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("page.tsx"), "export {}").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("app/i")).unwrap();
+        std::fs::write(dir.join("app/i/page.tsx"), "export {}").unwrap();
+
+        for sub in ["app/[id]", "app/{a,b}"] {
+            let base = dir.join(sub);
+            let found = glob_search("*.tsx", Some(base.to_string_lossy().as_ref()))
+                .expect("glob should succeed");
+            assert_eq!(found.num_files, 1, "{sub}: {:?}", found.filenames);
+            // Compare the parent directory's name: the reported path can use a
+            // different form of the temp directory on Windows.
+            let parent = Path::new(&found.filenames[0])
+                .parent()
+                .and_then(Path::file_name);
+            assert_eq!(parent, Path::new(sub).file_name(), "{:?}", found.filenames);
+
+            let found = glob_search("**/page.{tsx,ts}", Some(base.to_string_lossy().as_ref()))
+                .expect("glob should succeed");
+            assert_eq!(found.num_files, 1, "{sub}: {:?}", found.filenames);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn derive_glob_walk_root_stops_at_first_glob_component() {
         let root = derive_glob_walk_root("/tmp/demo/**/AGENTS.md");
         assert_eq!(root, PathBuf::from("/tmp/demo"));
@@ -1800,6 +2306,25 @@ mod tests {
         assert_eq!(output.file.content, "line2");
         assert_eq!(output.file.start_line, 2);
         assert_eq!(output.file.num_lines, 1);
+    }
+
+    #[test]
+    fn read_with_selector_on_empty_file_returns_no_lines() {
+        let path = temp_path("selector-empty.txt");
+        write_file(path.to_string_lossy().as_ref(), "").expect("write should succeed");
+
+        for selector in ["1", "1-5", "1+3", "2,4"] {
+            let output = super::read_file_with_selector(
+                path.to_string_lossy().as_ref(),
+                None,
+                None,
+                Some(selector),
+            )
+            .expect("read with selector should succeed");
+            assert_eq!(output.file.content, "", "selector {selector}");
+            assert_eq!(output.file.num_lines, 0, "selector {selector}");
+            assert_eq!(output.file.total_lines, 0, "selector {selector}");
+        }
     }
 
     #[test]
@@ -1945,6 +2470,47 @@ mod tests {
         // Should have line ranges
         assert!(text.contains("L1-5"), "missing L1-5: {}", text);
         assert!(text.contains("L7-11"), "missing L7-11: {}", text);
+    }
+
+    #[test]
+    fn read_with_selector_conflicts_skips_unterminated_start_marker() {
+        let path = temp_path("conflicts-stray-start.txt");
+        let content =
+            "<<<<<<< stale\nleftover\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feat\ntail";
+        write_file(path.to_string_lossy().as_ref(), content).expect("write should succeed");
+
+        let output = super::read_file_with_selector(
+            path.to_string_lossy().as_ref(),
+            None,
+            None,
+            Some("conflicts"),
+        )
+        .expect("read with conflicts selector should succeed");
+
+        let text = &output.file.content;
+        assert!(text.contains("1 unresolved conflict"), "text: {}", text);
+        assert!(text.contains("L3-7"), "missing L3-7: {}", text);
+        assert!(text.contains("- ours = HEAD"), "wrong ours label: {}", text);
+    }
+
+    #[test]
+    fn read_with_selector_conflicts_ignores_base_marker_after_separator() {
+        let path = temp_path("conflicts-late-base.txt");
+        let content = "<<<<<<< HEAD\nours\n=======\n||||||| not a marker here\n>>>>>>> feat\ntail";
+        write_file(path.to_string_lossy().as_ref(), content).expect("write should succeed");
+
+        let output = super::read_file_with_selector(
+            path.to_string_lossy().as_ref(),
+            None,
+            None,
+            Some("conflicts"),
+        )
+        .expect("read with conflicts selector should succeed");
+
+        let text = &output.file.content;
+        assert!(text.contains("1 unresolved conflict"), "text: {}", text);
+        assert!(!text.contains("3-way"), "wrongly marked 3-way: {}", text);
+        assert!(!text.contains("- base ="), "wrong base label: {}", text);
     }
 
     #[test]

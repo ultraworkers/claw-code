@@ -10,6 +10,7 @@ use crate::types::{MessageRequest, MessageResponse};
 
 pub mod anthropic;
 pub mod openai_compat;
+mod retry;
 
 #[allow(dead_code)]
 pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>;
@@ -857,18 +858,31 @@ pub(crate) fn parse_dotenv(content: &str) -> std::collections::HashMap<String, S
         if key.is_empty() {
             continue;
         }
-        let trimmed_value = raw_value.trim();
-        let unquoted = if (trimmed_value.starts_with('"') && trimmed_value.ends_with('"')
-            || trimmed_value.starts_with('\'') && trimmed_value.ends_with('\''))
-            && trimmed_value.len() >= 2
-        {
-            &trimmed_value[1..trimmed_value.len() - 1]
-        } else {
-            trimmed_value
-        };
-        values.insert(key, unquoted.to_string());
+        values.insert(key, dotenv_line_value(raw_value.trim()).to_string());
     }
     values
+}
+
+/// The value of one `.env` line. A quoted value ends at its closing quote, so a
+/// `#` inside the quotes is kept. A `#` after the closing quote, or after
+/// whitespace in an unquoted value, starts a comment and is dropped.
+fn dotenv_line_value(value: &str) -> &str {
+    if let Some(quote) = value.chars().next().filter(|ch| matches!(ch, '"' | '\'')) {
+        if let Some(end) = value[1..].find(quote) {
+            let rest = value[1 + end + 1..].trim_start();
+            if rest.is_empty() || rest.starts_with('#') {
+                return &value[1..=end];
+            }
+        }
+        return value;
+    }
+    if value.starts_with('#') {
+        return "";
+    }
+    value
+        .char_indices()
+        .find(|&(index, ch)| ch == '#' && value[..index].ends_with(char::is_whitespace))
+        .map_or(value, |(index, _)| value[..index].trim_end())
 }
 
 /// Load and parse a `.env` file from the given path. Missing files yield
@@ -1661,6 +1675,33 @@ NO_EQUALS_LINE
         assert_eq!(values.get("EMPTY_VALUE").map(String::as_str), Some(""));
         assert!(!values.contains_key("NO_EQUALS_LINE"));
         assert!(!values.contains_key("# this is a comment"));
+    }
+
+    #[test]
+    fn parse_dotenv_drops_inline_comments_but_keeps_hashes_inside_values() {
+        // given
+        let body = "\
+PLAIN=sk-plain # production key
+TABBED=sk-tabbed\t# tab before the comment
+DOUBLE=\"sk-double\"  # quoted, then a comment
+SINGLE='sk-single' # quoted, then a comment
+HASH_IN_QUOTES=\"a # b\"
+HASH_IN_WORD=abc#def
+ONLY_COMMENT= # nothing here
+";
+
+        // when
+        let values = parse_dotenv(body);
+
+        // then
+        let get = |key: &str| values.get(key).map(String::as_str);
+        assert_eq!(get("PLAIN"), Some("sk-plain"));
+        assert_eq!(get("TABBED"), Some("sk-tabbed"));
+        assert_eq!(get("DOUBLE"), Some("sk-double"));
+        assert_eq!(get("SINGLE"), Some("sk-single"));
+        assert_eq!(get("HASH_IN_QUOTES"), Some("a # b"));
+        assert_eq!(get("HASH_IN_WORD"), Some("abc#def"));
+        assert_eq!(get("ONLY_COMMENT"), Some(""));
     }
 
     #[test]

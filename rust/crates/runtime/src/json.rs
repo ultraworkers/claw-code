@@ -161,18 +161,20 @@ fn parse_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<Stri
                 Some('r') => result.push('\r'),
                 Some('t') => result.push('\t'),
                 Some('u') => {
-                    let mut hex = String::new();
-                    for _ in 0..4 {
-                        match chars.next() {
-                            Some(c @ '0'..='9') | Some(c @ 'a'..='f') | Some(c @ 'A'..='F') => {
-                                hex.push(c)
-                            }
-                            _ => return Err(JsonError::new("invalid unicode escape")),
+                    let mut code = parse_hex4(chars)?;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        // A high surrogate must be followed by an escaped low
+                        // surrogate; the pair encodes one supplementary-plane
+                        // character (RFC 8259 section 7).
+                        if chars.next() != Some('\\') || chars.next() != Some('u') {
+                            return Err(JsonError::new("surrogate not allowed"));
                         }
-                    }
-                    let code = u32::from_str_radix(&hex, 16)
-                        .map_err(|_| JsonError::new("invalid hex code"))?;
-                    if (0xD800..=0xDFFF).contains(&code) {
+                        let low = parse_hex4(chars)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return Err(JsonError::new("surrogate not allowed"));
+                        }
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    } else if (0xDC00..=0xDFFF).contains(&code) {
                         return Err(JsonError::new("surrogate not allowed"));
                     }
                     result.push(
@@ -184,6 +186,18 @@ fn parse_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<Stri
             Some(c) => result.push(c),
         }
     }
+}
+
+fn parse_hex4(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<u32, JsonError> {
+    let mut code = 0u32;
+    for _ in 0..4 {
+        let digit = chars
+            .next()
+            .and_then(|c| c.to_digit(16))
+            .ok_or_else(|| JsonError::new("invalid unicode escape"))?;
+        code = code * 16 + digit;
+    }
+    Ok(code)
 }
 
 fn parse_number(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<JsonValue, JsonError> {
@@ -493,6 +507,47 @@ mod tests {
         assert!(JsonValue::parse("\"\\uZZZZ\"").is_err(), "non hex digits");
         // A surrogate is not a unicode scalar value, so it cannot be a char.
         assert!(JsonValue::parse("\"\\ud800\"").is_err(), "lone surrogate");
+    }
+
+    #[test]
+    fn parses_escaped_surrogate_pairs_as_one_character() {
+        // Serializers that escape non-ASCII output (for example Python's
+        // json.dumps) write characters outside the BMP as a surrogate pair.
+        assert_eq!(
+            JsonValue::parse("\"\\ud83d\\ude00\"").expect("surrogate pair parses"),
+            JsonValue::String("\u{1F600}".to_string())
+        );
+        assert_eq!(
+            JsonValue::parse("\"a\\uD834\\uDD1Eb\"").expect("uppercase pair parses"),
+            JsonValue::String("a\u{1D11E}b".to_string())
+        );
+        assert_eq!(
+            JsonValue::parse("{\"emoji\":\"\\ud83d\\ude80\"}")
+                .expect("pair inside an object parses")
+                .as_object()
+                .and_then(|map| map.get("emoji"))
+                .and_then(JsonValue::as_str),
+            Some("\u{1F680}")
+        );
+    }
+
+    #[test]
+    fn rejects_unpaired_or_misordered_surrogates() {
+        for input in [
+            "\"\\ud83d\"",
+            "\"\\ud83dx\"",
+            "\"\\ud83d\\n\"",
+            "\"\\ud83d\\u0041\"",
+            "\"\\ud83d\\ud83d\"",
+            "\"\\ude00\"",
+            "\"\\ude00\\ud83d\"",
+            "\"\\ud83d\\ude0\"",
+        ] {
+            assert!(
+                JsonValue::parse(input).is_err(),
+                "{input} should be rejected"
+            );
+        }
     }
 
     #[test]
