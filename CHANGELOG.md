@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `read_file` now honors `maxSummaryBytes` on paginated reads without splitting UTF-8 characters (#3499)
+- `grep_search` now shows two lines before and after each match in content mode unless context is explicitly set (#3501)
 
 ## [0.1.37] - 2026-12-12
 
