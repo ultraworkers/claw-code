@@ -7381,6 +7381,18 @@ mod tests {
     }
 
     #[test]
+    fn given_grep_search_schema_then_glob_exclude_is_an_optional_string_array() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        let exclusions = &spec.input_schema["properties"]["glob_exclude"];
+        assert_eq!(exclusions["type"], "array");
+        assert_eq!(exclusions["items"]["type"], "string");
+        assert_eq!(spec.input_schema["required"], json!(["pattern"]));
+    }
+
+    #[test]
     fn given_glob_exclude_when_grep_search_then_any_matching_pattern_skips_file() {
         let _guard = env_lock()
             .lock()
@@ -7401,6 +7413,12 @@ mod tests {
         assert_eq!(count(&input), 0);
         input["glob_exclude"] = json!(["Cargo.toml"]);
         assert_eq!(count(&input), 0);
+        input.as_object_mut().unwrap().remove("glob");
+        assert_eq!(count(&input), 0);
+        input["glob_exclude"] = json!([]);
+        assert_eq!(count(&input), 1);
+        input["glob_exclude"] = json!("*.toml");
+        assert!(registry.execute("grep_search", &input).is_err());
         input["glob_exclude"] = json!(["["]);
         assert!(registry.execute("grep_search", &input).is_err());
     }
