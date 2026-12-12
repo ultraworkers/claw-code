@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.31] - 2026-12-12
+
+### Security
+
+- `claw` now ignores `mcpServers` in project `.claw.json` and `.claw/settings.json` files. Move reviewed servers to `~/.claw/settings.json` or an untracked `.claw/settings.local.json` (#3416)
+
+### Fixed
+
+- `grep_search` now honors the documented `limit` parameter as an alias for `head_limit` (#3484)
+
 ## [0.1.30] - 2026-12-12
 
 ### Fixed
