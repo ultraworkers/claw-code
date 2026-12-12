@@ -599,7 +599,7 @@ Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before 
 - **Hooks** (`hooks.*`): Project hooks are always stripped. User and local settings (`.claw/settings.local.json`) may define hooks.
 - **MCP servers** (`mcpServers`): Project servers are stripped before validation. See [Migrating project MCP servers](#migrating-project-mcp-servers).
 - **Permission grants** (`permissions.allow`): Only user and local settings may grant access.
-- **Permission modes** (`permissions.defaultMode`, legacy top-level `permissionMode`): Project files may select `read-only` or its aliases `plan` and `default`. All other project mode values are ignored.
+- **Permission modes** (`permissions.defaultMode`, legacy top-level `permissionMode`): Project files may select only modes that resolve to read-only. Use `plan` or `read-only` for shared restrictions. Set `default` in user or local settings instead: when it supports grants, project files cannot select it.
 - **Permission restrictions** (`permissions.deny`, `permissions.ask`) remain active from project files, as they only limit access.
 
 `claw` warns about ignored settings. Project restrictions still apply alongside inherited user grants.

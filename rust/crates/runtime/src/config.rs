@@ -3983,8 +3983,14 @@ mod tests {
             "auto",
             "unknown",
         ] {
-            let expected = matches!(label, "read-only" | "plan" | "default")
-                .then_some(ResolvedPermissionMode::ReadOnly);
+            // Only retain `default` if it is a true ReadOnly alias, not
+            // when it represents a grant-capable mode (#3413).
+            let expected = match label {
+                "read-only" | "plan" => Some(ResolvedPermissionMode::ReadOnly),
+                "default" => Some(parse_permission_mode_label(label, "test").unwrap())
+                    .filter(|mode| *mode == ResolvedPermissionMode::ReadOnly),
+                _ => None,
+            };
             for settings in [
                 format!(r#"{{"permissionMode":"{label}"}}"#),
                 format!(r#"{{"permissions":{{"defaultMode":"{label}"}}}}"#),
@@ -3998,6 +4004,34 @@ mod tests {
                     "{settings}"
                 );
             }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_default_cannot_relax_user_plan() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home/.claw");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("settings.json"),
+            r#"{"permissions":{"defaultMode":"plan","allow":["Bash"]}}"#,
+        )
+        .unwrap();
+        let loader = ConfigLoader::new(&cwd, &home);
+        for settings in [
+            r#"{"permissionMode":"default"}"#,
+            r#"{"permissions":{"defaultMode":"default"}}"#,
+        ] {
+            fs::write(cwd.join(".claw.json"), settings).unwrap();
+            let config = loader.load().unwrap();
+            assert_eq!(
+                config.permission_mode(),
+                Some(ResolvedPermissionMode::ReadOnly)
+            );
+            assert_eq!(config.permission_rules().allow(), &["Bash"]);
         }
         fs::remove_dir_all(root).unwrap();
     }

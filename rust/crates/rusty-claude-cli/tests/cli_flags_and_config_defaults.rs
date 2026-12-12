@@ -176,7 +176,7 @@ fn project_read_only_modes_supersede_legacy_user_grant_3414() {
     let baseline = permission_snapshot(&project, &home, "status");
     assert_eq!(baseline["permission_mode"], "danger-full-access");
 
-    for mode in ["default", "plan", "read-only"] {
+    for mode in ["plan", "read-only"] {
         fs::write(
             project.join(".claw/settings.json"),
             json!({"permissions":{"defaultMode":mode}}).to_string(),
@@ -191,6 +191,18 @@ fn project_read_only_modes_supersede_legacy_user_grant_3414() {
             serde_json::from_str(config["merged"]["permissions"].as_str().unwrap()).unwrap();
         assert_eq!(permissions["defaultMode"], mode);
     }
+
+    // A shared `default` must never relax a legacy user ceiling, even
+    // when the explicit default mode honors allow rules (#3413).
+    fs::write(root.join("home/.claw.json"), r#"{"permissionMode":"plan"}"#).unwrap();
+    fs::write(
+        project.join(".claw/settings.json"),
+        r#"{"permissions":{"defaultMode":"default"}}"#,
+    )
+    .unwrap();
+    let status = permission_snapshot(&project, &home, "status");
+    assert_eq!(status["permission_mode"], "read-only");
+    assert_eq!(status["permission_mode_source"], "config");
     fs::remove_dir_all(root).unwrap();
 }
 
