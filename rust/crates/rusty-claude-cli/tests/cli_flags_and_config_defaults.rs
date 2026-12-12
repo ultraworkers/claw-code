@@ -162,6 +162,39 @@ fn project_settings_cannot_override_user_grants_3414() {
 }
 
 #[test]
+fn project_read_only_modes_supersede_legacy_user_grant_3414() {
+    let root = unique_temp_dir("legacy-mode-precedence");
+    let project = root.join("project");
+    let home = root.join("home/.claw");
+    fs::create_dir_all(project.join(".claw")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        root.join("home/.claw.json"),
+        r#"{"permissionMode":"dontAsk"}"#,
+    )
+    .unwrap();
+    let baseline = permission_snapshot(&project, &home, "status");
+    assert_eq!(baseline["permission_mode"], "danger-full-access");
+
+    for mode in ["default", "plan", "read-only"] {
+        fs::write(
+            project.join(".claw/settings.json"),
+            json!({"permissions":{"defaultMode":mode}}).to_string(),
+        )
+        .unwrap();
+        let status = permission_snapshot(&project, &home, "status");
+        assert_eq!(status["permission_mode"], "read-only", "{mode}");
+        assert_eq!(status["permission_mode_source"], "config");
+        let config = permission_snapshot(&project, &home, "config");
+        assert!(config["merged"].get("permissionMode").is_none());
+        let permissions: Value =
+            serde_json::from_str(config["merged"]["permissions"].as_str().unwrap()).unwrap();
+        assert_eq!(permissions["defaultMode"], mode);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_read_only_survives_while_only_reviewed_grants_migrate_3414() {
     let root = unique_temp_dir("permission-migration");
     let project = root.join("project");
