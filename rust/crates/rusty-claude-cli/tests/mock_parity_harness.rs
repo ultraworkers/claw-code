@@ -256,9 +256,23 @@ fn explicit_default_requires_a_matching_user_grant_for_write() {
 
 #[test]
 fn explicit_read_only_denies_user_allowed_bash_without_prompt() {
+    assert_user_bash_denied(Some("read-only"));
+}
+
+#[test]
+fn explicit_plan_denies_user_allowed_bash_without_prompt() {
+    assert_user_bash_denied(Some("plan"));
+}
+
+#[test]
+fn project_plan_denies_user_allowed_bash_without_cli_override() {
+    assert_user_bash_denied(None);
+}
+
+fn assert_user_bash_denied(cli_mode: Option<&'static str>) {
     let case = ScenarioCase {
         name: "bash_permission_prompt_denied",
-        permission_mode: Some("read-only"),
+        permission_mode: cli_mode,
         allowed_tools: Some("bash"),
         stdin: None,
         prepare: prepare_noop,
@@ -269,7 +283,7 @@ fn explicit_read_only_denies_user_allowed_bash_without_prompt() {
         extra_env: None,
         resume_session: None,
     };
-    assert_user_policy(case, &["bash"]);
+    assert_user_policy(case, &["bash", "REPL"]);
 }
 
 #[test]
