@@ -563,16 +563,19 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "glob_search",
-            description: "Find files by glob pattern. Set `hidden` to false to skip dotfiles and dot directories below the search root (default: true). Set `limit` to cap results (default: 1000).",
+            description: "Find files using either `pattern` or a nonempty array of glob patterns in `paths`. Set `hidden` to false to skip dotfiles and dot directories below the search root (default: true). Set `limit` to cap unique results (default: 1000).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string" },
+                    "pattern": { "type": "string", "minLength": 1 },
+                    "paths": {
+                        "type": "array", "minItems": 1,
+                        "items": { "type": "string", "minLength": 1 }
+                    },
                     "path": { "type": "string" },
                     "hidden": { "type": "boolean" },
                     "limit": { "type": "integer", "minimum": 1, "default": 1000 }
                 },
-                "required": ["pattern"],
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::ReadOnly,
@@ -1455,9 +1458,10 @@ fn execute_tool_with_enforcer(
         }
         "glob_search" => {
             let glob_input: GlobSearchInputValue = from_value(input)?;
-            let required_mode = classify_glob_permission(&glob_input);
+            let patterns = glob_input.patterns()?;
+            let required_mode = classify_glob_permission(&glob_input, patterns);
             maybe_enforce_permission_check_with_mode(enforcer, name, input, required_mode)?;
-            run_glob_search(glob_input)
+            run_glob_search(&glob_input, patterns)
         }
         "grep_search" => {
             let grep_input: GrepSearchInput = from_value(input)?;
@@ -2679,12 +2683,11 @@ fn run_edit_file(input: EditFileInput) -> Result<String, String> {
     )
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn run_glob_search(input: GlobSearchInputValue) -> Result<String, String> {
+fn run_glob_search(input: &GlobSearchInputValue, patterns: &[String]) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
     to_pretty_json(
         glob_search_in_workspace(
-            &input.pattern,
+            patterns,
             input.path.as_deref(),
             &workspace,
             input.hidden.unwrap_or(true),
@@ -2781,12 +2784,14 @@ fn classify_read_path_permission(path: &str, allow_missing: bool) -> PermissionM
     }
 }
 
-fn classify_glob_permission(input: &GlobSearchInputValue) -> PermissionMode {
+fn classify_glob_permission(input: &GlobSearchInputValue, patterns: &[String]) -> PermissionMode {
     let base_allowed = input
         .path
         .as_deref()
         .is_none_or(|path| path_within_current_workspace(path, false));
-    let pattern_allowed = path_within_current_workspace(&input.pattern, true);
+    let pattern_allowed = patterns
+        .iter()
+        .all(|pattern| path_within_current_workspace(pattern, true));
     if base_allowed && pattern_allowed {
         PermissionMode::ReadOnly
     } else {
@@ -3008,10 +3013,25 @@ struct EditFileInput {
 
 #[derive(Debug, Deserialize)]
 struct GlobSearchInputValue {
-    pattern: String,
+    pattern: Option<String>,
+    paths: Option<Vec<String>>,
     path: Option<String>,
     hidden: Option<bool>,
     limit: Option<std::num::NonZeroUsize>,
+}
+
+impl GlobSearchInputValue {
+    fn patterns(&self) -> Result<&[String], String> {
+        match (&self.pattern, &self.paths) {
+            (Some(pattern), None) if !pattern.is_empty() => Ok(std::slice::from_ref(pattern)),
+            (None, Some(paths)) if !paths.is_empty() && paths.iter().all(|p| !p.is_empty()) => {
+                Ok(paths)
+            }
+            _ => Err(
+                "glob_search requires either pattern or paths with nonempty glob patterns".into(),
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -10796,6 +10816,32 @@ mod tests {
     }
 
     #[test]
+    fn given_glob_search_paths_then_limit_applies_to_unique_matches() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let search = |limit| {
+            let input = json!({"paths": ["Cargo.toml", "src/{lib,missing}.rs", "src/lib.rs"], "limit": limit});
+            serde_json::from_str::<serde_json::Value>(&execute_tool("glob_search", &input).unwrap())
+                .unwrap()
+        };
+        let exact = search(2);
+        assert_eq!(exact["numFiles"], 2);
+        assert_eq!(exact["truncated"], false);
+        let capped = search(1);
+        assert_eq!(capped["numFiles"], 1);
+        assert_eq!(capped["truncated"], true);
+        for input in [
+            json!({"paths": []}),
+            json!({"paths": ["Cargo.toml", ""]}),
+            json!({"pattern": "*.rs", "paths": ["Cargo.toml"]}),
+            json!({"paths": ["Cargo.toml", "../*/Cargo.toml"]}),
+        ] {
+            assert!(execute_tool("glob_search", &input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
     fn given_glob_search_schema_then_limit_is_a_positive_integer() {
         let spec = mvp_tool_specs()
             .into_iter()
@@ -10841,7 +10887,11 @@ mod tests {
             .find(|spec| spec.name == "glob_search")
             .expect("glob_search");
         assert_eq!(spec.input_schema["properties"]["hidden"]["type"], "boolean");
-        assert_eq!(spec.input_schema["required"], json!(["pattern"]));
+        assert!(spec.input_schema.get("required").is_none());
+        let paths = &spec.input_schema["properties"]["paths"];
+        assert_eq!(paths["type"], "array");
+        assert_eq!(paths["items"]["type"], "string");
+        assert_eq!(paths["minItems"], 1);
     }
 
     #[test]

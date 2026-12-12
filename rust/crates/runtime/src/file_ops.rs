@@ -758,7 +758,7 @@ fn to_crlf(text: &str) -> String {
 
 /// Expands a glob pattern and returns matching filenames.
 pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOutput> {
-    glob_search_impl(pattern, path, None, true, None)
+    glob_search_impl([pattern], path, None, true, None)
 }
 
 /// `*` and `?` stay inside one path component, as in a shell or ripgrep, so
@@ -769,8 +769,8 @@ const GLOB_MATCH_OPTIONS: MatchOptions = MatchOptions {
     require_literal_leading_dot: false,
 };
 
-fn glob_search_impl(
-    pattern: &str,
+fn glob_search_impl<'a>(
+    patterns: impl IntoIterator<Item = &'a str>,
     path: Option<&str>,
     workspace_root: Option<&Path>,
     include_hidden: bool,
@@ -785,35 +785,13 @@ fn glob_search_impl(
     if let Some(root) = canonical_root.as_deref() {
         validate_workspace_boundary(&base_dir, root)?;
     }
-    // The `glob` crate does not support brace expansion ({a,b,c}).
-    // Expand braces into multiple patterns so patterns like
-    // `Assets/**/*.{cs,uxml,uss}` work correctly. A relative pattern is
-    // expanded before it is joined to `base_dir`, and `base_dir` is escaped,
-    // so a directory named like `app/[id]` or `{a,b}` is matched literally.
-    let expanded: Vec<(String, PathBuf)> = if Path::new(pattern).is_absolute() {
-        expand_braces(&glob_pattern_string(Path::new(pattern)))
-            .into_iter()
-            .map(|pat| {
-                let walk_root = derive_glob_walk_root(&pat);
-                (pat, walk_root)
-            })
-            .collect()
-    } else {
-        let glob_base = glob_pattern_string(&base_dir);
-        let escaped_base = Pattern::escape(&glob_base);
-        expand_braces(pattern)
-            .into_iter()
-            .map(|alt| {
-                let pat = glob_pattern_string(&Path::new(&escaped_base).join(&alt));
-                (pat, Path::new(&glob_base).join(literal_glob_prefix(&alt)))
-            })
-            .collect()
-    };
-
+    let expanded = patterns
+        .into_iter()
+        .flat_map(|pattern| expand_glob_roots(pattern, &base_dir));
     let mut seen = HashSet::new();
     let mut matches = Vec::new();
-    for (pat, walk_root) in &expanded {
-        let compiled = Pattern::new(pat)
+    for (pat, walk_root) in expanded {
+        let compiled = Pattern::new(&pat)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
         if let Some(root) = canonical_root.as_deref() {
             let canonical_walk_root = walk_root
@@ -864,6 +842,33 @@ fn glob_search_impl(
         filenames,
         truncated,
     })
+}
+
+fn expand_glob_roots(pattern: &str, base_dir: &Path) -> Vec<(String, PathBuf)> {
+    // The `glob` crate does not support brace expansion ({a,b,c}).
+    // Expand braces into multiple patterns so patterns like
+    // `Assets/**/*.{cs,uxml,uss}` work correctly. A relative pattern is
+    // expanded before it is joined to `base_dir`, and `base_dir` is escaped,
+    // so a directory named like `app/[id]` or `{a,b}` is matched literally.
+    if Path::new(pattern).is_absolute() {
+        expand_braces(&glob_pattern_string(Path::new(pattern)))
+            .into_iter()
+            .map(|pat| {
+                let walk_root = derive_glob_walk_root(&pat);
+                (pat, walk_root)
+            })
+            .collect()
+    } else {
+        let glob_base = glob_pattern_string(base_dir);
+        let escaped_base = Pattern::escape(&glob_base);
+        expand_braces(pattern)
+            .into_iter()
+            .map(|alt| {
+                let pat = glob_pattern_string(&Path::new(&escaped_base).join(&alt));
+                (pat, Path::new(&glob_base).join(literal_glob_prefix(&alt)))
+            })
+            .collect()
+    }
 }
 
 /// Runs a regex search over workspace files with optional context lines.
@@ -1329,16 +1334,21 @@ pub fn edit_file_in_workspace(
     edit_file(path, old_string, new_string, replace_all)
 }
 
-/// Expand a glob pattern with workspace boundary enforcement.
-#[allow(dead_code)]
+/// Expand glob patterns with workspace boundary enforcement and a shared result limit.
 pub fn glob_search_in_workspace(
-    pattern: &str,
+    patterns: &[String],
     path: Option<&str>,
     workspace_root: &Path,
     include_hidden: bool,
     limit: Option<std::num::NonZeroUsize>,
 ) -> io::Result<GlobSearchOutput> {
-    glob_search_impl(pattern, path, Some(workspace_root), include_hidden, limit)
+    glob_search_impl(
+        patterns.iter().map(String::as_str),
+        path,
+        Some(workspace_root),
+        include_hidden,
+        limit,
+    )
 }
 
 /// Search file contents with workspace boundary enforcement.
