@@ -62,18 +62,11 @@ impl SseParser {
 }
 
 pub(crate) fn next_sse_frame(buffer: &mut Vec<u8>) -> Option<String> {
-    let separator = buffer
-        .windows(2)
-        .position(|window| window == b"\n\n")
-        .map(|position| (position, 2))
-        .or_else(|| {
-            buffer
-                .windows(4)
-                .position(|window| window == b"\r\n\r\n")
-                .map(|position| (position, 4))
-        })?;
-
-    let (position, separator_len) = separator;
+    let (position, separator_len) = buffer.iter().enumerate().find_map(|(i, byte)| match byte {
+        b'\n' if buffer[i..].starts_with(b"\n\n") => Some((i, 2)),
+        b'\r' if buffer[i..].starts_with(b"\r\n\r\n") => Some((i, 4)),
+        _ => None,
+    })?;
     let frame = buffer.drain(..position + separator_len).collect::<Vec<_>>();
     let frame_len = frame.len().saturating_sub(separator_len);
     Some(String::from_utf8_lossy(&frame[..frame_len]).into_owned())
@@ -345,6 +338,15 @@ mod tests {
     #[test]
     fn next_sse_frame_handles_lf_and_crlf_delimiters() {
         let mut buf = b"data: one\n\ndata: two\r\n\r\ndata: partial".to_vec();
+        assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: one"));
+        assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: two"));
+        assert_eq!(next_sse_frame(&mut buf), None);
+        assert_eq!(buf, b"data: partial");
+    }
+
+    #[test]
+    fn next_sse_frame_preserves_crlf_before_lf() {
+        let mut buf = b"data: one\r\n\r\ndata: two\n\ndata: partial".to_vec();
         assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: one"));
         assert_eq!(next_sse_frame(&mut buf).as_deref(), Some("data: two"));
         assert_eq!(next_sse_frame(&mut buf), None);
