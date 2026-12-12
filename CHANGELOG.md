@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.25] - 2026-12-12
+
+### Fixed
+
+- hooks: a wildcard matcher anchors its last part to the end of the tool name, so *_read matches foo_read_read (#3461)
+- MCP: malformed percent escapes in CCR proxy URLs stay literal instead of panicking or mis-decoding (#3462)
+- PowerShell: the -Path argument is found at the right offset when the command holds characters whose lowercase form has a different length (#3464)
+
 ## [0.1.24] - 2026-12-11
 
 ### Fixed
