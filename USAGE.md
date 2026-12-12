@@ -584,7 +584,7 @@ Useful interactive commands include `/help`, `/status`, `/cost`, `/config`, `/se
 
 Runtime config is loaded in this order, with later entries overriding earlier ones:
 
-1. `~/.claw.json`
+1. `~/.claw.json` (when `CLAW_CONFIG_HOME` is set, `.claw.json` in the parent directory of `CLAW_CONFIG_HOME`)
 2. `~/.claw/settings.json` (or `$CLAW_CONFIG_HOME/settings.json` when set)
 3. `<repo>/.claw.json`
 4. `<repo>/.claw/settings.json`
@@ -607,6 +607,8 @@ moving trusted entries under `mcpServers` in one of these files:
   out of version control. Local entries override user entries with the same name.
 
 Run `claw mcp --output-format json` to verify the resulting server list.
+To see which project files had `mcpServers` ignored, check `warnings` in
+`claw --output-format json config`.
 
 ## MCP server validation
 
