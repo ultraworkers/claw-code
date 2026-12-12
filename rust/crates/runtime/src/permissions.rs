@@ -10,6 +10,8 @@ use crate::config::RuntimePermissionRuleConfig;
 /// for why ordering is a named function here rather than declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionMode {
+    /// Explicit `default` label: read-only baseline plus matching allow rules.
+    Default,
     ReadOnly,
     WorkspaceWrite,
     DangerFullAccess,
@@ -21,6 +23,7 @@ impl PermissionMode {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Default => "default",
             Self::ReadOnly => "read-only",
             Self::WorkspaceWrite => "workspace-write",
             Self::DangerFullAccess => "danger-full-access",
@@ -48,7 +51,7 @@ impl PermissionMode {
     #[must_use]
     pub const fn privilege_rank(self) -> u8 {
         match self {
-            Self::ReadOnly => 0,
+            Self::Default | Self::ReadOnly => 0,
             Self::WorkspaceWrite => 1,
             Self::DangerFullAccess => 2,
             Self::Prompt => 3,
@@ -70,7 +73,7 @@ impl PermissionMode {
         match self {
             Self::Allow => true,
             Self::Prompt => false,
-            Self::ReadOnly | Self::WorkspaceWrite | Self::DangerFullAccess => {
+            Self::Default | Self::ReadOnly | Self::WorkspaceWrite | Self::DangerFullAccess => {
                 self.privilege_rank() >= required.privilege_rank()
             }
         }
@@ -973,28 +976,38 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_ceiling_deny_allow_rule_for_workspace_write_tool() {
-        // plan mode is equivalent to read-only
+    fn default_mode_allows_only_reads_and_matching_grants() {
         let rules = RuntimePermissionRuleConfig::new(
-            vec!["write_file(*)".to_string()],
+            vec!["write_file(*)".to_string(), "bash(git:*)".to_string()],
             Vec::new(),
             Vec::new(),
             Vec::new(),
         );
-        let policy =
-            PermissionPolicy::new(PermissionMode::ReadOnly) // plan parses to ReadOnly
-                .with_tool_requirement("write_file", PermissionMode::WorkspaceWrite)
-                .with_permission_rules(&rules);
+        let policy = PermissionPolicy::new(PermissionMode::Default)
+            .with_tool_requirement("read_file", PermissionMode::ReadOnly)
+            .with_tool_requirement("write_file", PermissionMode::WorkspaceWrite)
+            .with_tool_requirement("edit_file", PermissionMode::WorkspaceWrite)
+            .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
+            .with_permission_rules(&rules);
 
-        let outcome = policy.authorize("write_file", r#"{"path":"test.txt","content":"x"}"#, None);
-
-        assert!(
-            matches!(
-                outcome,
-                PermissionOutcome::Deny { ref reason } if reason.contains("read-only")
-            ),
-            "allow rule should not lift read-only mode (plan is read-only): {outcome:?}"
+        for tool in ["read_file", "write_file"] {
+            assert_eq!(
+                policy.authorize(tool, r#"{"path":"test.txt"}"#, None),
+                PermissionOutcome::Allow
+            );
+        }
+        assert_eq!(
+            policy.authorize("bash", r#"{"command":"git status"}"#, None),
+            PermissionOutcome::Allow
         );
+        assert!(matches!(
+            policy.authorize("edit_file", r#"{"path":"test.txt"}"#, None),
+            PermissionOutcome::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.authorize("bash", r#"{"command":"pwd"}"#, None),
+            PermissionOutcome::Deny { .. }
+        ));
     }
 
     #[test]

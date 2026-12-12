@@ -50,6 +50,7 @@ pub enum ConfigSource {
 /// Effective permission mode after decoding config values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedPermissionMode {
+    Default,
     ReadOnly,
     WorkspaceWrite,
     DangerFullAccess,
@@ -2085,7 +2086,8 @@ fn parse_permission_mode_label(
     context: &str,
 ) -> Result<ResolvedPermissionMode, ConfigError> {
     match mode {
-        "default" | "plan" | "read-only" => Ok(ResolvedPermissionMode::ReadOnly),
+        "default" => Ok(ResolvedPermissionMode::Default),
+        "plan" | "read-only" => Ok(ResolvedPermissionMode::ReadOnly),
         "acceptEdits" | "auto" | "workspace-write" => Ok(ResolvedPermissionMode::WorkspaceWrite),
         "dontAsk" | "danger-full-access" => Ok(ResolvedPermissionMode::DangerFullAccess),
         other => Err(ConfigError::Parse(format!(
@@ -3707,7 +3709,14 @@ mod tests {
 
     #[test]
     fn permission_mode_aliases_resolve_to_expected_modes() {
-        // given / when / then
+        assert_eq!(
+            parse_permission_mode_label("default", "test").unwrap(),
+            ResolvedPermissionMode::Default
+        );
+        assert_eq!(
+            parse_permission_mode_label("read-only", "test").unwrap(),
+            ResolvedPermissionMode::ReadOnly
+        );
         assert_eq!(
             parse_permission_mode_label("plan", "test").expect("plan should resolve"),
             ResolvedPermissionMode::ReadOnly

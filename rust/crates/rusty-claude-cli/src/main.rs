@@ -3082,6 +3082,7 @@ fn parse_permission_mode_arg(value: &str) -> Result<PermissionMode, String> {
 
 fn permission_mode_from_label(mode: &str) -> PermissionMode {
     match mode {
+        "default" => PermissionMode::Default,
         "read-only" => PermissionMode::ReadOnly,
         "workspace-write" => PermissionMode::WorkspaceWrite,
         "danger-full-access" => PermissionMode::DangerFullAccess,
@@ -3091,6 +3092,7 @@ fn permission_mode_from_label(mode: &str) -> PermissionMode {
 
 fn permission_mode_from_resolved(mode: ResolvedPermissionMode) -> PermissionMode {
     match mode {
+        ResolvedPermissionMode::Default => PermissionMode::Default,
         ResolvedPermissionMode::ReadOnly => PermissionMode::ReadOnly,
         ResolvedPermissionMode::WorkspaceWrite => PermissionMode::WorkspaceWrite,
         ResolvedPermissionMode::DangerFullAccess => PermissionMode::DangerFullAccess,
@@ -6250,6 +6252,11 @@ fn format_model_switch_report(previous: &str, next: &str, message_count: usize) 
 
 fn format_permissions_report(mode: &str) -> String {
     let modes = [
+        (
+            "default",
+            "Read/search plus explicit grants",
+            mode == "default",
+        ),
         ("read-only", "Read/search tools only", mode == "read-only"),
         (
             "workspace-write",
@@ -11560,7 +11567,8 @@ fn init_json_value(report: &crate::init::InitReport, message: &str) -> serde_jso
 
 fn normalize_permission_mode(mode: &str) -> Option<&'static str> {
     match mode.trim() {
-        "default" | "plan" | "read-only" => Some("read-only"),
+        "default" => Some("default"),
+        "plan" | "read-only" => Some("read-only"),
         "acceptEdits" | "auto" | "workspace-write" => Some("workspace-write"),
         "dontAsk" | "bypassPermissions" | "dangerFullAccess" | "danger-full-access" => {
             Some("danger-full-access")
@@ -18078,6 +18086,38 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.contains(&"bash".to_string()));
         assert!(names.contains(&"plugin_echo".to_string()));
+    }
+
+    #[test]
+    fn permission_mode_default_preserves_grants_but_plan_and_read_only_do_not() {
+        let root = temp_dir();
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claw")).unwrap();
+        let loader = runtime::ConfigLoader::new(&project, root.join("home"));
+        for (label, expected) in [
+            ("default", PermissionMode::Default),
+            ("plan", PermissionMode::ReadOnly),
+            ("read-only", PermissionMode::ReadOnly),
+        ] {
+            let settings = serde_json::json!({
+                "permissions": {"defaultMode": label, "allow": ["bash(git:*)"]}
+            });
+            std::fs::write(project.join(".claw/settings.json"), settings.to_string()).unwrap();
+            let config = loader.load().unwrap();
+            let mode = super::permission_mode_from_resolved(config.permission_mode().unwrap());
+            assert_eq!(mode, expected);
+            assert_eq!(super::parse_permission_mode_arg(label).unwrap(), expected);
+            let policy =
+                permission_policy(mode, config.feature_config(), &registry_with_plugin_tool())
+                    .unwrap();
+            assert_eq!(
+                policy.authorize("bash", r#"{"command":"git status"}"#, None)
+                    == runtime::PermissionOutcome::Allow,
+                label == "default",
+                "{label}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
