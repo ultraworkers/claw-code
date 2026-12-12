@@ -585,12 +585,12 @@ Useful interactive commands include `/help`, `/status`, `/cost`, `/config`, `/se
 Runtime config is loaded in this order, with later entries overriding earlier ones:
 
 1. `~/.claw.json`
-2. `~/.config/claw/settings.json`
+2. `~/.claw/settings.json`
 3. `<repo>/.claw.json`
 4. `<repo>/.claw/settings.json`
 5. `<repo>/.claw/settings.local.json`
 
-The list is also the precedence chain: project-local settings override project settings, project settings override the legacy project `.claw.json`, and project files override user files. `claw --output-format json config` includes each discovered file's `precedence_rank`, `wins_for_keys`, and `shadowed_keys` so automation can see which file controls each effective key without reimplementing the merge order.
+With `CLAW_CONFIG_HOME` set, the first two paths are `.claw.json` in its parent directory and `settings.json` inside it. For keys accepted from each source, project-local settings override project settings, project settings override the legacy project `.claw.json`, and project files override user files. `claw --output-format json config` includes each discovered file's `precedence_rank`, `wins_for_keys`, and `shadowed_keys` so automation can see which file controls each effective key without reimplementing the merge order.
 
 ### Untrusted project settings
 
@@ -600,7 +600,9 @@ Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before 
 - **Permission grants** (`permissions.allow`, `permissions.defaultMode`, legacy top-level `permissionMode`): Project files cannot grant elevated permissions. User and local settings may set these.
 - **Permission restrictions** (`permissions.deny`, `permissions.ask`) remain active from project files, as they only limit access.
 
-`claw` warns about ignored settings. Project restrictions still apply alongside inherited user grants. Configure grants in `~/.claw/settings.json` (user-level) or `.claw/settings.local.json` (local to the project, typically gitignored).
+`claw` warns about ignored settings. Project restrictions still apply alongside inherited user grants.
+
+**Migrating existing settings:** Both project mode keys are ignored even for `read-only`. If you relied on a project mode, set `permissions.defaultMode` in an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects. Review any `permissions.allow` rules before moving them to either file. Leave shared `deny` and `ask` rules in the project settings.
 
 ## MCP server validation
 
