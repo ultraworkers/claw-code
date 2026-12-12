@@ -248,6 +248,45 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
     maybe_write_report(&scenario_reports);
 }
 
+#[test]
+fn explicit_read_only_denies_user_allowed_write() {
+    assert_user_allowed_write_denied("read-only");
+}
+
+#[test]
+fn explicit_plan_denies_user_allowed_write() {
+    assert_user_allowed_write_denied("plan");
+}
+
+fn assert_user_allowed_write_denied(permission_mode: &'static str) {
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should build");
+    let server = runtime
+        .block_on(MockAnthropicService::spawn())
+        .expect("mock service should start");
+    let mut workspace = HarnessWorkspace::new(unique_temp_dir(permission_mode));
+    // User .claw.json is resolved relative to the parent of CLAW_CONFIG_HOME.
+    workspace.config_home = workspace.home.join(".claw");
+    workspace.create().expect("workspace should exist");
+    fs::write(
+        workspace.home.join(".claw.json"),
+        r#"{"permissions":{"defaultMode":"danger-full-access","allow":["write_file"]}}"#,
+    )
+    .expect("write user settings");
+    let case = ScenarioCase {
+        name: "write_file_denied",
+        permission_mode,
+        allowed_tools: Some("write_file"),
+        stdin: None,
+        prepare: prepare_noop,
+        assert: assert_write_file_denied,
+        extra_env: None,
+        resume_session: None,
+    };
+    let run = run_case(case, &workspace, &server.base_url());
+    (case.assert)(&workspace, &run);
+    fs::remove_dir_all(workspace.root).expect("cleanup workspace");
+}
+
 #[derive(Clone, Copy)]
 struct ScenarioCase {
     name: &'static str,
