@@ -595,7 +595,10 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     "-B": { "type": "integer", "minimum": 0 },
                     "-A": { "type": "integer", "minimum": 0 },
                     "-C": { "type": "integer", "minimum": 0 },
-                    "context": { "type": "integer", "minimum": 0 },
+                    "context": {
+                        "type": "integer", "minimum": 0,
+                        "description": "Lines before and after each match in content mode. Defaults to 2 unless -A, -B or -C is set. Use 0 for matches only."
+                    },
                     "-n": { "type": "boolean" },
                     "-i": { "type": "boolean" },
                     "i": { "type": "boolean" },
@@ -2688,8 +2691,15 @@ fn run_glob_search(input: GlobSearchInputValue) -> Result<String, String> {
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_grep_search(input: GrepSearchInput) -> Result<String, String> {
+fn run_grep_search(mut input: GrepSearchInput) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
+    if input.output_mode.as_deref() == Some("content")
+        && input.context_short.is_none()
+        && input.before.is_none()
+        && input.after.is_none()
+    {
+        input.context.get_or_insert(2);
+    }
     to_pretty_json(grep_search_in_workspace(&input, &workspace).map_err(io_to_string)?)
 }
 
@@ -7481,6 +7491,33 @@ mod tests {
     }
 
     #[test]
+    fn given_grep_content_when_context_omitted_then_shows_two_lines_each_side() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let input = json!({
+            "path": "Cargo.toml",
+            "pattern": r"^edition\.workspace",
+            "output_mode": "content"
+        });
+        let search = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).unwrap();
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        let output = search(&input);
+        assert_eq!(output["numLines"], 5);
+        let content = output["content"].as_str().unwrap();
+        assert!(content.contains("name = \"tools\""));
+        assert!(content.contains("publish.workspace"));
+        for (key, expected) in [("context", 1), ("-C", 3), ("-A", 2), ("-B", 2)] {
+            let mut explicit = input.clone();
+            explicit[key] = json!(if key == "context" { 0 } else { 1 });
+            assert_eq!(search(&explicit)["numLines"], expected, "{key}");
+        }
+    }
+
+    #[test]
     fn given_grep_search_when_using_limit_then_caps_content_lines() {
         let _guard = env_lock()
             .lock()
@@ -10838,6 +10875,7 @@ mod tests {
                 "path": "nested",
                 "glob": "*.rs",
                 "output_mode": "content",
+                "context": 0,
                 "-n": true,
                 "head_limit": 1,
                 "offset": 1
