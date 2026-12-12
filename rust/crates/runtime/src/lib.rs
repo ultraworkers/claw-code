@@ -8,7 +8,6 @@ mod approval_tokens;
 mod bash;
 pub mod bash_validation;
 mod bootstrap;
-pub mod branch_lock;
 mod compact;
 mod config;
 pub mod config_validate;
@@ -36,23 +35,18 @@ pub mod plugin_lifecycle;
 mod policy_engine;
 mod prompt;
 pub mod recovery_recipes;
-mod remote;
 mod report_schema;
 pub mod sandbox;
 mod session;
 pub mod session_control;
-pub mod session_settings;
 pub mod trident;
 pub use session_control::SessionStore;
-mod sse;
 pub mod stale_base;
 pub mod stale_branch;
 pub mod summary_compression;
 pub mod task_packet;
 pub mod task_registry;
 pub mod team_cron_registry;
-#[cfg(test)]
-mod trust_resolver;
 mod usage;
 pub mod worker_boot;
 
@@ -62,7 +56,6 @@ pub use approval_tokens::{
 };
 pub use bash::{execute_bash, BashCommandInput, BashCommandOutput};
 pub use bootstrap::{BootstrapPhase, BootstrapPlan};
-pub use branch_lock::{detect_branch_lock_collisions, BranchLockCollision, BranchLockIntent};
 pub use compact::{
     compact_session, estimate_session_tokens, format_compact_summary,
     get_compact_continuation_message, should_compact, CompactionConfig, CompactionResult,
@@ -114,8 +107,7 @@ pub use mcp_client::{
     McpRemoteTransport, McpSdkTransport, McpStdioTransport,
 };
 pub use mcp_lifecycle_hardened::{
-    McpDegradedReport, McpErrorSurface, McpFailedServer, McpLifecyclePhase, McpLifecycleState,
-    McpLifecycleValidator, McpPhaseResult,
+    McpDegradedReport, McpErrorSurface, McpFailedServer, McpLifecyclePhase,
 };
 pub use mcp_server::{McpServer, McpServerSpec, ToolCallHandler, MCP_SERVER_PROTOCOL_VERSION};
 pub use mcp_stdio::{
@@ -129,11 +121,8 @@ pub use mcp_stdio::{
 };
 pub use memory_store::{MemoryEntry, MemoryStore, MemoryType};
 pub use oauth::{
-    clear_oauth_credentials, code_challenge_s256, credentials_path, generate_pkce_pair,
-    generate_state, load_oauth_credentials, loopback_redirect_uri, parse_oauth_callback_query,
-    parse_oauth_callback_request_target, save_oauth_credentials, OAuthAuthorizationRequest,
-    OAuthCallbackParams, OAuthRefreshRequest, OAuthTokenExchangeRequest, OAuthTokenSet,
-    PkceChallengeMethod, PkceCodePair,
+    clear_oauth_credentials, credentials_path, load_oauth_credentials, save_oauth_credentials,
+    OAuthRefreshRequest, OAuthTokenExchangeRequest, OAuthTokenSet,
 };
 pub use permissions::{
     PermissionContext, PermissionMode, PermissionOutcome, PermissionOverride, PermissionPolicy,
@@ -158,11 +147,6 @@ pub use recovery_recipes::{
     RecoveryAttemptType, RecoveryCommandResult, RecoveryContext, RecoveryEvent,
     RecoveryLedgerEntry, RecoveryRecipe, RecoveryResult, RecoveryStatusReport, RecoveryStep,
 };
-pub use remote::{
-    inherited_upstream_proxy_env, no_proxy_list, read_token, upstream_proxy_ws_url,
-    RemoteSessionContext, UpstreamProxyBootstrap, UpstreamProxyState, DEFAULT_REMOTE_BASE_URL,
-    DEFAULT_SESSION_TOKEN_PATH, DEFAULT_SYSTEM_CA_BUNDLE, NO_PROXY_HOSTS, UPSTREAM_PROXY_ENV_KEYS,
-};
 pub use report_schema::{
     canonicalize_report, project_report, report_content_hash, report_schema_v1_registry,
     CanonicalReportV1, ClaimKind, ConsumerCapabilities, FieldDelta, FieldDeltaState,
@@ -180,11 +164,6 @@ pub use session::{
     ContentBlock, ConversationMessage, MessageRole, Session, SessionCompaction, SessionError,
     SessionFork, SessionHeartbeat, SessionLiveness, SessionPromptEntry,
 };
-pub use session_settings::{
-    ConfigHotreloadMonitor, SessionSettings, SettingApplicator, SettingCategory, SettingSchema,
-    SettingSchemaRegistry, SettingType,
-};
-pub use sse::{IncrementalSseParser, SseEvent};
 pub use stale_base::{
     check_base_commit, format_stale_base_warning, read_claw_base_file, resolve_expected_base,
     BaseCommitSource, BaseCommitState,
@@ -197,8 +176,6 @@ pub use task_packet::{
     validate_packet, TaskPacket, TaskPacketValidationError, TaskResource, ValidatedPacket,
 };
 pub use task_registry::{LaneBoard, LaneBoardEntry, LaneFreshness, LaneHeartbeat};
-#[cfg(test)]
-pub use trust_resolver::{TrustConfig, TrustDecision, TrustEvent, TrustPolicy, TrustResolver};
 pub use usage::{
     format_usd, pricing_for_model, pricing_for_request, ModelPricing, TokenUsage,
     UsageCostEstimate, UsageTracker,

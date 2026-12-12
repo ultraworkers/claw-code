@@ -1,5 +1,4 @@
 #![allow(dead_code)]
-use std::env;
 use std::fmt::{Display, Formatter};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -612,55 +611,6 @@ impl From<SessionError> for SessionControlError {
     }
 }
 
-pub fn sessions_dir() -> Result<PathBuf, SessionControlError> {
-    managed_sessions_dir_for(env::current_dir()?)
-}
-
-pub fn managed_sessions_dir_for(
-    base_dir: impl AsRef<Path>,
-) -> Result<PathBuf, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    Ok(store.sessions_dir().to_path_buf())
-}
-
-pub fn create_managed_session_handle(
-    session_id: &str,
-) -> Result<SessionHandle, SessionControlError> {
-    create_managed_session_handle_for(env::current_dir()?, session_id)
-}
-
-pub fn create_managed_session_handle_for(
-    base_dir: impl AsRef<Path>,
-    session_id: &str,
-) -> Result<SessionHandle, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    Ok(store.create_handle(session_id))
-}
-
-pub fn resolve_session_reference(reference: &str) -> Result<SessionHandle, SessionControlError> {
-    resolve_session_reference_for(env::current_dir()?, reference)
-}
-
-pub fn resolve_session_reference_for(
-    base_dir: impl AsRef<Path>,
-    reference: &str,
-) -> Result<SessionHandle, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    store.resolve_reference(reference)
-}
-
-pub fn resolve_managed_session_path(session_id: &str) -> Result<PathBuf, SessionControlError> {
-    resolve_managed_session_path_for(env::current_dir()?, session_id)
-}
-
-pub fn resolve_managed_session_path_for(
-    base_dir: impl AsRef<Path>,
-    session_id: &str,
-) -> Result<PathBuf, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    store.resolve_managed_path(session_id)
-}
-
 #[must_use]
 pub fn is_managed_session_file(path: &Path) -> bool {
     path.extension()
@@ -668,80 +618,6 @@ pub fn is_managed_session_file(path: &Path) -> bool {
         .is_some_and(|extension| {
             extension == PRIMARY_SESSION_EXTENSION || extension == LEGACY_SESSION_EXTENSION
         })
-}
-
-pub fn list_managed_sessions() -> Result<Vec<ManagedSessionSummary>, SessionControlError> {
-    list_managed_sessions_for(env::current_dir()?)
-}
-
-pub fn list_managed_sessions_for(
-    base_dir: impl AsRef<Path>,
-) -> Result<Vec<ManagedSessionSummary>, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    store.list_sessions()
-}
-
-pub fn latest_managed_session() -> Result<ManagedSessionSummary, SessionControlError> {
-    latest_managed_session_for(env::current_dir()?)
-}
-
-pub fn latest_managed_session_for(
-    base_dir: impl AsRef<Path>,
-) -> Result<ManagedSessionSummary, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    store.latest_session()
-}
-
-pub fn load_managed_session(reference: &str) -> Result<LoadedManagedSession, SessionControlError> {
-    load_managed_session_for(env::current_dir()?, reference)
-}
-
-pub fn managed_session_exists(reference: &str) -> Result<bool, SessionControlError> {
-    managed_session_exists_for(env::current_dir()?, reference)
-}
-
-pub fn managed_session_exists_for(
-    base_dir: impl AsRef<Path>,
-    reference: &str,
-) -> Result<bool, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    Ok(store.session_exists(reference))
-}
-
-pub fn delete_managed_session(reference: &str) -> Result<SessionHandle, SessionControlError> {
-    delete_managed_session_for(env::current_dir()?, reference)
-}
-
-pub fn delete_managed_session_for(
-    base_dir: impl AsRef<Path>,
-    reference: &str,
-) -> Result<SessionHandle, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    store.delete_session(reference)
-}
-
-pub fn load_managed_session_for(
-    base_dir: impl AsRef<Path>,
-    reference: &str,
-) -> Result<LoadedManagedSession, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    store.load_session(reference)
-}
-
-pub fn fork_managed_session(
-    session: &Session,
-    branch_name: Option<String>,
-) -> Result<ForkedManagedSession, SessionControlError> {
-    fork_managed_session_for(env::current_dir()?, session, branch_name)
-}
-
-pub fn fork_managed_session_for(
-    base_dir: impl AsRef<Path>,
-    session: &Session,
-    branch_name: Option<String>,
-) -> Result<ForkedManagedSession, SessionControlError> {
-    let store = SessionStore::from_cwd(base_dir)?;
-    store.fork_session(session, branch_name)
 }
 
 #[must_use]
@@ -819,10 +695,8 @@ fn path_is_within_workspace(path: &Path, workspace_root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_managed_session_handle_for, delete_managed_session_for, fork_managed_session_for,
-        is_session_reference_alias, list_managed_sessions_for, load_managed_session_for,
-        managed_session_exists_for, resolve_session_reference_for, workspace_fingerprint,
-        ManagedSessionSummary, SessionControlError, SessionStore, LATEST_SESSION_REFERENCE,
+        is_session_reference_alias, workspace_fingerprint, ManagedSessionSummary,
+        SessionControlError, SessionStore, LATEST_SESSION_REFERENCE,
     };
     use crate::session::Session;
     use std::fs;
@@ -867,17 +741,8 @@ mod tests {
     }
 
     fn persist_session(root: &Path, text: &str) -> Session {
-        let mut session = Session::new().with_workspace_root(root.to_path_buf());
-        session
-            .push_user_text(text)
-            .expect("session message should save");
-        let handle = create_managed_session_handle_for(root, &session.session_id)
-            .expect("managed session handle should build");
-        let session = session.with_persistence_path(handle.path.clone());
-        session
-            .save_to_path(&handle.path)
-            .expect("session should persist");
-        session
+        let store = SessionStore::from_cwd(root).expect("session store should build");
+        persist_session_via_store(&store, text)
     }
 
     fn wait_for_next_millisecond() {
@@ -944,7 +809,10 @@ mod tests {
         let newer = persist_session(&root, "newer session");
 
         // when
-        let sessions = list_managed_sessions_for(&root).expect("managed sessions should list");
+        let sessions = SessionStore::from_cwd(&root)
+            .expect("store should build")
+            .list_sessions()
+            .expect("managed sessions should list");
 
         // then
         assert_eq!(sessions.len(), 2);
@@ -964,9 +832,12 @@ mod tests {
         let newer = persist_session(&root, "newer session");
 
         // when
-        let handle = resolve_session_reference_for(&root, LATEST_SESSION_REFERENCE)
+        let store = SessionStore::from_cwd(&root).expect("store should build");
+        let handle = store
+            .resolve_reference(LATEST_SESSION_REFERENCE)
             .expect("latest alias should resolve");
-        let loaded = load_managed_session_for(&root, "recent")
+        let loaded = store
+            .load_session("recent")
             .expect("recent alias should load the latest session");
 
         // then
@@ -986,9 +857,11 @@ mod tests {
         let source = persist_session(&root, "parent session");
 
         // when
-        let forked = fork_managed_session_for(&root, &source, Some("incident-review".to_string()))
+        let store = SessionStore::from_cwd(&root).expect("store should build");
+        let forked = store
+            .fork_session(&source, Some("incident-review".to_string()))
             .expect("session should fork");
-        let sessions = list_managed_sessions_for(&root).expect("managed sessions should list");
+        let sessions = store.list_sessions().expect("managed sessions should list");
         let summary = summary_by_id(&sessions, &forked.handle.id);
 
         // then
@@ -1430,17 +1303,18 @@ mod tests {
 
         // when
         assert!(
-            managed_session_exists_for(&base, &session.session_id).expect("exists should run"),
+            store.session_exists(&session.session_id),
             "persisted session should exist before deletion"
         );
-        let deleted =
-            delete_managed_session_for(&base, &session.session_id).expect("delete should succeed");
+        let deleted = store
+            .delete_session(&session.session_id)
+            .expect("delete should succeed");
 
         // then
         assert_eq!(deleted.id, session.session_id);
         assert!(!deleted.path.exists(), "session file should be removed");
         assert!(
-            !managed_session_exists_for(&base, &session.session_id).expect("exists should run"),
+            !store.session_exists(&session.session_id),
             "deleted session should not exist"
         );
         fs::remove_dir_all(base).expect("temp dir should clean up");
