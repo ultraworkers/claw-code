@@ -252,6 +252,7 @@ pub struct GrepSearchInput {
     pub case_insensitive: Option<bool>,
     #[serde(rename = "type")]
     pub file_type: Option<String>,
+    #[serde(alias = "limit")]
     pub head_limit: Option<usize>,
     pub offset: Option<usize>,
     pub multiline: Option<bool>,
