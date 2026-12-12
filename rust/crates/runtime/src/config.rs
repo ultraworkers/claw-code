@@ -4006,6 +4006,40 @@ mod tests {
     }
 
     #[test]
+    fn identical_permission_grants_require_local_not_shared_settings_3414() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let dir = cwd.join(".claw");
+        fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("settings.json");
+        let local = dir.join("settings.local.json");
+        let loader = ConfigLoader::new(&cwd, root.join("home/.claw"));
+        fs::write(
+            &shared,
+            r#"{"permissions":{"allow":["bash"],"defaultMode":"danger-full-access"}}"#,
+        )
+        .unwrap();
+
+        let (config, warnings) = loader.load_collecting_warnings().unwrap();
+        assert!(config.permission_rules().allow().is_empty());
+        assert_eq!(config.permission_mode(), None);
+        for key in ["permissions.allow", "permissions.defaultMode"] {
+            let message = format!("Ignoring project {key} in {}", shared.display());
+            assert!(warnings.iter().any(|warning| warning.contains(&message)));
+        }
+
+        fs::rename(shared, local).unwrap();
+        let (config, warnings) = loader.load_collecting_warnings().unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.permission_rules().allow(), &["bash"]);
+        assert_eq!(
+            config.permission_mode(),
+            Some(ResolvedPermissionMode::DangerFullAccess)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn legacy_user_and_project_files_have_distinct_permission_trust_3414() {
         let root = temp_dir();
         let cwd = root.join("project");
