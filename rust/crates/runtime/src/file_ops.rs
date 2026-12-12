@@ -745,7 +745,7 @@ fn to_crlf(text: &str) -> String {
 
 /// Expands a glob pattern and returns matching filenames.
 pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOutput> {
-    glob_search_impl(pattern, path, None, true)
+    glob_search_impl(pattern, path, None, true, None)
 }
 
 /// `*` and `?` stay inside one path component, as in a shell or ripgrep, so
@@ -761,6 +761,7 @@ fn glob_search_impl(
     path: Option<&str>,
     workspace_root: Option<&Path>,
     include_hidden: bool,
+    limit: Option<std::num::NonZeroUsize>,
 ) -> io::Result<GlobSearchOutput> {
     let started = Instant::now();
     let base_dir = path
@@ -836,10 +837,11 @@ fn glob_search_impl(
             .map(Reverse)
     });
 
-    let truncated = matches.len() > 100;
+    let limit = limit.map_or(1000, std::num::NonZeroUsize::get);
+    let truncated = matches.len() > limit;
     let filenames = matches
         .into_iter()
-        .take(100)
+        .take(limit)
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
 
@@ -1297,8 +1299,9 @@ pub fn glob_search_in_workspace(
     path: Option<&str>,
     workspace_root: &Path,
     include_hidden: bool,
+    limit: Option<std::num::NonZeroUsize>,
 ) -> io::Result<GlobSearchOutput> {
-    glob_search_impl(pattern, path, Some(workspace_root), include_hidden)
+    glob_search_impl(pattern, path, Some(workspace_root), include_hidden, limit)
 }
 
 /// Search file contents with workspace boundary enforcement.

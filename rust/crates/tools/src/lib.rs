@@ -552,13 +552,14 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "glob_search",
-            description: "Find files by glob pattern. Set `hidden` to false to skip dotfiles and dot directories below the search root (default: true).",
+            description: "Find files by glob pattern. Set `hidden` to false to skip dotfiles and dot directories below the search root (default: true). Set `limit` to cap results (default: 1000).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string" },
                     "path": { "type": "string" },
-                    "hidden": { "type": "boolean" }
+                    "hidden": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 1, "default": 1000 }
                 },
                 "required": ["pattern"],
                 "additionalProperties": false
@@ -2625,6 +2626,7 @@ fn run_glob_search(input: GlobSearchInputValue) -> Result<String, String> {
             input.path.as_deref(),
             &workspace,
             input.hidden.unwrap_or(true),
+            input.limit,
         )
         .map_err(io_to_string)?,
     )
@@ -2933,6 +2935,7 @@ struct GlobSearchInputValue {
     pattern: String,
     path: Option<String>,
     hidden: Option<bool>,
+    limit: Option<std::num::NonZeroUsize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -10537,6 +10540,45 @@ mod tests {
 
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn given_glob_search_schema_then_limit_is_a_positive_integer() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "glob_search")
+            .unwrap();
+        let limit = &spec.input_schema["properties"]["limit"];
+        assert_eq!(limit["type"], "integer");
+        assert_eq!(limit["minimum"], 1);
+    }
+
+    #[test]
+    fn given_glob_search_limit_then_only_omitted_matches_signal_truncation() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = std::env::current_dir()
+            .unwrap()
+            .join(temp_path("glob-limit").file_name().unwrap());
+        fs::create_dir(&path).unwrap();
+        for i in 0..101 {
+            fs::write(path.join(format!("{i}.rs")), "").unwrap();
+        }
+        let search = |limit| {
+            let input = json!({"pattern": "*.rs", "path": path, "limit": limit});
+            execute_tool("glob_search", &input)
+        };
+        let limited: serde_json::Value = serde_json::from_str(&search(1).unwrap()).unwrap();
+        let exact: serde_json::Value = serde_json::from_str(&search(101).unwrap()).unwrap();
+        let invalid = search(0);
+        fs::remove_dir_all(path).unwrap();
+        assert_eq!(limited["numFiles"], 1);
+        assert_eq!(limited["filenames"].as_array().unwrap().len(), 1);
+        assert_eq!(limited["truncated"], true);
+        assert_eq!(exact["numFiles"], 101);
+        assert_eq!(exact["truncated"], false);
+        assert!(invalid.is_err());
     }
 
     #[test]
