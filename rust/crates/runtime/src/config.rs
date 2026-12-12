@@ -4006,6 +4006,41 @@ mod tests {
     }
 
     #[test]
+    fn legacy_user_and_project_files_have_distinct_permission_trust_3414() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".claw.json"),
+            r#"{"permissionMode":"acceptEdits","permissions":{"allow":["Read"]}}"#,
+        )
+        .unwrap();
+        let shared = cwd.join(".claw.json");
+        fs::write(
+            &shared,
+            r#"{"permissionMode":"dontAsk","permissions":{"allow":["Bash"],"deny":["Write"]}}"#,
+        )
+        .unwrap();
+
+        let (config, warnings) = ConfigLoader::new(&cwd, home.join(".claw"))
+            .load_collecting_warnings()
+            .unwrap();
+        assert_eq!(
+            config.permission_mode(),
+            Some(ResolvedPermissionMode::WorkspaceWrite)
+        );
+        assert_eq!(config.permission_rules().allow(), &["Read"]);
+        assert_eq!(config.permission_rules().deny(), &["Write"]);
+        for key in ["permissionMode", "permissions.allow"] {
+            let message = format!("Ignoring project {key} in {}", shared.display());
+            assert!(warnings.iter().any(|warning| warning.contains(&message)));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn project_config_legacy_permission_mode_cannot_escalate() {
         // given
         let root = temp_dir();
