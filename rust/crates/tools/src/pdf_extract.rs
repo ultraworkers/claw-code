@@ -187,6 +187,16 @@ fn parse_parenthesized_string(input: &str) -> Option<(String, usize)> {
                     b'n' => result.push('\n'),
                     b'r' => result.push('\r'),
                     b't' => result.push('\t'),
+                    b'b' => result.push('\u{8}'),
+                    b'f' => result.push('\u{c}'),
+                    // A backslash before an end-of-line (LF, CR or CRLF)
+                    // continues the string on the next line and adds nothing.
+                    b'\n' => {}
+                    b'\r' => {
+                        if bytes.get(i + 1) == Some(&b'\n') {
+                            i += 1;
+                        }
+                    }
                     b'\\' => result.push('\\'),
                     b'(' => result.push('('),
                     b')' => result.push(')'),
@@ -400,6 +410,29 @@ mod tests {
         pdf.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF\n").as_bytes());
 
         pdf
+    }
+
+    #[test]
+    fn literal_string_follows_the_pdf_escape_table() {
+        // ISO 32000-1 7.3.4.2: \b and \f are backspace and form feed, and a
+        // backslash before an end-of-line continues the string onto the next
+        // line without adding a character.
+        assert_eq!(
+            extract_parenthesized_string("(a\\bc\\fd)").as_deref(),
+            Some("a\u{8}c\u{c}d")
+        );
+        assert_eq!(
+            extract_parenthesized_string("(Hello \\\nWorld)").as_deref(),
+            Some("Hello World")
+        );
+        assert_eq!(
+            extract_parenthesized_string("(Hello \\\r\nWorld)").as_deref(),
+            Some("Hello World")
+        );
+        assert_eq!(
+            extract_parenthesized_string("(Hello \\\rWorld)").as_deref(),
+            Some("Hello World")
+        );
     }
 
     #[test]
