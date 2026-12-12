@@ -2618,16 +2618,17 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
     if let Some(bytes) = input.max_summary_bytes.filter(|_| input.selector.is_none()) {
         let file = &mut output.file;
         if file.content.len() > bytes.get() {
-            file.content
-                .truncate(file.content.floor_char_boundary(bytes.get()));
-            // Resume at the first incomplete line, even if no character fit.
-            let complete = file.content.matches('\n').count();
-            file.num_lines =
-                complete + usize::from(!file.content.is_empty() && !file.content.ends_with('\n'));
-            output.truncation_footer =
-                Some(format!(
-                "[Showing {} bytes from line {} of {}; re-read with selector \":{}\" to continue]",
-                file.content.len(), file.start_line, file.total_lines, file.start_line + complete
+            let end = file.content.floor_char_boundary(bytes.get());
+            let next_is_newline = file.content[end..].starts_with('\n');
+            file.content.truncate(end);
+            file.num_lines = file.content.lines().count();
+            // A final line is complete even when its separator didn't fit.
+            let partial =
+                !file.content.is_empty() && !file.content.ends_with('\n') && !next_is_newline;
+            let resume = file.start_line + file.num_lines - usize::from(partial);
+            output.truncation_footer = Some(format!(
+                "[Showing {end} bytes from line {} of {}; re-read with selector \":{resume}\" to continue]",
+                file.start_line, file.total_lines
             ));
             return to_pretty_json(output);
         }
@@ -11551,23 +11552,25 @@ printf 'pwsh:%s' "$1"
             .unwrap()
             .write_all("skip\nab\néx\nlast".as_bytes())
             .unwrap();
-        let read = |bytes: usize, selector: Option<&str>| {
+        let read = |offset: usize, bytes: usize, selector: Option<&str>| {
             registry.execute(
                 "read_file",
-                &json!({"path": path, "offset": 1, "limit": 2, "maxSummaryBytes": bytes, "selector": selector}),
+                &json!({"path": path, "offset": offset, "limit": 2, "maxSummaryBytes": bytes, "selector": selector}),
             )
         };
-        let outputs = [1, 4, 5, 6].map(|bytes| {
-            serde_json::from_str::<serde_json::Value>(&read(bytes, None).unwrap()).unwrap()
+        let outputs = [(1, 1), (1, 2), (1, 4), (1, 5), (1, 6), (2, 1)].map(|(offset, bytes)| {
+            serde_json::from_str::<serde_json::Value>(&read(offset, bytes, None).unwrap()).unwrap()
         });
-        let raw = read(1, Some(":raw")).unwrap();
-        let zero = read(0, None);
+        let raw = read(1, 1, Some(":raw")).unwrap();
+        let zero = read(1, 0, None);
         fs::remove_file(path).unwrap();
         for (output, (content, lines, resume)) in outputs.iter().zip([
             ("a", 1, 2),
+            ("ab", 1, 3),
             ("ab\n", 1, 3),
             ("ab\né", 2, 3),
             ("ab\néx", 2, 0),
+            ("", 0, 3),
         ]) {
             assert_eq!(output["file"]["content"], content);
             assert_eq!(output["file"]["numLines"], lines);
