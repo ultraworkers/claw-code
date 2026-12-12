@@ -5949,7 +5949,9 @@ fn search_tool_specs(query: &str, max_results: usize, specs: &[SearchableToolSpe
                 spec.description.to_lowercase()
             );
             let normalized_haystack = format!("{canonical_name} {normalized_description}");
-            if required.iter().any(|term| !haystack.contains(term)) {
+            if required.iter().any(|term| {
+                !haystack.contains(term) && canonical_tool_token(term) != canonical_name
+            }) {
                 return None;
             }
 
@@ -9151,6 +9153,15 @@ mod tests {
             None => std::env::remove_var("CODEX_HOME"),
         }
         fs::remove_dir_all(root).expect("temp tree should clean up");
+    }
+
+    #[test]
+    fn given_required_web_fetch_when_searching_then_only_web_fetch_matches() {
+        let registry = GlobalToolRegistry::builtin();
+        let result = registry.search("+web_fetch web_search", 5, None, None);
+        assert_eq!(result.matches, ["WebFetch"]);
+        let incompatible = registry.search("+web_fetch +web_search", 5, None, None);
+        assert!(incompatible.matches.is_empty());
     }
 
     #[test]
