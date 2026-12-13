@@ -361,10 +361,11 @@ impl TerminalRenderer {
                     CodeBlockKind::Fenced(lang) => lang.to_string(),
                 };
                 code_buffer.clear();
+                self.write_quote_markers(output, state.quote);
                 self.start_code_block(code_language, output);
             }
             Event::End(TagEnd::CodeBlock) => {
-                self.finish_code_block(code_buffer, code_language, output);
+                self.finish_code_block(code_buffer, code_language, output, state.quote);
                 *in_code_block = false;
                 code_language.clear();
                 code_buffer.clear();
@@ -380,14 +381,14 @@ impl TerminalRenderer {
             }
             Event::Rule => {
                 Self::ensure_newlines(output, 1);
+                self.write_quote_markers(output, state.quote);
                 output.push_str("---\n");
             }
             Event::Text(text) => {
                 self.push_text(text.as_ref(), state, output, code_buffer, *in_code_block);
             }
-            Event::Html(html) | Event::InlineHtml(html) => {
-                state.append_raw(output, &html);
-            }
+            Event::Html(html) => self.write_block_lines(output, &html, state.quote),
+            Event::InlineHtml(html) => state.append_raw(output, &html),
             Event::FootnoteReference(reference) => {
                 state.append_raw(output, &format!("[{reference}]"));
             }
@@ -435,7 +436,7 @@ impl TerminalRenderer {
             }
             Event::End(TagEnd::Table) => {
                 if let Some(table) = state.table.take() {
-                    output.push_str(&self.render_table(&table));
+                    self.write_block_lines(output, &self.render_table(&table), state.quote);
                     output.push_str("\n\n");
                 }
             }
@@ -489,6 +490,19 @@ impl TerminalRenderer {
         }
     }
 
+    fn write_block_lines(&self, output: &mut String, text: &str, depth: usize) {
+        if depth == 0 {
+            output.push_str(text);
+            return;
+        }
+        for line in text.split_inclusive('\n') {
+            if output.is_empty() || output.ends_with('\n') {
+                self.write_quote_markers(output, depth);
+            }
+            output.push_str(line);
+        }
+    }
+
     fn start_item(state: &mut RenderState, output: &mut String) {
         let depth = state.list_stack.len().saturating_sub(1);
         output.push_str(&"  ".repeat(depth));
@@ -519,13 +533,20 @@ impl TerminalRenderer {
         );
     }
 
-    fn finish_code_block(&self, code_buffer: &str, code_language: &str, output: &mut String) {
-        output.push_str(&self.highlight_code(code_buffer, code_language));
+    fn finish_code_block(
+        &self,
+        code_buffer: &str,
+        code_language: &str,
+        output: &mut String,
+        depth: usize,
+    ) {
+        let mut highlighted = self.highlight_code(code_buffer, code_language);
         let _ = write!(
-            output,
+            highlighted,
             "{}",
             "╰─".bold().with(self.color_theme.code_block_border)
         );
+        self.write_block_lines(output, &highlighted, depth);
         output.push_str("\n\n");
     }
 
@@ -1131,6 +1152,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["│ │ 1. first", "│ │ 2. second"]
         );
+    }
+
+    #[test]
+    fn blockquote_html_prefixes_block_lines_but_not_inline_tags() {
+        let renderer = TerminalRenderer::new();
+        let output = renderer.render_markdown(">> <div>\n>> text\n>> </div>");
+        assert_eq!(strip_ansi(&output), "│ │ <div>\n│ │ text\n│ │ </div>");
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("> a <b>word</b>")),
+            "│ a <b>word</b>"
+        );
+    }
+
+    #[test]
+    fn blockquote_rules_follow_depth() {
+        let renderer = TerminalRenderer::new();
+        assert_eq!(strip_ansi(&renderer.render_markdown("> ---")), "│ ---");
+        assert_eq!(strip_ansi(&renderer.render_markdown(">> ***")), "│ │ ---");
+    }
+
+    #[test]
+    fn blockquote_code_prefixes_frame_and_body() {
+        let output = TerminalRenderer::new().render_markdown(">> ```\n>> a\n>> b\n>> ```");
+        assert_eq!(strip_ansi(&output), "│ │ ╭─ code\n│ │ a\n│ │ b\n│ │ ╰─");
+    }
+
+    #[test]
+    fn blockquote_table_prefixes_header_separator_and_rows() {
+        let output = TerminalRenderer::new().render_markdown(">> | x |\n>> |---|\n>> | y |");
+        assert_eq!(strip_ansi(&output), "│ │ │ x │\n│ │ │───│\n│ │ │ y │");
     }
 
     #[test]
