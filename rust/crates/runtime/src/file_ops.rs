@@ -207,7 +207,17 @@ pub struct WriteFileOutput {
 
 /// Output envelope for targeted string-replacement edits.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EditFileMetadata {
+    pub path: String,
+    pub edit_count: usize,
+    pub before_size: usize,
+    pub after_size: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EditFileOutput {
+    pub file: EditFileMetadata,
     #[serde(rename = "filePath")]
     pub file_path: String,
     #[serde(rename = "oldString")]
@@ -713,26 +723,40 @@ pub fn edit_file(
             "old_string must not be empty; use write_file to create or overwrite a file",
         ));
     }
-    if !original_file.contains(&target) {
+    let mut updated = String::with_capacity(original_file.len());
+    let mut edit_count = 0;
+    let mut cursor = 0;
+    for (start, matched) in original_file.match_indices(&target) {
+        updated.push_str(&original_file[cursor..start]);
+        updated.push_str(&replacement);
+        cursor = start + matched.len();
+        edit_count += 1;
+        if !replace_all {
+            break;
+        }
+    }
+    if edit_count == 0 {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "old_string not found in file",
         ));
     }
 
-    let updated = if replace_all {
-        original_file.replace(&target, &replacement)
-    } else {
-        original_file.replacen(&target, &replacement, 1)
-    };
+    updated.push_str(&original_file[cursor..]);
     fs::write(&absolute_path, &updated)?;
 
     Ok(EditFileOutput {
+        file: EditFileMetadata {
+            path: path.to_owned(),
+            edit_count,
+            before_size: original_file.len(),
+            after_size: updated.len(),
+        },
         file_path: absolute_path.to_string_lossy().into_owned(),
         old_string: old_string.to_owned(),
         new_string: new_string.to_owned(),
-        original_file: original_file.clone(),
         structured_patch: make_patch(&original_file, &updated),
+        original_file,
         user_modified: false,
         replace_all,
         git_diff: None,
@@ -1487,6 +1511,27 @@ mod tests {
         let output = edit_file(path.to_string_lossy().as_ref(), "alpha", "omega", true)
             .expect("edit should succeed");
         assert!(output.replace_all);
+    }
+
+    #[test]
+    fn edit_file_reports_applied_matches_and_utf8_byte_sizes() {
+        let path = temp_path("edit-metadata.txt");
+        let original = "é\r\né\r\n";
+        for (all, count, expected) in [(false, 1, "x\r\né\r\n"), (true, 2, "x\r\nx\r\n")] {
+            std::fs::write(&path, original).unwrap();
+            let output = edit_file(path.to_str().unwrap(), "é\n", "x\n", all).unwrap();
+            let json = serde_json::to_value(output).unwrap();
+            assert_eq!(
+                json["file"],
+                serde_json::json!({
+                    "path": path,
+                    "editCount": count,
+                    "beforeSize": original.len(),
+                    "afterSize": expected.len()
+                })
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        }
     }
 
     #[test]
