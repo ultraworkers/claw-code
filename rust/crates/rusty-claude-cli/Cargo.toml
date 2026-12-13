@@ -22,6 +22,7 @@ serde_json.workspace = true
 syntect = "5"
 tokio = { version = "1", features = ["rt-multi-thread", "signal", "time"] }
 tools = { path = "../tools" }
+unicode-width = "0.2"
 log = "0.4"
 
 [target.'cfg(unix)'.dependencies]
