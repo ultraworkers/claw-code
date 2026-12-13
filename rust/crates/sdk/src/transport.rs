@@ -95,6 +95,18 @@ impl SdkClientConfig {
         }
         Ok(())
     }
+
+    fn serialize_outgoing(&self, frame: &SdkFrame) -> SdkResult<String> {
+        let serialized = frame.to_json()?;
+        if serialized.len() > self.max_frame_bytes {
+            return Err(SdkError::payload_too_large(format!(
+                "frame size {} exceeds maximum {}",
+                serialized.len(),
+                self.max_frame_bytes
+            )));
+        }
+        Ok(serialized)
+    }
 }
 
 struct SentRecordStore {
@@ -256,14 +268,7 @@ impl SdkClient {
         let id = Uuid::new_v4();
         frame.set_id(id);
         let operation = frame.operation();
-        let serialized = frame.to_json()?;
-        if serialized.len() > self.config.max_frame_bytes {
-            return Err(SdkError::payload_too_large(format!(
-                "frame size {} exceeds maximum {}",
-                serialized.len(),
-                self.config.max_frame_bytes
-            )));
-        }
+        let serialized = self.config.serialize_outgoing(&frame)?;
 
         let deadline = Instant::now() + request_timeout;
         let (response_tx, response_rx) = oneshot::channel();
@@ -394,6 +399,7 @@ fn authenticated_url(config: &SdkClientConfig) -> SdkResult<Url> {
 }
 
 async fn connect_with_retry(config: &SdkClientConfig) -> SdkResult<ConnectedSocket> {
+    let hello = config.serialize_outgoing(&SdkFrame::client_hello(&config.capabilities))?;
     let deadline = Instant::now() + config.reconnect_deadline;
     let mut last_error = None;
 
@@ -403,7 +409,7 @@ async fn connect_with_retry(config: &SdkClientConfig) -> SdkResult<ConnectedSock
             return Err(SdkError::timeout("SDK reconnect deadline elapsed"));
         }
         let attempt_timeout = remaining.min(config.connect_timeout);
-        match timeout(attempt_timeout, connect_once(config)).await {
+        match timeout(attempt_timeout, connect_once(config, &hello)).await {
             Ok(Ok(connected)) => return Ok(connected),
             Ok(Err(error)) => last_error = Some(error),
             Err(_) => {
@@ -442,16 +448,18 @@ fn reconnect_delay(config: &SdkClientConfig, attempt: u32) -> Duration {
         .min(config.reconnect_max_backoff)
 }
 
-async fn connect_once(config: &SdkClientConfig) -> SdkResult<ConnectedSocket> {
+async fn connect_once(config: &SdkClientConfig, hello: &str) -> SdkResult<ConnectedSocket> {
     let url = authenticated_url(config)?;
     let (mut socket, _) = connect_async(url.as_str()).await.map_err(|error| {
         SdkError::connection_error(format!("WebSocket connection failed: {error}"))
     })?;
 
-    let hello = SdkFrame::client_hello(&config.capabilities).to_json()?;
-    socket.send(Message::Text(hello)).await.map_err(|error| {
-        SdkError::connection_error(format!("client hello send failed: {error}"))
-    })?;
+    socket
+        .send(Message::Text(hello.to_owned()))
+        .await
+        .map_err(|error| {
+            SdkError::connection_error(format!("client hello send failed: {error}"))
+        })?;
 
     let handshake_deadline = Instant::now() + config.connect_timeout;
     loop {
@@ -1045,6 +1053,26 @@ mod tests {
         assert_eq!(client.uncertain_sends(), vec![record.clone()]);
         assert!(client.forget_sent_record(record.id));
         assert!(client.get_sent_record(record.id).is_none());
+        client.close().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_hello_obeys_utf8_byte_limit_before_connecting() {
+        let (listener, url) = test_server().await;
+        let mut config = test_config(url);
+        config.capabilities = vec!["café".to_string()];
+        let hello = SdkFrame::client_hello(&config.capabilities);
+        config.max_frame_bytes = hello.byte_size() - 1;
+        let error = SdkClient::connect(config.clone()).await.unwrap_err();
+        assert_eq!(error.code, SdkErrorCode::PayloadTooLarge);
+
+        config.max_frame_bytes += 1;
+        let server = tokio::spawn(async move {
+            let mut socket = accept(&listener).await;
+            assert_eq!(complete_hello(&mut socket, "ok").await, hello);
+        });
+        let client = SdkClient::connect(config).await.unwrap();
         client.close().await.unwrap();
         server.await.unwrap();
     }
