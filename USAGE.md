@@ -606,7 +606,7 @@ Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before 
 
 **Migrating existing settings:** Keep shared `plan` or `read-only` modes and `deny` and `ask` rules in the project settings. Move only reviewed `permissions.allow` rules to an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects.
 
-To preserve the shared mode, omit both `permissions.defaultMode` and legacy `permissionMode` from the local file. A local mode overrides the shared mode; a user mode does not. Check `claw status --output-format json` for the effective `permission_mode` after migration.
+To preserve the shared mode, omit both `permissions.defaultMode` and legacy `permissionMode` from the local file. A local mode can override a shared restriction, but a grant-capable local `permissions.defaultMode` does not override a shared legacy `permissionMode` of `plan` or `read-only`. Check `claw status --output-format json` for the effective `permission_mode` and `claw --output-format json config` for `shadowed_keys` after migration.
 
 ## Migrating project MCP servers
 
