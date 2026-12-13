@@ -14121,7 +14121,8 @@ fn format_tool_call_start(name: &str, input: &str) -> String {
         _ => summarize_tool_payload(input),
     };
 
-    let border = "─".repeat(name.len() + 8);
+    // Match the title's "─ " and " ─" inside the corners.
+    let border = "─".repeat(unicode_width::UnicodeWidthStr::width(name) + 4);
     format!(
         "\x1b[38;5;245m╭─ \x1b[1;36m{name}\x1b[0;38;5;245m ─╮\x1b[0m\n\x1b[38;5;245m│\x1b[0m {detail}\n\x1b[38;5;245m╰{border}╯\x1b[0m"
     )
@@ -19907,6 +19908,19 @@ UU conflicted.rs",
         );
         assert!(preview.contains("- before"));
         assert!(preview.contains("+ after"));
+    }
+
+    #[test]
+    fn tool_call_footer_matches_title_columns() {
+        for (name, footer) in [
+            ("bash", "╰────────╯"),
+            ("検索", "╰────────╯"),
+            ("é", "╰─────╯"),
+        ] {
+            let start = format_tool_call_start(name, "{}");
+            let bottom = start.lines().last().unwrap();
+            assert!(bottom.contains(footer), "{name}: {bottom:?}");
+        }
     }
 
     #[test]
