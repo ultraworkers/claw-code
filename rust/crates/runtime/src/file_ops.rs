@@ -334,6 +334,21 @@ pub fn read_file_with_selector(
     }
 
     let content = fs::read_to_string(&absolute_path)?;
+    // Splitting and rejoining would normalize CRLF and drop the final newline.
+    if selector == Some("raw") {
+        let total_lines = content.lines().count();
+        return Ok(ReadFileOutput {
+            kind: String::from("text"),
+            file: TextFilePayload {
+                file_path: absolute_path.to_string_lossy().into_owned(),
+                content,
+                num_lines: total_lines,
+                start_line: 1,
+                total_lines,
+            },
+            truncation_footer: None,
+        });
+    }
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 
