@@ -156,6 +156,9 @@ pub struct TextFilePayload {
     pub start_line: usize,
     #[serde(rename = "totalLines")]
     pub total_lines: usize,
+    /// Source bytes before line selection or summary truncation.
+    #[serde(rename = "totalBytes")]
+    pub total_bytes: usize,
 }
 
 /// Output envelope for the `read_file` tool.
@@ -334,6 +337,7 @@ pub fn read_file_with_selector(
     }
 
     let content = fs::read_to_string(&absolute_path)?;
+    let total_bytes = content.len();
     // Splitting and rejoining would normalize CRLF and drop the final newline.
     if selector == Some("raw") {
         let total_lines = content.lines().count();
@@ -345,6 +349,7 @@ pub fn read_file_with_selector(
                 num_lines: total_lines,
                 start_line: 1,
                 total_lines,
+                total_bytes,
             },
             truncation_footer: None,
         });
@@ -375,6 +380,7 @@ pub fn read_file_with_selector(
                 num_lines,
                 start_line: 1,
                 total_lines,
+                total_bytes,
             },
             truncation_footer: None,
         });
@@ -403,6 +409,7 @@ pub fn read_file_with_selector(
             num_lines,
             start_line: start_index.saturating_add(1),
             total_lines,
+            total_bytes,
         },
         truncation_footer: None,
     })
@@ -2405,6 +2412,21 @@ mod tests {
             assert_eq!(output.file.content, "", "selector {selector}");
             assert_eq!(output.file.num_lines, 0, "selector {selector}");
             assert_eq!(output.file.total_lines, 0, "selector {selector}");
+        }
+    }
+
+    #[test]
+    fn read_reports_source_bytes_before_selection() {
+        let path = temp_path("source-bytes.txt");
+        let source = "café\r\nsecond\n";
+        let path = path.to_string_lossy();
+        write_file(&path, source).expect("write should succeed");
+
+        for selector in [None, Some("2-2"), Some("raw"), Some("conflicts")] {
+            let output = super::read_file_with_selector(&path, None, Some(1), selector)
+                .expect("read should succeed");
+            let json = serde_json::to_value(output).expect("serialize read output");
+            assert_eq!(json["file"]["totalBytes"], source.len(), "{selector:?}");
         }
     }
 
