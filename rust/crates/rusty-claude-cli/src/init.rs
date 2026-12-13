@@ -1,20 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const STARTER_CLAW_JSON: &str = concat!(
-    "{\n",
-    "  \"permissions\": {\n",
-    "    \"defaultMode\": \"acceptEdits\"\n",
-    "  }\n",
-    "}\n",
-);
-const STARTER_SETTINGS_JSON: &str = concat!(
-    "{\n",
-    "  \"permissions\": {\n",
-    "    \"defaultMode\": \"acceptEdits\"\n",
-    "  }\n",
-    "}\n",
-);
+const STARTER_SETTINGS_JSON: &str = "{}\n";
 const GITIGNORE_COMMENT: &str = "# Claw Code local artifacts";
 const GITIGNORE_ENTRIES: [&str; 3] = [".claw/settings.local.json", ".claw/sessions/", ".clawhip/"];
 
@@ -165,7 +152,7 @@ pub(crate) fn initialize_repo(cwd: &Path) -> Result<InitReport, Box<dyn std::err
     let claw_json = cwd.join(".claw.json");
     artifacts.push(InitArtifact {
         name: ".claw.json",
-        status: write_file_if_missing(&claw_json, STARTER_CLAW_JSON)?,
+        status: write_file_if_missing(&claw_json, STARTER_SETTINGS_JSON)?,
     });
 
     let gitignore = cwd.join(".gitignore");
@@ -445,24 +432,12 @@ mod tests {
         assert!(root.join("CLAUDE.md").is_file());
         assert_eq!(
             fs::read_to_string(root.join(".claw.json")).expect("read claw json"),
-            concat!(
-                "{\n",
-                "  \"permissions\": {\n",
-                "    \"defaultMode\": \"acceptEdits\"\n",
-                "  }\n",
-                "}\n",
-            )
+            "{}\n"
         );
         assert_eq!(
             fs::read_to_string(root.join(".claw").join("settings.json"))
                 .expect("read project settings"),
-            concat!(
-                "{\n",
-                "  \"permissions\": {\n",
-                "    \"defaultMode\": \"acceptEdits\"\n",
-                "  }\n",
-                "}\n",
-            )
+            "{}\n"
         );
         assert!(
             !root.join(".claw").join("sessions").exists(),

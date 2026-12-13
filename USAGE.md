@@ -585,13 +585,29 @@ Useful interactive commands include `/help`, `/status`, `/cost`, `/config`, `/se
 
 Runtime config is loaded in this order, with later entries overriding earlier ones:
 
-1. `~/.claw.json` (when `CLAW_CONFIG_HOME` is set, `.claw.json` in the parent directory of `CLAW_CONFIG_HOME`)
-2. `~/.claw/settings.json` (or `$CLAW_CONFIG_HOME/settings.json` when set)
+1. `~/.claw.json`
+2. `~/.claw/settings.json`
 3. `<repo>/.claw.json`
 4. `<repo>/.claw/settings.json`
 5. `<repo>/.claw/settings.local.json`
 
-The list is also the precedence chain: project-local settings override project settings, project settings override the legacy project `.claw.json`, and project files override user files. `claw --output-format json config` includes each discovered file's `precedence_rank`, `wins_for_keys`, and `shadowed_keys` so automation can see which file controls each effective key without reimplementing the merge order.
+With `CLAW_CONFIG_HOME` set, the first two paths are `.claw.json` in its parent directory and `settings.json` inside it. For the same scalar key, the last accepted value wins. Arrays such as `permissions.deny` and `permissions.ask` combine across files, so an empty local list does not clear shared rules. `claw --output-format json config` reports each discovered file's `precedence_rank`, `wins_for_keys`, and `shadowed_keys`.
+
+### Untrusted project settings
+
+Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before merging them with user settings, `claw` filters them as follows:
+
+- **Hooks** (`hooks.*`): Project hooks are always stripped. User and local settings (`.claw/settings.local.json`) may define hooks.
+- **MCP servers** (`mcpServers`): Project servers are stripped before validation. See [Migrating project MCP servers](#migrating-project-mcp-servers).
+- **Permission grants** (`permissions.allow`): Only user and local settings may grant access.
+- **Permission modes** (`permissions.defaultMode`, legacy top-level `permissionMode`): Project files may select only modes that resolve to read-only. Use `plan` or `read-only` for shared restrictions. Project files can select `default` only in builds where it aliases read-only. Builds where `default` honors grants as a distinct mode ignore that selection in project files.
+- **Permission restrictions** (`permissions.deny`, `permissions.ask`) remain active from project files, as they only limit access.
+
+`claw` warns about ignored settings. Selecting a shared mode does not clear user or local `permissions.allow` rules. In builds without a read-only enforcement ceiling, a matching grant can still authorize a tool even when `claw status` reports `read-only`. Review inherited grants as well as the reported mode.
+
+**Migrating existing settings:** Keep shared `plan` or `read-only` modes and `deny` and `ask` rules in the project settings. Move only reviewed `permissions.allow` rules to an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects.
+
+To preserve the shared mode, omit both `permissions.defaultMode` and legacy `permissionMode` from the local file. For example, local `permissions.defaultMode: workspace-write` replaces shared `permissions.defaultMode: plan` but not shared legacy `permissionMode: plan`. In the other direction, shared `permissions.defaultMode: plan` clears an earlier user `permissionMode: workspace-write`. Check `claw status --output-format json` for the effective `permission_mode` and `claw --output-format json config` for `shadowed_keys` after migration.
 
 ## Migrating project MCP servers
 

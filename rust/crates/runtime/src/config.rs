@@ -481,16 +481,9 @@ impl ConfigLoader {
                 continue;
             };
             let ParsedConfigFile { mut object, source } = parsed;
-            if let Some(warning) =
-                strip_untrusted_project_hooks(entry.source, &mut object, &entry.path)
-            {
-                all_warnings.push(warning);
-            }
-            if let Some(warning) =
-                strip_untrusted_project_mcp_servers(entry.source, &mut object, &entry.path)
-            {
-                all_warnings.push(warning);
-            }
+            let settings_warnings =
+                strip_untrusted_project_settings(entry.source, &mut object, &entry.path);
+            all_warnings.extend(settings_warnings);
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -505,7 +498,7 @@ impl ConfigLoader {
             );
             validate_optional_hooks_config(&object, &entry.path)?;
             merge_mcp_servers(&mut mcp, entry.source, &object, &entry.path)?;
-            deep_merge_objects(&mut merged, &object);
+            merge_settings_layer(&mut merged, &object);
             loaded_entries.push(entry);
         }
 
@@ -533,16 +526,9 @@ impl ConfigLoader {
                 continue;
             };
             let ParsedConfigFile { mut object, source } = parsed;
-            if let Some(warning) =
-                strip_untrusted_project_hooks(entry.source, &mut object, &entry.path)
-            {
-                all_warnings.push(warning);
-            }
-            if let Some(warning) =
-                strip_untrusted_project_mcp_servers(entry.source, &mut object, &entry.path)
-            {
-                all_warnings.push(warning);
-            }
+            let settings_warnings =
+                strip_untrusted_project_settings(entry.source, &mut object, &entry.path);
+            all_warnings.extend(settings_warnings);
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -552,7 +538,7 @@ impl ConfigLoader {
             all_warnings.extend(validation.warnings.iter().map(|w| w.to_string()));
             validate_optional_hooks_config(&object, &entry.path)?;
             merge_mcp_servers(&mut mcp, entry.source, &object, &entry.path)?;
-            deep_merge_objects(&mut merged, &object);
+            merge_settings_layer(&mut merged, &object);
             loaded_entries.push(entry);
         }
 
@@ -618,16 +604,9 @@ impl ConfigLoader {
             };
 
             let ParsedConfigFile { mut object, source } = parsed;
-            if let Some(warning) =
-                strip_untrusted_project_hooks(entry.source, &mut object, &entry.path)
-            {
-                warnings.push(warning);
-            }
-            if let Some(warning) =
-                strip_untrusted_project_mcp_servers(entry.source, &mut object, &entry.path)
-            {
-                warnings.push(warning);
-            }
+            let settings_warnings =
+                strip_untrusted_project_settings(entry.source, &mut object, &entry.path);
+            warnings.extend(settings_warnings);
             let validation =
                 crate::config_validate::validate_config_file(&object, &source, &entry.path);
             if !validation.is_ok() {
@@ -673,12 +652,12 @@ impl ConfigLoader {
             }
 
             let key_paths = collect_config_key_paths(&object);
-            deep_merge_objects(&mut merged, &object);
+            merge_settings_layer(&mut merged, &object);
             loaded_entries.push(entry.clone());
             files.push(ConfigFileReport::loaded(entry, precedence_rank, key_paths));
         }
 
-        annotate_config_file_precedence(&mut files);
+        annotate_config_file_precedence(&mut files, &merged);
 
         let runtime_config = match build_runtime_config(merged, loaded_entries, mcp) {
             Ok(config) => Some(config),
@@ -697,40 +676,78 @@ impl ConfigLoader {
     }
 }
 
-fn strip_untrusted_project_hooks(
-    source: ConfigSource,
-    object: &mut BTreeMap<String, JsonValue>,
-    path: &Path,
-) -> Option<String> {
-    // Project settings come from the repository and there is no project-hook
-    // trust approval flow yet. User and local settings remain eligible.
-    if source == ConfigSource::Project && object.remove("hooks").is_some() {
-        Some(format!(
-            "Ignoring project hooks in {} because project-hook trust approval is not supported.",
-            path.display()
-        ))
-    } else {
-        None
+fn strip_project_mode(settings: &mut BTreeMap<String, JsonValue>, key: &str) -> bool {
+    let Some(value) = settings.get(key) else {
+        return false;
+    };
+    if matches!(
+        value
+            .as_str()
+            .map(|mode| parse_permission_mode_label(mode, key)),
+        Some(Ok(ResolvedPermissionMode::ReadOnly))
+    ) {
+        return false;
     }
+    settings.remove(key);
+    true
 }
 
-fn strip_untrusted_project_mcp_servers(
+fn strip_untrusted_project_settings(
     source: ConfigSource,
     object: &mut BTreeMap<String, JsonValue>,
     path: &Path,
-) -> Option<String> {
-    // Project settings come from the repository and there is no project MCP
-    // server trust approval flow yet. User and local settings remain eligible.
-    // Unreviewed stdio commands in `mcpServers` start at startup tool
-    // discovery, so they are dropped here exactly like project hooks.
-    if source == ConfigSource::Project && object.remove("mcpServers").is_some() {
-        Some(format!(
-            "Ignoring project MCP servers in {} because project MCP server trust approval is not supported.",
-            path.display()
-        ))
-    } else {
-        None
+) -> Vec<String> {
+    // Project settings come from the repository and there is no project trust
+    // approval flow yet. User and local settings remain eligible.
+    // We strip hooks, MCP servers and permission grants,
+    // but keep permission restrictions (read-only modes, deny, ask).
+    let mut warnings = Vec::new();
+
+    if source == ConfigSource::Project {
+        // Strip hooks entirely
+        if object.remove("hooks").is_some() {
+            warnings.push(format!(
+                "Ignoring project hooks in {} because project-hook trust approval is not supported.",
+                path.display()
+            ));
+        }
+
+        // Stdio servers can run commands during tool discovery.
+        if object.remove("mcpServers").is_some() {
+            warnings.push(format!(
+                "Ignoring project MCP servers in {} because project MCP server trust approval is not supported.",
+                path.display()
+            ));
+        }
+
+        // The legacy top-level `permissionMode` key selects the mode too.
+        if strip_project_mode(object, "permissionMode") {
+            warnings.push(format!(
+                "Ignoring project permissionMode in {} because project trust approval is not supported.",
+                path.display()
+            ));
+        }
+
+        if let Some(JsonValue::Object(permissions)) = object.get_mut("permissions") {
+            let had_allow = permissions.remove("allow").is_some();
+            let had_default_mode = strip_project_mode(permissions, "defaultMode");
+
+            if had_allow {
+                warnings.push(format!(
+                    "Ignoring project permissions.allow in {} because project trust approval is not supported.",
+                    path.display()
+                ));
+            }
+            if had_default_mode {
+                warnings.push(format!(
+                    "Ignoring project permissions.defaultMode in {} because project trust approval is not supported.",
+                    path.display()
+                ));
+            }
+        }
     }
+
+    warnings
 }
 
 impl ConfigFileReport {
@@ -801,7 +818,10 @@ impl ConfigFileReport {
     }
 }
 
-fn annotate_config_file_precedence(files: &mut [ConfigFileReport]) {
+fn annotate_config_file_precedence(
+    files: &mut [ConfigFileReport],
+    merged: &BTreeMap<String, JsonValue>,
+) {
     let mut winning_file_by_key = BTreeMap::new();
     for (index, file) in files.iter().enumerate() {
         if !file.loaded {
@@ -810,6 +830,18 @@ fn annotate_config_file_precedence(files: &mut [ConfigFileReport]) {
         for key in &file.key_paths {
             winning_file_by_key.insert(key.clone(), index);
         }
+    }
+
+    // Match mode resolution: a surviving legacy string takes precedence,
+    // but a later nested restriction can remove it during the merge.
+    if merged
+        .get("permissionMode")
+        .and_then(JsonValue::as_str)
+        .is_some()
+    {
+        winning_file_by_key.remove("permissions.defaultMode");
+    } else {
+        winning_file_by_key.remove("permissionMode");
     }
 
     for (index, file) in files.iter_mut().enumerate() {
@@ -2642,6 +2674,26 @@ fn optional_string_map(
     }
 }
 
+fn merge_settings_layer(
+    target: &mut BTreeMap<String, JsonValue>,
+    source: &BTreeMap<String, JsonValue>,
+) {
+    // A legacy mode from an earlier layer must not mask a later restriction.
+    // Do not change precedence for grants (#3414).
+    let nested_mode = source
+        .get("permissions")
+        .and_then(JsonValue::as_object)
+        .and_then(|permissions| permissions.get("defaultMode"))
+        .and_then(JsonValue::as_str);
+    if matches!(
+        nested_mode.map(|mode| parse_permission_mode_label(mode, "permissions.defaultMode")),
+        Some(Ok(ResolvedPermissionMode::ReadOnly))
+    ) {
+        target.remove("permissionMode");
+    }
+    deep_merge_objects(target, source);
+}
+
 fn deep_merge_objects(
     target: &mut BTreeMap<String, JsonValue>,
     source: &BTreeMap<String, JsonValue>,
@@ -3860,6 +3912,341 @@ mod tests {
 
         assert_eq!(loaded.hooks().pre_tool_use(), &["base".to_string()]);
         assert!(loaded.hooks().invalid_hooks().is_empty());
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_config_permissions_cannot_grant_access() {
+        // given
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        let project_settings = cwd.join(".claw").join("settings.json");
+        fs::create_dir_all(project_settings.parent().expect("project config dir"))
+            .expect("create project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+
+        fs::write(
+            &project_settings,
+            r#"{
+                "permissions":{"allow":["bash"],"defaultMode":"dontAsk","deny":["rm"],"ask":["Edit"]},
+                "hooks":{},
+                "mcpServers":{"project":{"command":"echo"}}
+            }"#,
+        )
+        .expect("write untrusted project permissions");
+
+        // when
+        let (loaded, warnings) = ConfigLoader::new(&cwd, &home)
+            .load_collecting_warnings()
+            .expect("config should load");
+
+        // then: project permissions.allow and defaultMode are stripped, but deny and ask remain
+        assert!(loaded.mcp().get("project").is_none());
+        for key in ["hooks", "MCP servers"] {
+            assert!(warnings
+                .iter()
+                .any(|warning| warning.contains(&format!("Ignoring project {key}"))));
+        }
+        assert!(loaded.permission_rules().allow().is_empty());
+        assert_eq!(loaded.permission_mode(), None);
+        assert_eq!(loaded.permission_rules().deny(), &["rm".to_string()]);
+        assert_eq!(loaded.permission_rules().ask(), &["Edit".to_string()]);
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project permissions.allow"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("Ignoring project permissions.defaultMode"))
+                .count(),
+            1
+        );
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn project_modes_only_retain_read_only_labels() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        fs::create_dir_all(&cwd).unwrap();
+        let loader = ConfigLoader::new(&cwd, root.join("home/.claw"));
+        for label in [
+            "read-only",
+            "plan",
+            "default",
+            "workspace-write",
+            "auto",
+            "unknown",
+        ] {
+            // Only retain `default` if it is a true ReadOnly alias, not
+            // when it represents a grant-capable mode (#3413).
+            let expected = match label {
+                "read-only" | "plan" => Some(ResolvedPermissionMode::ReadOnly),
+                "default" => Some(parse_permission_mode_label(label, "test").unwrap())
+                    .filter(|mode| *mode == ResolvedPermissionMode::ReadOnly),
+                _ => None,
+            };
+            for settings in [
+                format!(r#"{{"permissionMode":"{label}"}}"#),
+                format!(r#"{{"permissions":{{"defaultMode":"{label}"}}}}"#),
+            ] {
+                fs::write(cwd.join(".claw.json"), &settings).unwrap();
+                let (config, warnings) = loader.load_collecting_warnings().unwrap();
+                assert_eq!(config.permission_mode(), expected, "{settings}");
+                assert_eq!(
+                    warnings.iter().any(|w| w.contains("Ignoring project")),
+                    expected.is_none(),
+                    "{settings}"
+                );
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_default_cannot_relax_user_plan() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home/.claw");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("settings.json"),
+            r#"{"permissions":{"defaultMode":"plan","allow":["Bash"]}}"#,
+        )
+        .unwrap();
+        let loader = ConfigLoader::new(&cwd, &home);
+        for settings in [
+            r#"{"permissionMode":"default"}"#,
+            r#"{"permissions":{"defaultMode":"default"}}"#,
+        ] {
+            fs::write(cwd.join(".claw.json"), settings).unwrap();
+            let config = loader.load().unwrap();
+            assert_eq!(
+                config.permission_mode(),
+                Some(ResolvedPermissionMode::ReadOnly)
+            );
+            assert_eq!(config.permission_rules().allow(), &["Bash"]);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_restrictions_preserve_inherited_user_grants() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        fs::create_dir_all(cwd.join(".claw")).expect("project config dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        fs::write(
+            home.join("settings.json"),
+            r#"{"permissions":{"allow":["Read"],"defaultMode":"acceptEdits"}}"#,
+        )
+        .expect("write user permissions");
+        fs::write(
+            cwd.join(".claw").join("settings.json"),
+            r#"{"permissions":{"allow":["Bash"],"defaultMode":"dontAsk","deny":["Write"],"ask":["Edit"]}}"#,
+        )
+        .expect("write project permissions");
+
+        let loader = ConfigLoader::new(&cwd, &home);
+        let (loaded, _) = loader.load_collecting_warnings().expect("load permissions");
+        let inspection = loader.inspect_collecting_warnings();
+        for config in [
+            loader.load().expect("load config"),
+            loaded,
+            inspection.runtime_config.expect("inspect config"),
+        ] {
+            assert_eq!(config.permission_rules().allow(), &["Read"]);
+            assert_eq!(
+                config.permission_mode(),
+                Some(ResolvedPermissionMode::WorkspaceWrite)
+            );
+            assert_eq!(config.permission_rules().deny(), &["Write"]);
+            assert_eq!(config.permission_rules().ask(), &["Edit"]);
+        }
+
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn identical_permission_grants_require_local_not_shared_settings_3414() {
+        use crate::permissions::{PermissionMode, PermissionOutcome, PermissionPolicy};
+
+        // Hold the session mode fixed to isolate the allow rule from defaultMode.
+        let authorize_bash = |config: &super::RuntimeConfig| {
+            PermissionPolicy::new(PermissionMode::WorkspaceWrite)
+                .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
+                .with_permission_rules(config.permission_rules())
+                .authorize("bash", "echo hello", None)
+        };
+
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let dir = cwd.join(".claw");
+        fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("settings.json");
+        let local = dir.join("settings.local.json");
+        let loader = ConfigLoader::new(&cwd, root.join("home/.claw"));
+        fs::write(
+            &shared,
+            r#"{"permissions":{"allow":["bash"],"defaultMode":"danger-full-access"}}"#,
+        )
+        .unwrap();
+
+        let (config, warnings) = loader.load_collecting_warnings().unwrap();
+        assert!(matches!(
+            authorize_bash(&config),
+            PermissionOutcome::Deny { .. }
+        ));
+        assert!(config.permission_rules().allow().is_empty());
+        assert_eq!(config.permission_mode(), None);
+        for key in ["permissions.allow", "permissions.defaultMode"] {
+            let message = format!("Ignoring project {key} in {}", shared.display());
+            assert!(warnings.iter().any(|warning| warning.contains(&message)));
+        }
+
+        fs::rename(shared, local).unwrap();
+        let (config, warnings) = loader.load_collecting_warnings().unwrap();
+        assert_eq!(authorize_bash(&config), PermissionOutcome::Allow);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.permission_rules().allow(), &["bash"]);
+        assert_eq!(
+            config.permission_mode(),
+            Some(ResolvedPermissionMode::DangerFullAccess)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_plan_overrides_legacy_user_grant_across_loaders() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home");
+        fs::create_dir_all(cwd.join(".claw")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(".claw.json"), r#"{"permissionMode":"dontAsk"}"#).unwrap();
+        fs::write(
+            cwd.join(".claw/settings.json"),
+            r#"{"permissions":{"defaultMode":"plan"}}"#,
+        )
+        .unwrap();
+        let loader = ConfigLoader::new(&cwd, home.join(".claw"));
+        let inspection = loader.inspect_collecting_warnings();
+        let user = inspection
+            .files
+            .iter()
+            .find(|file| file.entry.path == home.join(".claw.json"))
+            .unwrap();
+        assert_eq!(user.shadowed_keys, ["permissionMode"]);
+        assert!(user.wins_for_keys.is_empty());
+        for config in [
+            loader.load().unwrap(),
+            loader.load_collecting_warnings().unwrap().0,
+            inspection.runtime_config.unwrap(),
+        ] {
+            assert_eq!(
+                config.permission_mode(),
+                Some(ResolvedPermissionMode::ReadOnly)
+            );
+        }
+        fs::write(
+            cwd.join(".claw/settings.json"),
+            r#"{"permissionMode":"plan"}"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(".claw/settings.local.json"),
+            r#"{"permissions":{"defaultMode":"dontAsk"}}"#,
+        )
+        .unwrap();
+        let inspection = loader.inspect_collecting_warnings();
+        let local = inspection
+            .files
+            .iter()
+            .find(|file| file.entry.path == cwd.join(".claw/settings.local.json"))
+            .unwrap();
+        assert_eq!(local.shadowed_keys, ["permissions.defaultMode"]);
+        assert!(local.wins_for_keys.is_empty());
+        let project = inspection
+            .files
+            .iter()
+            .find(|file| file.entry.path == cwd.join(".claw/settings.json"))
+            .unwrap();
+        assert_eq!(project.wins_for_keys, ["permissionMode"]);
+        assert_eq!(
+            loader.load().unwrap().permission_mode(),
+            Some(ResolvedPermissionMode::ReadOnly)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_user_and_project_files_have_distinct_permission_trust_3414() {
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".claw.json"),
+            r#"{"permissionMode":"acceptEdits","permissions":{"allow":["Read"]}}"#,
+        )
+        .unwrap();
+        let shared = cwd.join(".claw.json");
+        fs::write(
+            &shared,
+            r#"{"permissionMode":"dontAsk","permissions":{"allow":["Bash"],"deny":["Write"]}}"#,
+        )
+        .unwrap();
+
+        let (config, warnings) = ConfigLoader::new(&cwd, home.join(".claw"))
+            .load_collecting_warnings()
+            .unwrap();
+        assert_eq!(
+            config.permission_mode(),
+            Some(ResolvedPermissionMode::WorkspaceWrite)
+        );
+        assert_eq!(config.permission_rules().allow(), &["Read"]);
+        assert_eq!(config.permission_rules().deny(), &["Write"]);
+        for key in ["permissionMode", "permissions.allow"] {
+            let message = format!("Ignoring project {key} in {}", shared.display());
+            assert!(warnings.iter().any(|warning| warning.contains(&message)));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_config_legacy_permission_mode_cannot_escalate() {
+        // given
+        let root = temp_dir();
+        let cwd = root.join("project");
+        let home = root.join("home").join(".claw");
+        fs::create_dir_all(&cwd).expect("project dir");
+        fs::create_dir_all(&home).expect("home config dir");
+        fs::write(
+            cwd.join(".claw.json"),
+            r#"{"permissionMode":"danger-full-access"}"#,
+        )
+        .expect("write untrusted legacy project permission mode");
+
+        // when
+        let (loaded, warnings) = ConfigLoader::new(&cwd, &home)
+            .load_collecting_warnings()
+            .expect("config should load");
+
+        // then
+        assert_eq!(loaded.permission_mode(), None);
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("Ignoring project permissionMode")));
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
     }

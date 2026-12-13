@@ -4267,9 +4267,12 @@ fn init_json_envelope_has_hint_and_already_initialized_783() {
     );
     assert_eq!(parsed["partial"], json!([]));
     let claw_json = fs::read_to_string(root.join(".claw.json")).expect("read .claw.json");
+    let config = run_claw(&root, &["config"], &[]);
+    assert!(config.status.success());
+    let warnings = String::from_utf8_lossy(&config.stderr);
     assert!(
-        claw_json.contains("\"defaultMode\": \"acceptEdits\""),
-        "init must not scaffold dontAsk in .claw.json: {claw_json}"
+        !warnings.contains("Ignoring project"),
+        "init must not scaffold ignored settings: {warnings}"
     );
     assert!(
         !claw_json.contains("dontAsk"),
