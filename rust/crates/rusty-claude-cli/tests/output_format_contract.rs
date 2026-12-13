@@ -3106,21 +3106,21 @@ fn output_format_flags_and_env_have_typed_contract_433() {
             "--output-format",
             "text",
             "--output-format",
-            "JSON",
+            "\r\nJSON\n",
             "status",
         ],
         &[],
     );
     assert!(repeated.status.success());
     let repeated_stderr = String::from_utf8_lossy(&repeated.stderr);
-    assert!(
-        repeated_stderr.contains("warning: --output-format specified multiple times"),
-        "repeated output-format should warn on stderr: {repeated_stderr}"
+    assert_eq!(
+        repeated_stderr.trim_end(),
+        "warning: --output-format specified multiple times; using last value 'JSON'"
     );
     let repeated_json = parse_json_stdout(&repeated, "repeated output-format status");
     assert_eq!(repeated_json["kind"], "status");
     assert_eq!(repeated_json["format_source"], "flag");
-    assert_eq!(repeated_json["format_raw"], "JSON");
+    assert_eq!(repeated_json["format_raw"], "\r\nJSON\n");
     assert_eq!(repeated_json["format_overridden"][0], "text");
 
     let repeated_text = run_claw(
