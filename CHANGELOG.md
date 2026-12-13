@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.46] - 2026-12-13
+
+### Security
+
+- Allow rules can no longer override read-only or plan mode (#3413)
+- The CLI ignores permission grants from untrusted project settings (#3415)
+
+### Fixed
+
+- `claw -v` now prints the local version, like `claw --version` (#3522)
+- `edit_file` now reports the replacement count and file sizes in bytes before and after editing (#3523)
+- The SDK now checks the client hello against the outgoing byte limit before connecting (#3524)
+
 ## [0.1.45] - 2026-12-13
 
 ### Fixed
