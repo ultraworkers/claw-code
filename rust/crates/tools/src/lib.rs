@@ -12367,6 +12367,12 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn remote_trigger_truncates_multibyte_char_at_boundary() {
+        // Client::new reads proxy settings. Serialize with the other HTTP tests
+        // so process environment changes cannot overlap client initialization.
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         // This test verifies that run_remote_trigger safely truncates a body
         // when a multibyte UTF-8 character spans the 8192-byte boundary.
         // Without the char_boundary check, &body[..8192] would panic.
