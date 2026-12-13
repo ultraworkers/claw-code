@@ -280,6 +280,26 @@ impl PolicyMode {
 }
 
 #[test]
+fn default_allows_user_granted_bash_without_prompt() {
+    for mode in [PolicyMode::Cli("default"), PolicyMode::User("default")] {
+        let case = ScenarioCase {
+            name: "bash_stdout_roundtrip",
+            permission_mode: mode.cli_mode(),
+            allowed_tools: Some("bash"),
+            stdin: None,
+            prepare: prepare_noop,
+            assert: |workspace, run| {
+                assert!(!run.stdout.contains("Permission approval required"));
+                assert_bash_stdout_roundtrip(workspace, run);
+            },
+            extra_env: None,
+            resume_session: None,
+        };
+        assert_user_policy(case, mode, &["bash", "REPL"]);
+    }
+}
+
+#[test]
 fn explicit_read_only_denies_user_allowed_bash_without_prompt() {
     assert_user_bash_denied(PolicyMode::Cli("read-only"));
 }
