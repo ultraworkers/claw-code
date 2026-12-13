@@ -506,7 +506,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides pagination and summary caps): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated (returned as one block from the first to the last selected line), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, start at `offset` (0-based, default 0) and read to the end unless capped by `limit`, `maxSummaryLines` or `maxSummaryBytes`.",
+            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides pagination and summary caps): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated ranges (only selected lines, once each in file order), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, start at `offset` (0-based, default 0) and read to the end unless capped by `limit`, `maxSummaryLines` or `maxSummaryBytes`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -11814,6 +11814,8 @@ printf 'pwsh:%s' "$1"
             ("2-4", "line2\nline3\nline4"),
             (":2-4", "line2\nline3\nline4"),
             (":2+3", "line2\nline3\nline4"),
+            (":2-3,5-5", "line2\nline3\nline5"),
+            ("5,2-3,3,99", "line2\nline3\nline5"),
             (":2", "line2\nline3\nline4\nline5"),
             (":raw", "line1\nline2\nline3\nline4\nline5"),
         ];
