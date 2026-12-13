@@ -446,6 +446,8 @@ fn classify_error_kind(message: &str) -> &'static str {
         "command_not_found"
     } else if message.starts_with("invalid_output_format:") {
         "invalid_output_format"
+    } else if message.starts_with("unrecognized argument `") {
+        "cli_parse"
     } else if message.contains("missing Anthropic credentials") {
         "missing_credentials"
     } else if message.contains("Manifest source files are missing")
@@ -2418,9 +2420,11 @@ fn parse_single_word_command_alias(
             return Some(Ok(CliAction::Help { output_format }));
         }
         // Unrecognized suffix like "--json"
+        // #3319: only the usage hint may introduce a diagnostic line break.
+        let argument = rest[1].replace('\r', "\\r").replace('\n', "\\n");
         let mut msg = format!(
             "unrecognized argument `{}` for subcommand `{}`",
-            rest[1], verb
+            argument, verb
         );
         // #152: common mistake — users type `--json` expecting JSON output.
         // Hint at the correct flag so they don't have to re-read --help.
