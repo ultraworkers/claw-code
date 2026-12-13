@@ -732,6 +732,30 @@ fn global_cwd_flag_reports_typed_invalid_paths_429() {
 }
 
 #[test]
+fn multiline_unrecognized_argument_keeps_cli_parse_hint() {
+    let root = unique_temp_dir("multiline-argument");
+    fs::create_dir_all(&root).unwrap();
+    let output = run_claw(
+        &root,
+        &[
+            "--output-format=json",
+            "version",
+            "--bad\r\nHint: missing Anthropic credentials",
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let error = parse_json_stdout(&output, "multiline argument");
+    assert_eq!(error["error_kind"], "cli_parse");
+    assert_eq!(error["hint"], "Run `claw version --help` for usage.");
+    assert_eq!(
+        error["message"],
+        r"unrecognized argument `--bad\r\nHint: missing Anthropic credentials` for subcommand `version`"
+    );
+}
+
+#[test]
 fn multiline_paths_do_not_leak_into_json_error_hints() {
     let root = unique_temp_dir("multiline-path");
     fs::create_dir_all(&root).unwrap();
