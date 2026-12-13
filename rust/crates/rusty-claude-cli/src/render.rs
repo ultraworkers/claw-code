@@ -318,7 +318,8 @@ impl TerminalRenderer {
             Event::End(TagEnd::Paragraph) => output.push_str("\n\n"),
             Event::Start(Tag::BlockQuote(..)) => {
                 Self::ensure_newlines(output, 1);
-                self.start_quote(state, output);
+                state.quote += 1;
+                self.write_quote_marker(output);
             }
             Event::End(TagEnd::BlockQuote(..)) => {
                 state.quote = state.quote.saturating_sub(1);
@@ -328,8 +329,12 @@ impl TerminalRenderer {
                 state.heading_level = None;
                 output.push_str("\n\n");
             }
-            Event::End(TagEnd::Item) | Event::SoftBreak | Event::HardBreak => {
+            Event::End(TagEnd::Item) => state.append_raw(output, "\n"),
+            Event::SoftBreak | Event::HardBreak => {
                 state.append_raw(output, "\n");
+                if state.quote > 0 {
+                    self.write_quote_marker(output);
+                }
             }
             Event::Start(Tag::List(first_item)) => {
                 Self::ensure_newlines(output, 1);
@@ -474,8 +479,7 @@ impl TerminalRenderer {
         }
     }
 
-    fn start_quote(&self, state: &mut RenderState, output: &mut String) {
-        state.quote += 1;
+    fn write_quote_marker(&self, output: &mut String) {
         let _ = write!(output, "{}", "│ ".with(self.color_theme.quote));
     }
 
@@ -1085,6 +1089,20 @@ mod tests {
         assert!(plain_text.contains("2. second"));
         assert!(plain_text.contains("  • nested"));
         assert!(plain_text.contains("  • child"));
+    }
+
+    #[test]
+    fn preserves_blockquote_marker_across_soft_and_hard_breaks() {
+        let output = TerminalRenderer::new()
+            .render_markdown("> first\n> second  \n> third\n\noutside\nplain");
+        let plain = strip_ansi(&output);
+        assert_eq!(
+            plain
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            ["│ first", "│ second", "│ third", "outside", "plain"]
+        );
     }
 
     #[test]
