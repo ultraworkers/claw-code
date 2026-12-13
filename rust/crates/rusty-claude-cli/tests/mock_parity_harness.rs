@@ -250,29 +250,54 @@ fn clean_env_cli_reaches_mock_anthropic_service_across_scripted_parity_scenarios
 
 #[test]
 fn explicit_default_requires_a_matching_user_grant_for_write() {
-    assert_user_write_policy(Some("default"), &["write_file"], true);
-    assert_user_write_policy(Some("default"), &["read_file"], false);
+    assert_user_write_policy(PolicyMode::Cli("default"), &["write_file"], true);
+    assert_user_write_policy(PolicyMode::Cli("default"), &["read_file"], false);
+}
+
+#[test]
+fn user_default_mode_preserves_grants_but_read_only_and_plan_do_not() {
+    assert_user_write_policy(PolicyMode::User("default"), &["write_file"], true);
+    assert_user_write_policy(PolicyMode::User("default"), &["read_file"], false);
+    for label in ["read-only", "plan"] {
+        assert_user_write_policy(PolicyMode::User(label), &["write_file"], false);
+        assert_user_bash_denied(PolicyMode::User(label));
+    }
+}
+
+enum PolicyMode {
+    Cli(&'static str),
+    User(&'static str),
+    ProjectPlan,
+}
+
+impl PolicyMode {
+    fn cli_mode(&self) -> Option<&'static str> {
+        match self {
+            Self::Cli(label) => Some(label),
+            _ => None,
+        }
+    }
 }
 
 #[test]
 fn explicit_read_only_denies_user_allowed_bash_without_prompt() {
-    assert_user_bash_denied(Some("read-only"));
+    assert_user_bash_denied(PolicyMode::Cli("read-only"));
 }
 
 #[test]
 fn explicit_plan_denies_user_allowed_bash_without_prompt() {
-    assert_user_bash_denied(Some("plan"));
+    assert_user_bash_denied(PolicyMode::Cli("plan"));
 }
 
 #[test]
 fn project_plan_denies_user_allowed_bash_without_cli_override() {
-    assert_user_bash_denied(None);
+    assert_user_bash_denied(PolicyMode::ProjectPlan);
 }
 
-fn assert_user_bash_denied(cli_mode: Option<&'static str>) {
+fn assert_user_bash_denied(mode: PolicyMode) {
     let case = ScenarioCase {
         name: "bash_permission_prompt_denied",
-        permission_mode: cli_mode,
+        permission_mode: mode.cli_mode(),
         allowed_tools: Some("bash"),
         stdin: None,
         prepare: prepare_noop,
@@ -283,32 +308,32 @@ fn assert_user_bash_denied(cli_mode: Option<&'static str>) {
         extra_env: None,
         resume_session: None,
     };
-    assert_user_policy(case, &["bash", "REPL"]);
+    assert_user_policy(case, mode, &["bash", "REPL"]);
 }
 
 #[test]
 fn explicit_read_only_denies_user_allowed_write() {
-    assert_user_write_policy(Some("read-only"), &["write_file"], false);
+    assert_user_write_policy(PolicyMode::Cli("read-only"), &["write_file"], false);
 }
 
 #[test]
 fn explicit_plan_denies_user_allowed_write() {
-    assert_user_write_policy(Some("plan"), &["write_file"], false);
+    assert_user_write_policy(PolicyMode::Cli("plan"), &["write_file"], false);
 }
 
 #[test]
 fn project_plan_denies_user_allowed_write_without_cli_override() {
-    assert_user_write_policy(None, &["write_file"], false);
+    assert_user_write_policy(PolicyMode::ProjectPlan, &["write_file"], false);
 }
 
-fn assert_user_write_policy(cli_mode: Option<&'static str>, allow: &[&str], expect_write: bool) {
+fn assert_user_write_policy(mode: PolicyMode, allow: &[&str], expect_write: bool) {
     let case = ScenarioCase {
         name: if expect_write {
             "write_file_allowed"
         } else {
             "write_file_denied"
         },
-        permission_mode: cli_mode,
+        permission_mode: mode.cli_mode(),
         allowed_tools: Some("write_file"),
         stdin: None,
         prepare: prepare_noop,
@@ -320,28 +345,32 @@ fn assert_user_write_policy(cli_mode: Option<&'static str>, allow: &[&str], expe
         extra_env: None,
         resume_session: None,
     };
-    assert_user_policy(case, allow);
+    assert_user_policy(case, mode, allow);
 }
 
-fn assert_user_policy(case: ScenarioCase, allow: &[&str]) {
-    let cli_mode = case.permission_mode;
+fn assert_user_policy(case: ScenarioCase, mode: PolicyMode, allow: &[&str]) {
+    let (user_mode, effective_mode) = match mode {
+        PolicyMode::Cli(label) => ("danger-full-access", label),
+        PolicyMode::User(label) => (label, label),
+        PolicyMode::ProjectPlan => ("danger-full-access", "plan"),
+    };
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should build");
     let server = runtime
         .block_on(MockAnthropicService::spawn())
         .expect("mock service should start");
-    let mut workspace = HarnessWorkspace::new(unique_temp_dir(cli_mode.unwrap_or("project-plan")));
+    let mut workspace = HarnessWorkspace::new(unique_temp_dir(effective_mode));
     // User .claw.json is resolved relative to the parent of CLAW_CONFIG_HOME.
     workspace.config_home = workspace.home.join(".claw");
     workspace.create().expect("workspace should exist");
     fs::write(
         workspace.home.join(".claw.json"),
         serde_json::json!({
-            "permissions": {"defaultMode": "danger-full-access", "allow": allow}
+            "permissions": {"defaultMode": user_mode, "allow": allow}
         })
         .to_string(),
     )
     .expect("write user settings");
-    if cli_mode.is_none() {
+    if matches!(mode, PolicyMode::ProjectPlan) {
         fs::create_dir_all(workspace.root.join(".claw")).expect("create project config");
         fs::write(
             workspace.root.join(".claw/settings.local.json"),
@@ -351,7 +380,7 @@ fn assert_user_policy(case: ScenarioCase, allow: &[&str]) {
     }
     let run = run_case(case, &workspace, &server.base_url());
     (case.assert)(&workspace, &run);
-    if cli_mode != Some("default") {
+    if effective_mode != "default" {
         assert!(!run.stdout.contains("Permission approval required"));
         assert!(run.response["tool_results"][0]["output"]
             .as_str()
