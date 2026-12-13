@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.45] - 2026-12-13
+
+### Fixed
+
+- `claw-analog doctor` now excludes credentials, query strings, and fragments from the host it pings (#3515)
+- The CLI now preserves dots in branch names read from `git status`, such as `release/1.2.3` (#3516)
+- `read_file` now reports whether a byte or line limit shortened a summary in `file.truncatedBy` (#3517)
+
 ## [0.1.44] - 2026-12-13
 
 ### Fixed
