@@ -340,7 +340,10 @@ where
         feature_config: &RuntimeFeatureConfig,
     ) -> Self {
         let usage_tracker = UsageTracker::from_session(&session);
-        let hook_runner = if permission_policy.active_mode() == PermissionMode::ReadOnly {
+        let hook_runner = if matches!(
+            permission_policy.active_mode(),
+            PermissionMode::Default | PermissionMode::ReadOnly
+        ) {
             HookRunner::default()
         } else {
             HookRunner::from_feature_config(feature_config)

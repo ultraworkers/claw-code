@@ -1039,7 +1039,7 @@ fn system_prompt(
     };
     let git_blurb = ", `git_diff`, `git_log` (read-only git context)";
     let base = match mode {
-        PermissionMode::ReadOnly => format!(
+        PermissionMode::Default | PermissionMode::ReadOnly => format!(
             "You are a read-only coding assistant. Workspace root: {root_s}. \
              Tools: `read_file`, `list_dir`, `glob_workspace`, `grep_workspace` / `grep_search` (literal substring){git_blurb}{rag_blurb}. Paths relative; use `/`; no `..`."
         ),

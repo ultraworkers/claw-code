@@ -10,6 +10,8 @@ use crate::config::RuntimePermissionRuleConfig;
 /// for why ordering is a named function here rather than declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionMode {
+    /// Explicit `default` label: read-only baseline plus matching allow rules.
+    Default,
     ReadOnly,
     WorkspaceWrite,
     DangerFullAccess,
@@ -21,6 +23,7 @@ impl PermissionMode {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Default => "default",
             Self::ReadOnly => "read-only",
             Self::WorkspaceWrite => "workspace-write",
             Self::DangerFullAccess => "danger-full-access",
@@ -48,7 +51,7 @@ impl PermissionMode {
     #[must_use]
     pub const fn privilege_rank(self) -> u8 {
         match self {
-            Self::ReadOnly => 0,
+            Self::Default | Self::ReadOnly => 0,
             Self::WorkspaceWrite => 1,
             Self::DangerFullAccess => 2,
             Self::Prompt => 3,
@@ -70,7 +73,7 @@ impl PermissionMode {
         match self {
             Self::Allow => true,
             Self::Prompt => false,
-            Self::ReadOnly | Self::WorkspaceWrite | Self::DangerFullAccess => {
+            Self::Default | Self::ReadOnly | Self::WorkspaceWrite | Self::DangerFullAccess => {
                 self.privilege_rank() >= required.privilege_rank()
             }
         }
@@ -260,8 +263,13 @@ impl PermissionPolicy {
 
         let current_mode = self.active_mode();
         let required_mode = self.required_mode_for(tool_name);
-        let ask_rule = Self::find_matching_rule(&self.ask_rules, tool_name, input);
-        let allow_rule = Self::find_matching_rule(&self.allow_rules, tool_name, input);
+        let deny_mode = || PermissionOutcome::Deny {
+            reason: format!(
+                "tool '{tool_name}' requires {} permission; current mode is {}",
+                required_mode.as_str(),
+                current_mode.as_str()
+            ),
+        };
 
         match context.override_decision() {
             Some(PermissionOverride::Deny) => {
@@ -271,6 +279,13 @@ impl PermissionPolicy {
                         ToOwned::to_owned,
                     ),
                 };
+            }
+            // Enforce plan/read-only before any hook or rule can prompt
+            // for escalation. Explicit default still honors grants.
+            _ if current_mode == PermissionMode::ReadOnly
+                && !current_mode.covers(required_mode) =>
+            {
+                return deny_mode();
             }
             Some(PermissionOverride::Ask) => {
                 let reason = context.override_reason().map_or_else(
@@ -294,7 +309,7 @@ impl PermissionPolicy {
             Some(PermissionOverride::Allow) | None => {}
         }
 
-        if let Some(rule) = ask_rule {
+        if let Some(rule) = Self::find_matching_rule(&self.ask_rules, tool_name, input) {
             let reason = format!(
                 "tool '{tool_name}' requires approval due to ask rule '{}'",
                 rule.raw
@@ -309,10 +324,9 @@ impl PermissionPolicy {
             );
         }
 
-        // The ladder, in one place. An `allow` rule is an explicit grant for
-        // this tool and outranks the mode; otherwise the mode decides through
-        // [`PermissionMode::covers`].
-        if allow_rule.is_some() || current_mode.covers(required_mode) {
+        if current_mode.covers(required_mode)
+            || Self::find_matching_rule(&self.allow_rules, tool_name, input).is_some()
+        {
             return PermissionOutcome::Allow;
         }
 
@@ -335,13 +349,7 @@ impl PermissionPolicy {
             );
         }
 
-        PermissionOutcome::Deny {
-            reason: format!(
-                "tool '{tool_name}' requires {} permission; current mode is {}",
-                required_mode.as_str(),
-                current_mode.as_str()
-            ),
-        }
+        deny_mode()
     }
 
     fn prompt_or_deny(
@@ -748,13 +756,15 @@ mod tests {
 
     #[test]
     fn applies_rule_based_denials_and_allows() {
+        // Test allow/deny rules in a higher permission mode where they can take effect.
+        // read-only is a ceiling, so allow rules cannot lift it, but deny rules still work.
         let rules = RuntimePermissionRuleConfig::new(
             vec!["bash(git:*)".to_string()],
             vec!["bash(rm -rf:*)".to_string()],
             Vec::new(),
             Vec::new(),
         );
-        let policy = PermissionPolicy::new(PermissionMode::ReadOnly)
+        let policy = PermissionPolicy::new(PermissionMode::WorkspaceWrite)
             .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
             .with_permission_rules(&rules);
 
@@ -764,7 +774,7 @@ mod tests {
         );
         assert!(matches!(
             policy.authorize("bash", r#"{"command":"rm -rf /tmp/x"}"#, None),
-            PermissionOutcome::Deny { reason } if reason.contains("denied by rule")
+            PermissionOutcome::Deny { ref reason } if reason.contains("denied by rule")
         ));
     }
 
@@ -828,7 +838,7 @@ mod tests {
             vec!["bash(git:*)".to_string()],
             Vec::new(),
         );
-        let policy = PermissionPolicy::new(PermissionMode::ReadOnly)
+        let policy = PermissionPolicy::new(PermissionMode::Default)
             .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
             .with_permission_rules(&rules);
         let context = PermissionContext::new(
@@ -849,6 +859,40 @@ mod tests {
 
         assert_eq!(outcome, PermissionOutcome::Allow);
         assert_eq!(prompter.seen.len(), 1);
+    }
+
+    #[test]
+    fn read_only_blocks_escalation_before_rule_or_hook_prompts() {
+        let rules = RuntimePermissionRuleConfig::new(
+            vec!["write_file(*)".to_string()],
+            Vec::new(),
+            vec!["write_file(*)".to_string()],
+            Vec::new(),
+        );
+        let policy = PermissionPolicy::new(PermissionMode::ReadOnly)
+            .with_tool_requirement("write_file", PermissionMode::WorkspaceWrite)
+            .with_permission_rules(&rules);
+        let mut prompter = RecordingPrompter {
+            seen: Vec::new(),
+            allow: true,
+        };
+        for decision in [
+            None,
+            Some(PermissionOverride::Allow),
+            Some(PermissionOverride::Ask),
+        ] {
+            let outcome = policy.authorize_with_context(
+                "write_file",
+                r#"{"path":"test.txt"}"#,
+                &PermissionContext::new(decision, None),
+                Some(&mut prompter),
+            );
+            assert!(matches!(
+                outcome,
+                PermissionOutcome::Deny { reason } if reason.contains("read-only")
+            ));
+        }
+        assert!(prompter.seen.is_empty());
     }
 
     #[test]
@@ -888,6 +932,163 @@ mod tests {
         assert_eq!(
             prompter.seen[0].reason.as_deref(),
             Some("hook requested confirmation")
+        );
+    }
+
+    #[test]
+    fn read_only_ceiling_deny_allow_rule_for_workspace_write_tool() {
+        let rules = RuntimePermissionRuleConfig::new(
+            vec!["write_file(*)".to_string()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let policy = PermissionPolicy::new(PermissionMode::ReadOnly)
+            .with_tool_requirement("write_file", PermissionMode::WorkspaceWrite)
+            .with_permission_rules(&rules);
+
+        let outcome = policy.authorize("write_file", r#"{"path":"test.txt","content":"x"}"#, None);
+
+        assert!(
+            matches!(
+                outcome,
+                PermissionOutcome::Deny { ref reason } if reason.contains("read-only")
+            ),
+            "allow rule should not lift read-only mode: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn read_only_ceiling_deny_allow_rule_for_edit_file() {
+        let rules = RuntimePermissionRuleConfig::new(
+            vec!["edit_file(*)".to_string()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let policy = PermissionPolicy::new(PermissionMode::ReadOnly)
+            .with_tool_requirement("edit_file", PermissionMode::WorkspaceWrite)
+            .with_permission_rules(&rules);
+
+        let outcome = policy.authorize(
+            "edit_file",
+            r#"{"path":"test.txt","old_string":"a","new_string":"b"}"#,
+            None,
+        );
+
+        assert!(
+            matches!(
+                outcome,
+                PermissionOutcome::Deny { ref reason } if reason.contains("read-only")
+            ),
+            "allow rule should not lift read-only mode: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn read_only_ceiling_deny_allow_rule_for_danger_full_access_tool() {
+        let rules = RuntimePermissionRuleConfig::new(
+            vec!["bash(git:*)".to_string()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let policy = PermissionPolicy::new(PermissionMode::ReadOnly)
+            .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
+            .with_permission_rules(&rules);
+
+        let outcome = policy.authorize("bash", r#"{"command":"git status"}"#, None);
+
+        assert!(
+            matches!(
+                outcome,
+                PermissionOutcome::Deny { ref reason } if reason.contains("read-only")
+            ),
+            "allow rule should not lift read-only mode: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn default_mode_allows_only_reads_and_matching_grants() {
+        let rules = RuntimePermissionRuleConfig::new(
+            vec!["write_file(*)".to_string(), "bash(git:*)".to_string()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let policy = PermissionPolicy::new(PermissionMode::Default)
+            .with_tool_requirement("read_file", PermissionMode::ReadOnly)
+            .with_tool_requirement("write_file", PermissionMode::WorkspaceWrite)
+            .with_tool_requirement("edit_file", PermissionMode::WorkspaceWrite)
+            .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
+            .with_permission_rules(&rules);
+
+        for tool in ["read_file", "write_file"] {
+            assert_eq!(
+                policy.authorize(tool, r#"{"path":"test.txt"}"#, None),
+                PermissionOutcome::Allow
+            );
+        }
+        assert_eq!(
+            policy.authorize("bash", r#"{"command":"git status"}"#, None),
+            PermissionOutcome::Allow
+        );
+        assert!(matches!(
+            policy.authorize("edit_file", r#"{"path":"test.txt"}"#, None),
+            PermissionOutcome::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.authorize("bash", r#"{"command":"pwd"}"#, None),
+            PermissionOutcome::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn hook_allow_should_not_lift_read_only_ceiling() {
+        let rules = RuntimePermissionRuleConfig::new(vec![], vec![], vec![], vec![]);
+        let policy = PermissionPolicy::new(PermissionMode::ReadOnly)
+            .with_tool_requirement("write_file", PermissionMode::WorkspaceWrite)
+            .with_permission_rules(&rules);
+        let context = PermissionContext::new(
+            Some(PermissionOverride::Allow),
+            Some("hook approved".to_string()),
+        );
+
+        let outcome = policy.authorize_with_context(
+            "write_file",
+            r#"{"path":"test.txt","content":"x"}"#,
+            &context,
+            None,
+        );
+
+        assert!(
+            matches!(
+                outcome,
+                PermissionOutcome::Deny { ref reason } if reason.contains("read-only")
+            ),
+            "hook allow should not lift read-only ceiling: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn allow_rule_still_works_in_workspace_write_mode() {
+        // Confirm that allow rules still work correctly in higher permission modes
+        let rules = RuntimePermissionRuleConfig::new(
+            vec!["bash(git:*)".to_string()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let policy = PermissionPolicy::new(PermissionMode::WorkspaceWrite)
+            .with_tool_requirement("bash", PermissionMode::DangerFullAccess)
+            .with_permission_rules(&rules);
+
+        let outcome = policy.authorize("bash", r#"{"command":"git status"}"#, None);
+
+        assert_eq!(
+            outcome,
+            PermissionOutcome::Allow,
+            "allow rule should still work in workspace-write mode"
         );
     }
 }

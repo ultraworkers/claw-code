@@ -211,7 +211,8 @@ Global workspace override flags: `--cwd PATH`, `-C PATH`, and `--directory PATH`
 
 Supported permission modes (default: `workspace-write`):
 
-- `read-only` allows inspection-only local tools such as file reads, glob/grep searches, local skills, and status-style reporting. It does not allow workspace mutation, network-fetch/search tools, or arbitrary command execution.
+- The explicit label `default` starts with read-only access but honors matching `permissions.allow` rules for higher-level tools. Omitting the mode still defaults to `workspace-write`. Use `plan` or `read-only` to enforce the ceiling.
+- `read-only` allows inspection-only local tools such as file reads, glob/grep searches, local skills, and status-style reporting. It does not allow workspace mutation, network-fetch/search tools, or arbitrary command execution. `read-only` is a ceiling: even if an allow rule is configured, it cannot grant access to tools requiring higher permissions.
 - `workspace-write` is the safe default. It allows reads plus direct file-editing tools inside the current workspace, including write/edit/notebook/config/plan-mode updates, while still gating network-fetch/search tools, arbitrary shell execution, subagent launches, REPL subprocesses, and other full-access tools behind an explicit escalation.
 - `danger-full-access` allows every registered tool requirement, including arbitrary command execution, web fetch/search, subagent launches, subprocess REPLs, and unrestricted tool access. Select it only with an explicit `--permission-mode danger-full-access`, `--dangerously-skip-permissions`, `--skip-permissions`, env, or config opt-in.
 
