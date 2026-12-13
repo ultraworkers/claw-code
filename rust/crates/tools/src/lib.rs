@@ -2637,6 +2637,7 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
             let end = file.content.floor_char_boundary(bytes.get());
             let next_is_newline = file.content[end..].starts_with('\n');
             file.content.truncate(end);
+            file.truncated_by = Some("bytes".into());
             file.num_lines = file.content.lines().count();
             // A final line is complete even when its separator didn't fit.
             let partial =
@@ -2651,9 +2652,10 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
     }
     // Only a summary budget that shortened the requested page needs a recovery hint.
     if input.selector.is_none() && limit != input.limit {
-        let file = &output.file;
+        let file = &mut output.file;
         let end = file.start_line - 1 + file.num_lines;
         if end < file.total_lines {
+            file.truncated_by = Some("lines".into());
             output.truncation_footer = Some(format!(
                 "[Showing lines {}-{end} of {}; re-read with selector \":{}\" to continue]",
                 file.start_line,
@@ -11733,8 +11735,10 @@ printf 'pwsh:%s' "$1"
             assert_eq!(output["file"]["numLines"], lines);
             assert_eq!(output["file"]["totalLines"], 4);
             if resume == 0 {
+                assert!(output["file"].get("truncatedBy").unwrap().is_null());
                 assert!(output.get("truncationFooter").is_none());
             } else {
+                assert_eq!(output["file"]["truncatedBy"], "bytes");
                 assert!(output["truncationFooter"]
                     .as_str()
                     .unwrap()
@@ -11775,6 +11779,10 @@ printf 'pwsh:%s' "$1"
             (Some(1), 1, None),
         ] {
             let output = read(1, limit);
+            assert_eq!(
+                output["file"].get("truncatedBy"),
+                Some(&json!(hint.map(|_| "lines")))
+            );
             assert_eq!(output["truncationFooter"].as_str(), hint);
             assert_eq!(
                 output["file"]["content"],
@@ -11830,6 +11838,7 @@ printf 'pwsh:%s' "$1"
             let output: serde_json::Value =
                 serde_json::from_str(&result.expect(selector)).expect("json");
             assert_eq!(output["file"]["content"], expected, "{selector}");
+            assert!(output["file"].get("truncatedBy").unwrap().is_null());
             assert!(output.get("truncationFooter").is_none(), "{selector}");
         }
         assert!(invalid.iter().all(Result::is_err));
