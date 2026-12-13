@@ -294,6 +294,7 @@ const CLI_OPTION_SUGGESTIONS: &[&str] = &[
     "-h",
     "--version",
     "-V",
+    "-v",
     "--model",
     "--output-format",
     "--permission-mode",
@@ -875,6 +876,7 @@ fn global_flag_without_value(flag: &str) -> bool {
             | "-h"
             | "--version"
             | "-V"
+            | "-v"
             | "--dangerously-skip-permissions"
             | "--skip-permissions"
             | "--compact"
@@ -1542,7 +1544,7 @@ fn parse_args(args: &[String]) -> Result<CliAction, String> {
                 wants_help = true;
                 index += 1;
             }
-            "--version" | "-V" => {
+            "--version" | "-V" | "-v" => {
                 wants_version = true;
                 index += 1;
             }
@@ -10624,7 +10626,7 @@ fn render_help_topic(topic: LocalHelpTopic) -> String {
             .to_string(),
         LocalHelpTopic::Version => "Version
   Usage            claw version [--output-format <format>]
-  Aliases          claw --version · claw -V
+  Aliases          claw --version · claw -V · claw -v
   Purpose          print the claw CLI version and build metadata
   Formats          text (default), json
   Related          claw doctor (full build/auth/config diagnostic)"
@@ -14976,7 +14978,7 @@ fn print_help_to(out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "                              Examples: read, glob, web_fetch, WebFetch; status JSON exposes aliases")?;
     writeln!(
         out,
-        "  --version, -V              Print version and build information locally"
+        "  --version, -V, -v          Print version and build information locally"
     )?;
     writeln!(out)?;
     writeln!(out, "Interactive slash commands:")?;
@@ -15930,18 +15932,15 @@ mod tests {
 
     #[test]
     fn parses_version_flags_without_initializing_prompt_mode() {
-        assert_eq!(
-            parse_args(&["--version".to_string()]).expect("args should parse"),
-            CliAction::Version {
-                output_format: CliOutputFormat::Text,
-            }
-        );
-        assert_eq!(
-            parse_args(&["-V".to_string()]).expect("args should parse"),
-            CliAction::Version {
-                output_format: CliOutputFormat::Text,
-            }
-        );
+        for flag in ["--version", "-V", "-v"] {
+            assert_eq!(
+                parse_args(&[flag.to_string()]).expect("args should parse"),
+                CliAction::Version {
+                    output_format: CliOutputFormat::Text,
+                },
+                "{flag}"
+            );
+        }
     }
 
     #[test]
