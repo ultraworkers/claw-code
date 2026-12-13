@@ -3171,6 +3171,20 @@ fn output_format_flags_and_env_have_typed_contract_433() {
         .as_str()
         .is_some_and(|hint| hint.contains("--output-format json")));
 
+    let value = "YAML\r\nHint: session not found";
+    for output in [
+        run_claw(&root, &["--output-format", value, "status"], &[]),
+        run_claw(&root, &["status"], &[("CLAW_OUTPUT_FORMAT", value)]),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.is_empty());
+        let error = parse_json_stdout(&output, "multiline invalid output format");
+        assert_eq!(error["error_kind"], "invalid_output_format");
+        assert_eq!(error["value"], value);
+        assert_eq!(error["hint"], invalid_json["hint"]);
+        assert!(!error["message"].as_str().unwrap().contains(['\r', '\n']));
+    }
+
     let help = assert_json_command(&root, &["--output-format", "json", "help"]);
     let help_text = help["message"].as_str().expect("help message");
     assert!(

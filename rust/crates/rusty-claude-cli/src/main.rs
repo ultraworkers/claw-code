@@ -444,6 +444,8 @@ fn classify_error_kind(message: &str) -> &'static str {
         "unknown_slash_command"
     } else if message.starts_with("command_not_found:") {
         "command_not_found"
+    } else if message.starts_with("invalid_output_format:") {
+        "invalid_output_format"
     } else if message.contains("missing Anthropic credentials") {
         "missing_credentials"
     } else if message.contains("Manifest source files are missing")
@@ -481,8 +483,6 @@ fn classify_error_kind(message: &str) -> &'static str {
         "invalid_cwd"
     } else if message.starts_with("invalid_output_path:") {
         "invalid_output_path"
-    } else if message.starts_with("invalid_output_format:") {
-        "invalid_output_format"
     } else if message.starts_with("invalid_tool_name:") {
         "invalid_tool_name"
     } else if message.contains("unrecognized argument") || message.contains("unknown option") {
@@ -588,6 +588,14 @@ fn classify_error_kind(message: &str) -> &'static str {
 /// runbook prose from being stuffed into the `error` field that downstream
 /// parsers expect to be the short reason alone.
 fn split_error_hint(message: &str) -> (String, Option<String>) {
+    // #3319: line breaks inside a rejected format belong to the value, not the hint.
+    if let Some(value) = invalid_output_format_value(message) {
+        let display = value.replace('\r', "\\r").replace('\n', "\\n");
+        return (
+            format!("{INVALID_FORMAT_PREFIX}{display}"),
+            Some(INVALID_FORMAT_HINT.to_owned()),
+        );
+    }
     match message.split_once('\n') {
         Some((short, hint)) => (short.to_string(), Some(hint.trim().to_string())),
         None => (message.to_string(), None),
@@ -630,13 +638,17 @@ fn invalid_tool_name_details(message: &str) -> (Option<String>, Vec<String>, Val
     (tool_name, available, Value::Object(aliases))
 }
 
-fn invalid_output_format_value(message: &str) -> Option<String> {
+const INVALID_FORMAT_PREFIX: &str =
+    "invalid_output_format: unsupported value for --output-format: ";
+const INVALID_FORMAT_HINT: &str =
+    "Expected: text, json\nHint: Use --output-format text or --output-format json.";
+
+fn invalid_output_format_value(message: &str) -> Option<&str> {
     message
-        .strip_prefix("invalid_output_format: unsupported value for --output-format:")
-        .and_then(|rest| rest.lines().next())
-        .map(str::trim)
+        .strip_prefix(INVALID_FORMAT_PREFIX)?
+        .strip_suffix(INVALID_FORMAT_HINT)?
+        .strip_suffix('\n')
         .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
 }
 
 /// #781: derive a stable fallback hint from a classified error kind when the error
@@ -1487,7 +1499,7 @@ impl CliOutputFormat {
             value if value.eq_ignore_ascii_case("text") => Ok(Self::Text),
             value if value.eq_ignore_ascii_case("json") => Ok(Self::Json),
             other => Err(format!(
-                "invalid_output_format: unsupported value for --output-format: {other}\nExpected: text, json\nHint: Use --output-format text or --output-format json."
+                "{INVALID_FORMAT_PREFIX}{other}\n{INVALID_FORMAT_HINT}"
             )),
         }
     }
