@@ -107,11 +107,25 @@ fn parse_agent_spec(s: &str) -> Result<AgentSpec, String> {
     let mut model: Option<String> = None;
     let mut prompt: Option<String> = None;
 
-    for part in raw.split(',') {
-        let (k, v) = part
-            .split_once('=')
-            .ok_or_else(|| format!("invalid agent spec part {part:?} (expected k=v)"))?;
+    let mut parts = raw.split(',').peekable();
+    while let Some(part) = parts.next() {
+        let Some((k, v)) = part.split_once('=') else {
+            return Err(format!("invalid agent spec part {part:?} (expected k=v)"));
+        };
         let k = k.trim().to_ascii_lowercase();
+        if k == "prompt" {
+            // Trim only the outer whitespace of the complete prompt.
+            let mut text = v.trim_start().to_owned();
+            while let Some(next) = parts.next_if(|p| !p.contains('=')) {
+                text.push(',');
+                text.push_str(next);
+            }
+            text.truncate(text.trim_end().len());
+            if !text.is_empty() {
+                prompt = Some(text);
+            }
+            continue;
+        }
         let v = v.trim();
         if v.is_empty() {
             continue;
@@ -140,7 +154,6 @@ fn parse_agent_spec(s: &str) -> Result<AgentSpec, String> {
                 permission = Some(pm);
             }
             "model" => model = Some(v.to_string()),
-            "prompt" => prompt = Some(v.to_string()),
             other => return Err(format!("unknown agent spec key {other:?}")),
         }
     }
@@ -424,6 +437,28 @@ mod tests {
         let a = parse_agent_spec("audit").unwrap();
         assert_eq!(a.preset, Preset::Audit);
         assert_eq!(a.permission, PermissionMode::ReadOnly);
+    }
+
+    #[test]
+    fn agent_prompt_keeps_its_commas() {
+        let a = parse_agent_spec("name=review,preset=audit,prompt=Check auth, billing, and logs")
+            .unwrap();
+        assert_eq!(a.prompt.as_deref(), Some("Check auth, billing, and logs"));
+        assert_eq!(a.name, "review");
+
+        let b = parse_agent_spec("prompt=Explain a, then b,model=m1").unwrap();
+        assert_eq!(b.prompt.as_deref(), Some("Explain a, then b"));
+        assert_eq!(b.model.as_deref(), Some("m1"));
+
+        let c = parse_agent_spec("prompt=old,prompt=, a , b ,model=m2").unwrap();
+        assert_eq!(c.prompt.as_deref(), Some(", a , b"));
+        assert_eq!(c.model.as_deref(), Some("m2"));
+        let leading = parse_agent_spec("prompt=,first").unwrap();
+        assert_eq!(leading.prompt.as_deref(), Some(",first"));
+        assert!(parse_agent_spec("prompt=a,b,unknown=value").is_err());
+
+        // A part without "=" that does not follow a prompt is still an error.
+        assert!(parse_agent_spec("name=a,oops,preset=audit").is_err());
     }
 
     #[test]
