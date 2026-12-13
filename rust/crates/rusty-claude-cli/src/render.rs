@@ -10,6 +10,7 @@ use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
 use syntect::util::{as_24_bit_terminal_escaped, LinesWithEndings};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColorTheme {
@@ -986,7 +987,7 @@ fn line_closes_fence(line: &str, opener: FenceMarker) -> bool {
 }
 
 fn visible_width(input: &str) -> usize {
-    strip_ansi(input).chars().count()
+    strip_ansi(input).width()
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -1079,6 +1080,16 @@ mod tests {
         assert_eq!(lines[2], "│ alpha │ 1     │");
         assert_eq!(lines[3], "│ beta  │ 22    │");
         assert!(markdown_output.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn aligns_styled_table_cells_by_terminal_width() {
+        let output = TerminalRenderer::new()
+            .render_markdown("| X | Y |\n| --- | --- |\n| **東京** | é |\n| abc | z |");
+        assert_eq!(
+            strip_ansi(&output).trim(),
+            "│ X    │ Y │\n│──────┼───│\n│ 東京 │ é │\n│ abc  │ z │"
+        );
     }
 
     #[test]
