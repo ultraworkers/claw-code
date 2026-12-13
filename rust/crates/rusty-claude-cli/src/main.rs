@@ -6375,7 +6375,21 @@ fn parse_git_status_branch(status: Option<&str>) -> Option<String> {
     if line.starts_with("HEAD") {
         return Some("detached HEAD".to_string());
     }
-    let branch = line.split(['.', ' ']).next().unwrap_or_default().trim();
+    // A fresh repository reports "## No commits yet on <branch>" (older git:
+    // "## Initial commit on <branch>").
+    let line = line
+        .strip_prefix("No commits yet on ")
+        .or_else(|| line.strip_prefix("Initial commit on "))
+        .unwrap_or(line);
+    // The branch ends at "..." before the upstream, or at the space before a
+    // "[ahead N]" note. A single "." is part of the name, as in "release/v1.2".
+    let branch = line
+        .split_once("...")
+        .map_or(line, |(branch, _)| branch)
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .trim();
     if branch.is_empty() {
         None
     } else {
@@ -18959,6 +18973,26 @@ mod tests {
         assert_eq!(branch.as_deref(), Some("rcc/cli"));
         assert!(project_root.is_none());
         fs::remove_dir_all(temp_root).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn parses_branch_names_with_dots_from_status_snapshot() {
+        assert_eq!(
+            parse_git_status_branch(Some("## release/v1.2...origin/release/v1.2 [ahead 1]")),
+            Some("release/v1.2".to_string())
+        );
+        assert_eq!(
+            parse_git_status_branch(Some("## fix/v0.1.43")),
+            Some("fix/v0.1.43".to_string())
+        );
+        assert_eq!(
+            parse_git_status_branch(Some("## main...origin/main")),
+            Some("main".to_string())
+        );
+        assert_eq!(
+            parse_git_status_branch(Some("## No commits yet on feature/v2.0")),
+            Some("feature/v2.0".to_string())
+        );
     }
 
     #[test]
