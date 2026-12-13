@@ -452,11 +452,14 @@ fn parse_host_port(url: &str) -> Result<(String, u16), String> {
     } else {
         return Err("URL must start with http:// or https://".into());
     };
-    let host_part = rest
-        .split('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "missing host".to_string())?;
+    // The authority ends at the first `/`, `?` or `#`; credentials before an `@` are not the host.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_part = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if host_part.is_empty() {
+        return Err("missing host".into());
+    }
     let default_port = if scheme == "https" { 443 } else { 80 };
     // An IPv6 literal is bracketed, `[::1]` or `[::1]:8080`; the brackets are not part of the address.
     if let Some(inner) = host_part.strip_prefix('[') {
@@ -757,5 +760,31 @@ mod tests {
         );
         let (host, port) = parse_host_port("http://[::1]").unwrap();
         assert!((host.as_str(), port).to_socket_addrs().is_ok());
+    }
+
+    #[test]
+    fn ignores_userinfo_query_and_fragment_around_the_host() {
+        assert_eq!(
+            parse_host_port("http://user:secret@proxy.local:8080/v1").unwrap(),
+            ("proxy.local".into(), 8080)
+        );
+        assert_eq!(
+            parse_host_port("https://token@api.example.com").unwrap(),
+            ("api.example.com".into(), 443)
+        );
+        assert_eq!(
+            parse_host_port("http://127.0.0.1:8080?beta=1").unwrap(),
+            ("127.0.0.1".into(), 8080)
+        );
+        assert_eq!(
+            parse_host_port("http://localhost#frag").unwrap(),
+            ("localhost".into(), 80)
+        );
+        assert_eq!(
+            parse_host_port("http://u:p@[::1]:9000").unwrap(),
+            ("::1".into(), 9000)
+        );
+        assert!(parse_host_port("http://user@/v1").is_err());
+        assert!(parse_host_port("http://?x=1").is_err());
     }
 }
