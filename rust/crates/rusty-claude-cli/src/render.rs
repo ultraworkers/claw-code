@@ -5,7 +5,7 @@ use crossterm::cursor::{MoveToColumn, RestorePosition, SavePosition};
 use crossterm::style::{Color, Print, ResetColor, SetForegroundColor, Stylize};
 use crossterm::terminal::{Clear, ClearType};
 use crossterm::{execute, queue};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
@@ -122,8 +122,9 @@ enum ListKind {
     Ordered { next_index: u64 },
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct TableState {
+    alignments: Vec<Alignment>,
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
     current_row: Vec<String>,
@@ -151,7 +152,7 @@ impl TableState {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct RenderState {
     emphasis: usize,
     strong: usize,
@@ -416,9 +417,12 @@ impl TerminalRenderer {
                 );
                 state.append_raw(output, &rendered);
             }
-            Event::Start(Tag::Table(..)) => {
+            Event::Start(Tag::Table(alignments)) => {
                 Self::ensure_newlines(output, 1);
-                state.table = Some(TableState::default());
+                state.table = Some(TableState {
+                    alignments,
+                    ..TableState::default()
+                });
             }
             Event::End(TagEnd::Table) => {
                 if let Some(table) = state.table.take() {
@@ -562,7 +566,12 @@ impl TerminalRenderer {
 
         let mut output = String::new();
         if !table.headers.is_empty() {
-            output.push_str(&self.render_table_row(&table.headers, &widths, true));
+            output.push_str(&self.render_table_row(
+                &table.headers,
+                &widths,
+                &table.alignments,
+                true,
+            ));
             output.push('\n');
             output.push_str(&separator);
             if !table.rows.is_empty() {
@@ -571,7 +580,7 @@ impl TerminalRenderer {
         }
 
         for (index, row) in table.rows.iter().enumerate() {
-            output.push_str(&self.render_table_row(row, &widths, false));
+            output.push_str(&self.render_table_row(row, &widths, &table.alignments, false));
             if index + 1 < table.rows.len() {
                 output.push('\n');
             }
@@ -580,21 +589,32 @@ impl TerminalRenderer {
         output
     }
 
-    fn render_table_row(&self, row: &[String], widths: &[usize], is_header: bool) -> String {
+    fn render_table_row(
+        &self,
+        row: &[String],
+        widths: &[usize],
+        alignments: &[Alignment],
+        is_header: bool,
+    ) -> String {
         let border = format!("{}", "│".with(self.color_theme.table_border));
         let mut line = String::new();
         line.push_str(&border);
 
         for (index, width) in widths.iter().enumerate() {
             let cell = row.get(index).map_or("", String::as_str);
-            line.push(' ');
+            let padding = width.saturating_sub(visible_width(cell));
+            let left = match alignments.get(index) {
+                Some(Alignment::Right) => padding,
+                Some(Alignment::Center) => padding / 2,
+                _ => 0,
+            };
+            line.push_str(&" ".repeat(left + 1));
             if is_header {
                 let _ = write!(line, "{}", cell.bold().with(self.color_theme.heading));
             } else {
                 line.push_str(cell);
             }
-            let padding = width.saturating_sub(visible_width(cell));
-            line.push_str(&" ".repeat(padding + 1));
+            line.push_str(&" ".repeat(padding - left + 1));
             line.push_str(&border);
         }
 
@@ -1080,6 +1100,17 @@ mod tests {
         assert_eq!(lines[2], "│ alpha │ 1     │");
         assert_eq!(lines[3], "│ beta  │ 22    │");
         assert!(markdown_output.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn honors_markdown_column_alignment_in_headers_and_rows() {
+        let output = TerminalRenderer::new().render_markdown(
+            "| A | B | C |\n| :--- | :---: | ---: |\n| word | wide | 東京 |\n| x | **字** | 7 |",
+        );
+        assert_eq!(
+            strip_ansi(&output).trim(),
+            "│ A    │  B   │    C │\n│──────┼──────┼──────│\n│ word │ wide │ 東京 │\n│ x    │  字  │    7 │"
+        );
     }
 
     #[test]
