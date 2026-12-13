@@ -310,19 +310,38 @@ impl TerminalRenderer {
         code_language: &mut String,
         in_code_block: &mut bool,
     ) {
+        // Tight definitions can start with inline content instead of a paragraph.
+        // Wait for content: a definition may instead contain another block quote.
+        if state.quote > 0
+            && !*in_code_block
+            && state.table.is_none()
+            && (output.is_empty() || output.ends_with('\n'))
+            && matches!(
+                event,
+                Event::Text(_)
+                    | Event::Code(_)
+                    | Event::InlineHtml(_)
+                    | Event::InlineMath(_)
+                    | Event::DisplayMath(_)
+                    | Event::FootnoteReference(_)
+                    | Event::Start(Tag::Link { .. } | Tag::Image { .. })
+            )
+        {
+            self.write_quote_markers(output, state.quote);
+        }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 Self::ensure_newlines(output, 1);
                 Self::start_heading(state, level as u8, output);
+                self.write_quote_markers(output, state.quote);
             }
-            Event::Start(Tag::Paragraph) if state.quote > 0 && output.ends_with('\n') => {
-                self.write_quote_marker(output);
+            Event::End(TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition) => {
+                Self::ensure_newlines(output, 1);
             }
             Event::End(TagEnd::Paragraph) => output.push_str("\n\n"),
             Event::Start(Tag::BlockQuote(..)) => {
                 Self::ensure_newlines(output, 1);
                 state.quote += 1;
-                self.write_quote_marker(output);
             }
             Event::End(TagEnd::BlockQuote(..)) => {
                 state.quote = state.quote.saturating_sub(1);
@@ -335,9 +354,7 @@ impl TerminalRenderer {
             Event::End(TagEnd::Item) => state.append_raw(output, "\n"),
             Event::SoftBreak | Event::HardBreak => {
                 state.append_raw(output, "\n");
-                if state.quote > 0 {
-                    self.write_quote_marker(output);
-                }
+                self.write_quote_markers(output, state.quote);
             }
             Event::Start(Tag::List(first_item)) => {
                 Self::ensure_newlines(output, 1);
@@ -351,7 +368,10 @@ impl TerminalRenderer {
                 state.list_stack.pop();
                 output.push('\n');
             }
-            Event::Start(Tag::Item) => Self::start_item(state, output),
+            Event::Start(Tag::Item) => {
+                self.write_quote_markers(output, state.quote);
+                Self::start_item(state, output);
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 Self::ensure_newlines(output, 2);
                 *in_code_block = true;
@@ -360,10 +380,11 @@ impl TerminalRenderer {
                     CodeBlockKind::Fenced(lang) => lang.to_string(),
                 };
                 code_buffer.clear();
+                self.write_quote_markers(output, state.quote);
                 self.start_code_block(code_language, output);
             }
             Event::End(TagEnd::CodeBlock) => {
-                self.finish_code_block(code_buffer, code_language, output);
+                self.finish_code_block(code_buffer, code_language, output, state.quote);
                 *in_code_block = false;
                 code_language.clear();
                 code_buffer.clear();
@@ -379,14 +400,14 @@ impl TerminalRenderer {
             }
             Event::Rule => {
                 Self::ensure_newlines(output, 1);
+                self.write_quote_markers(output, state.quote);
                 output.push_str("---\n");
             }
             Event::Text(text) => {
                 self.push_text(text.as_ref(), state, output, code_buffer, *in_code_block);
             }
-            Event::Html(html) | Event::InlineHtml(html) => {
-                state.append_raw(output, &html);
-            }
+            Event::Html(html) => self.write_block_lines(output, &html, state.quote),
+            Event::InlineHtml(html) => state.append_raw(output, &html),
             Event::FootnoteReference(reference) => {
                 state.append_raw(output, &format!("[{reference}]"));
             }
@@ -434,7 +455,7 @@ impl TerminalRenderer {
             }
             Event::End(TagEnd::Table) => {
                 if let Some(table) = state.table.take() {
-                    output.push_str(&self.render_table(&table));
+                    self.write_block_lines(output, &self.render_table(&table), state.quote);
                     output.push_str("\n\n");
                 }
             }
@@ -482,8 +503,23 @@ impl TerminalRenderer {
         }
     }
 
-    fn write_quote_marker(&self, output: &mut String) {
-        let _ = write!(output, "{}", "│ ".with(self.color_theme.quote));
+    fn write_quote_markers(&self, output: &mut String, depth: usize) {
+        for _ in 0..depth {
+            let _ = write!(output, "{}", "│ ".with(self.color_theme.quote));
+        }
+    }
+
+    fn write_block_lines(&self, output: &mut String, text: &str, depth: usize) {
+        if depth == 0 {
+            output.push_str(text);
+            return;
+        }
+        for line in text.split_inclusive('\n') {
+            if output.is_empty() || output.ends_with('\n') {
+                self.write_quote_markers(output, depth);
+            }
+            output.push_str(line);
+        }
     }
 
     fn start_item(state: &mut RenderState, output: &mut String) {
@@ -516,13 +552,20 @@ impl TerminalRenderer {
         );
     }
 
-    fn finish_code_block(&self, code_buffer: &str, code_language: &str, output: &mut String) {
-        output.push_str(&self.highlight_code(code_buffer, code_language));
+    fn finish_code_block(
+        &self,
+        code_buffer: &str,
+        code_language: &str,
+        output: &mut String,
+        depth: usize,
+    ) {
+        let mut highlighted = self.highlight_code(code_buffer, code_language);
         let _ = write!(
-            output,
+            highlighted,
             "{}",
             "╰─".bold().with(self.color_theme.code_block_border)
         );
+        self.write_block_lines(output, &highlighted, depth);
         output.push_str("\n\n");
     }
 
@@ -1105,6 +1148,103 @@ mod tests {
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>(),
             ["│ first", "│ second", "│ third", "outside", "plain"]
+        );
+    }
+
+    #[test]
+    fn blockquote_heading_and_following_paragraph_keep_depth() {
+        let output = TerminalRenderer::new().render_markdown(">> # Title\n>> body");
+        assert_eq!(strip_ansi(&output).trim(), "│ │ Title\n\n│ │ body");
+    }
+
+    #[test]
+    fn blockquote_lists_prefix_each_item_once() {
+        let renderer = TerminalRenderer::new();
+        let tight = renderer.render_markdown("> - first\n> - second");
+        assert_eq!(strip_ansi(&tight).trim(), "│ • first\n│ • second");
+
+        let loose = renderer.render_markdown(">> 1. first\n>>\n>> 2. second");
+        assert_eq!(
+            strip_ansi(&loose)
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            ["│ │ 1. first", "│ │ 2. second"]
+        );
+    }
+
+    #[test]
+    fn blockquote_tight_definition_list_preserves_depth() {
+        let output = TerminalRenderer::new().render_markdown("> term\n> : definition");
+        assert_eq!(strip_ansi(&output), "│ term\n│ definition");
+    }
+
+    #[test]
+    fn nested_blockquote_tight_definition_list_preserves_depth() {
+        let output = TerminalRenderer::new().render_markdown(">> term\n>> : definition");
+        assert_eq!(strip_ansi(&output), "│ │ term\n│ │ definition");
+    }
+
+    #[test]
+    fn blockquote_definition_with_nested_quote_has_no_marker_only_line() {
+        let output = TerminalRenderer::new().render_markdown("> term\n> : > inner");
+        assert_eq!(strip_ansi(&output), "│ term\n│ │ inner");
+    }
+
+    #[test]
+    fn blockquote_html_prefixes_block_lines_but_not_inline_tags() {
+        let renderer = TerminalRenderer::new();
+        let output = renderer.render_markdown(">> <div>\n>> text\n>> </div>");
+        assert_eq!(strip_ansi(&output), "│ │ <div>\n│ │ text\n│ │ </div>");
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("> a <b>word</b>")),
+            "│ a <b>word</b>"
+        );
+    }
+
+    #[test]
+    fn blockquote_rules_follow_depth() {
+        let renderer = TerminalRenderer::new();
+        assert_eq!(strip_ansi(&renderer.render_markdown("> ---")), "│ ---");
+        assert_eq!(strip_ansi(&renderer.render_markdown(">> ***")), "│ │ ---");
+    }
+
+    #[test]
+    fn blockquote_code_prefixes_frame_and_body() {
+        let output = TerminalRenderer::new().render_markdown(">> ```\n>> a\n>> b\n>> ```");
+        assert_eq!(strip_ansi(&output), "│ │ ╭─ code\n│ │ a\n│ │ b\n│ │ ╰─");
+    }
+
+    #[test]
+    fn blockquote_table_prefixes_header_separator_and_rows() {
+        let output = TerminalRenderer::new().render_markdown(">> | x |\n>> |---|\n>> | y |");
+        assert_eq!(strip_ansi(&output), "│ │ │ x │\n│ │ │───│\n│ │ │ y │");
+    }
+
+    #[test]
+    fn directly_nested_blockquote_has_no_marker_only_line() {
+        let output = TerminalRenderer::new().render_markdown(">> inner");
+        assert_eq!(strip_ansi(&output).trim(), "│ │ inner");
+    }
+
+    #[test]
+    fn preserves_nested_blockquote_depth() {
+        let output = TerminalRenderer::new()
+            .render_markdown("> outer\n> > inner\n> > next\n> >\n> > more\n>\n> back\n\noutside");
+        let plain = strip_ansi(&output);
+        assert_eq!(
+            plain
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            [
+                "│ outer",
+                "│ │ inner",
+                "│ │ next",
+                "│ │ more",
+                "│ back",
+                "outside"
+            ]
         );
     }
 
