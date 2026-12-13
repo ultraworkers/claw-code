@@ -315,14 +315,13 @@ impl TerminalRenderer {
                 Self::ensure_newlines(output, 1);
                 Self::start_heading(state, level as u8, output);
             }
-            Event::Start(Tag::Paragraph) if state.quote > 0 && output.ends_with('\n') => {
-                self.write_quote_marker(output);
+            Event::Start(Tag::Paragraph) if output.is_empty() || output.ends_with('\n') => {
+                self.write_quote_markers(output, state.quote);
             }
             Event::End(TagEnd::Paragraph) => output.push_str("\n\n"),
             Event::Start(Tag::BlockQuote(..)) => {
                 Self::ensure_newlines(output, 1);
                 state.quote += 1;
-                self.write_quote_marker(output);
             }
             Event::End(TagEnd::BlockQuote(..)) => {
                 state.quote = state.quote.saturating_sub(1);
@@ -335,9 +334,7 @@ impl TerminalRenderer {
             Event::End(TagEnd::Item) => state.append_raw(output, "\n"),
             Event::SoftBreak | Event::HardBreak => {
                 state.append_raw(output, "\n");
-                if state.quote > 0 {
-                    self.write_quote_marker(output);
-                }
+                self.write_quote_markers(output, state.quote);
             }
             Event::Start(Tag::List(first_item)) => {
                 Self::ensure_newlines(output, 1);
@@ -482,8 +479,10 @@ impl TerminalRenderer {
         }
     }
 
-    fn write_quote_marker(&self, output: &mut String) {
-        let _ = write!(output, "{}", "│ ".with(self.color_theme.quote));
+    fn write_quote_markers(&self, output: &mut String, depth: usize) {
+        for _ in 0..depth {
+            let _ = write!(output, "{}", "│ ".with(self.color_theme.quote));
+        }
     }
 
     fn start_item(state: &mut RenderState, output: &mut String) {
@@ -1105,6 +1104,33 @@ mod tests {
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>(),
             ["│ first", "│ second", "│ third", "outside", "plain"]
+        );
+    }
+
+    #[test]
+    fn directly_nested_blockquote_has_no_marker_only_line() {
+        let output = TerminalRenderer::new().render_markdown(">> inner");
+        assert_eq!(strip_ansi(&output).trim(), "│ │ inner");
+    }
+
+    #[test]
+    fn preserves_nested_blockquote_depth() {
+        let output = TerminalRenderer::new()
+            .render_markdown("> outer\n> > inner\n> > next\n> >\n> > more\n>\n> back\n\noutside");
+        let plain = strip_ansi(&output);
+        assert_eq!(
+            plain
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            [
+                "│ outer",
+                "│ │ inner",
+                "│ │ next",
+                "│ │ more",
+                "│ back",
+                "outside"
+            ]
         );
     }
 
