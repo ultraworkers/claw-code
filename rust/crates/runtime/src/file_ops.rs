@@ -245,6 +245,8 @@ pub enum GrepTruncation {
 pub struct GrepSearchInput {
     pub pattern: String,
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
     pub glob: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub glob_exclude: Vec<String>,
@@ -880,15 +882,29 @@ fn grep_search_impl(
     input: &GrepSearchInput,
     workspace_root: Option<&Path>,
 ) -> io::Result<GrepSearchOutput> {
-    let base_path = input
-        .path
-        .as_deref()
-        .map(normalize_path)
-        .transpose()?
-        .unwrap_or(std::env::current_dir()?);
+    let base_paths = match (&input.path, &input.paths) {
+        (None, None) => vec![std::env::current_dir()?],
+        (Some(path), None) => vec![normalize_path(path)?],
+        (None, Some(paths))
+            if !paths.is_empty() && paths.iter().all(|path| !path.trim().is_empty()) =>
+        {
+            paths
+                .iter()
+                .map(|path| normalize_path(path))
+                .collect::<io::Result<Vec<_>>>()?
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "grep_search accepts either path or a nonempty paths array of nonblank names",
+            ))
+        }
+    };
     let canonical_root = workspace_root.map(canonicalize_workspace_root);
     if let Some(root) = canonical_root.as_deref() {
-        validate_workspace_boundary(&base_path, root)?;
+        for base_path in &base_paths {
+            validate_workspace_boundary(base_path, root)?;
+        }
     }
 
     let regex = RegexBuilder::new(&input.pattern)
@@ -927,21 +943,28 @@ fn grep_search_impl(
     let mut content_lines = Vec::new();
     let mut total_matches = 0usize;
 
-    for file_path in collect_search_files(&base_path)? {
-        if let Some(root) = canonical_root.as_deref() {
-            let canonical_file = file_path.canonicalize()?;
-            validate_workspace_boundary(&canonical_file, root)?;
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for base_path in &base_paths {
+        for file_path in collect_search_files(base_path)? {
+            // Filters are root-relative: a later root may include a previously excluded file.
+            if matches_optional_filters(
+                &file_path,
+                base_path,
+                glob_filter.as_ref(),
+                &exclusions,
+                file_type,
+            ) && (base_paths.len() == 1 || seen.insert(file_path.clone()))
+            {
+                files.push(file_path);
+            }
         }
-        if !matches_optional_filters(
-            &file_path,
-            &base_path,
-            glob_filter.as_ref(),
-            &exclusions,
-            file_type,
-        ) {
-            continue;
-        }
+    }
 
+    for file_path in files {
+        if let Some(root) = canonical_root.as_deref() {
+            validate_workspace_boundary(&file_path.canonicalize()?, root)?;
+        }
         let Ok(file_contents) = fs::read_to_string(&file_path) else {
             continue;
         };
@@ -1845,6 +1868,7 @@ mod tests {
         assert_eq!(globbed.num_files, 1);
 
         let grep_output = grep_search(&GrepSearchInput {
+            paths: None,
             pattern: String::from("hello"),
             path: Some(dir.to_string_lossy().into_owned()),
             glob: Some(String::from("**/*.rs")),
@@ -1874,6 +1898,7 @@ mod tests {
         std::fs::write(&file, "one\nhit two\nhit three\nfour\nfive\n").unwrap();
         let grep = |after: Option<usize>, context: Option<usize>| {
             grep_search(&GrepSearchInput {
+                paths: None,
                 pattern: String::from("hit"),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,
@@ -1928,6 +1953,7 @@ mod tests {
         std::fs::write(dir.join("tests/it.rs"), "needle").unwrap();
         let grep = |glob: &str, glob_exclude: Vec<String>| {
             let mut filenames = grep_search(&GrepSearchInput {
+                paths: None,
                 pattern: String::from("needle"),
                 path: Some(dir.to_string_lossy().into_owned()),
                 glob: Some(String::from(glob)),
@@ -1986,6 +2012,7 @@ mod tests {
         }
         let grep = |path: PathBuf| {
             grep_search(&GrepSearchInput {
+                paths: None,
                 pattern: String::from("needle"),
                 path: Some(path.to_string_lossy().into_owned()),
                 glob: None,
@@ -2031,6 +2058,7 @@ mod tests {
         std::fs::write(&file, "struct Foo {\n    bar: u8,\n}\nfn other() {}\n").unwrap();
         let grep = |output_mode: &str, multiline: Option<bool>| {
             grep_search(&GrepSearchInput {
+                paths: None,
                 pattern: String::from(r"struct Foo \{.*?\}"),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,
@@ -2073,6 +2101,7 @@ mod tests {
         std::fs::write(&file, "use a;\nuse b;\nfn main() {}\n").unwrap();
         let grep = |pattern: &str, output_mode: &str, multiline: Option<bool>| {
             grep_search(&GrepSearchInput {
+                paths: None,
                 pattern: String::from(pattern),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,
@@ -2157,6 +2186,7 @@ mod tests {
         std::fs::write(&file, "use a;\r\nuse b;\r\nfn main() {}\r\n").unwrap();
         let grep = |output_mode: &str, multiline: Option<bool>| {
             grep_search(&GrepSearchInput {
+                paths: None,
                 pattern: String::from(";$"),
                 path: Some(file.to_string_lossy().into_owned()),
                 glob: None,

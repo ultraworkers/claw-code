@@ -588,6 +588,11 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                 "properties": {
                     "pattern": { "type": "string" },
                     "path": { "type": "string" },
+                    "paths": {
+                        "type": "array", "minItems": 1,
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Files or directories to search instead of path. Overlapping files are searched once."
+                    },
                     "glob": { "type": "string" },
                     "glob_exclude": {
                         "type": "array",
@@ -2802,8 +2807,9 @@ fn classify_glob_permission(input: &GlobSearchInputValue, patterns: &[String]) -
 fn classify_grep_permission(input: &GrepSearchInput) -> PermissionMode {
     if input
         .path
-        .as_deref()
-        .is_none_or(|path| path_within_current_workspace(path, false))
+        .iter()
+        .chain(input.paths.iter().flatten())
+        .all(|path| path_within_current_workspace(path, false))
     {
         PermissionMode::ReadOnly
     } else {
@@ -7469,6 +7475,32 @@ mod tests {
             let output: serde_json::Value = serde_json::from_str(&result).expect("json");
             assert_eq!(output["numFiles"], expected, "{input}");
         }
+    }
+
+    #[test]
+    fn given_grep_paths_then_only_requested_files_are_searched_once() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let mut input = json!({"paths": ["src"], "pattern": r"^\[package\]"});
+        let search = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).expect("grep");
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        assert_eq!(search(&input)["numFiles"], 0);
+        input["paths"] = json!(["Cargo.toml", "src", "src/lib.rs"]);
+        input["pattern"] = json!(r"^\[package\]|^fn classify_grep_permission\(");
+        assert_eq!(search(&input)["numFiles"], 2);
+        input["limit"] = json!(1);
+        assert_eq!(search(&input)["numFiles"], 1);
+        for invalid in [json!([]), json!([" "]), json!(["Cargo.toml", ".."])] {
+            input["paths"] = invalid;
+            assert!(registry.execute("grep_search", &input).is_err());
+        }
+        input["paths"] = json!(["src"]);
+        input["path"] = json!("Cargo.toml");
+        assert!(registry.execute("grep_search", &input).is_err());
     }
 
     #[test]
