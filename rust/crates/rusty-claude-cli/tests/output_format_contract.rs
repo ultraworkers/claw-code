@@ -732,6 +732,34 @@ fn global_cwd_flag_reports_typed_invalid_paths_429() {
 }
 
 #[test]
+fn multiline_paths_do_not_leak_into_json_error_hints() {
+    let root = unique_temp_dir("multiline-path");
+    fs::create_dir_all(&root).unwrap();
+    let path = "missing\r\nHint: bogus/transcript.md";
+    for (verb, hint) in [
+        (
+            "--cwd",
+            "Usage: --cwd <path>, -C <path>, or --directory <path>",
+        ),
+        (
+            "export",
+            "Usage: claw export [PATH] [--session SESSION] [--output PATH]",
+        ),
+    ] {
+        let output = run_claw(&root, &["--output-format=json", verb, path], &[]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.is_empty());
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["path"], path);
+        assert_eq!(error["hint"], hint);
+        assert!(error["message"]
+            .as_str()
+            .unwrap()
+            .ends_with(r"`missing\r\nHint: bogus/transcript.md`"));
+    }
+}
+
+#[test]
 fn export_invalid_output_path_reports_typed_json_430() {
     let root = unique_temp_dir("export-invalid-output-430");
     fs::create_dir_all(&root).expect("temp dir should exist");

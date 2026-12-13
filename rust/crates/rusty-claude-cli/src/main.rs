@@ -721,13 +721,19 @@ impl InvalidCwdError {
     }
 }
 
+// split_error_hint treats the first newline as the start of the runbook.
+// Escape line breaks only for display; JSON's path field keeps the original.
+fn diagnostic_path(path: &str) -> String {
+    path.replace('\r', "\\r").replace('\n', "\\n")
+}
+
 impl std::fmt::Display for InvalidCwdError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "invalid_cwd: {}: `{}`\nUsage: --cwd <path>, -C <path>, or --directory <path>",
             self.reason.as_str(),
-            self.path
+            diagnostic_path(&self.path)
         )
     }
 }
@@ -774,7 +780,7 @@ impl std::fmt::Display for InvalidOutputPathError {
             f,
             "invalid_output_path: {}: `{}`\nUsage: claw export [PATH] [--session SESSION] [--output PATH]",
             self.reason.as_str(),
-            self.path
+            diagnostic_path(&self.path)
         )
     }
 }
