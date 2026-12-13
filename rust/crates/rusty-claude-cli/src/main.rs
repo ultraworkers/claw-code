@@ -1486,7 +1486,10 @@ fn apply_output_format_flag(
             .raw
             .clone()
             .unwrap_or_else(|| selection.format.as_str().to_string());
-        eprintln!("warning: --output-format specified multiple times; using last value '{value}'");
+        eprintln!(
+            "warning: --output-format specified multiple times; using last value '{}'",
+            value.trim()
+        );
         selection.overridden.push(previous);
     }
     selection.format = parsed;
