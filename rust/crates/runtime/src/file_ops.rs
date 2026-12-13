@@ -366,24 +366,18 @@ pub fn read_file_with_selector(
     }
 
     // Determine which lines to select
-    let (start_index, end_index, truncation_footer) = if let Some(sel) = selector {
+    let (start_index, num_lines, selected) = if let Some(sel) = selector {
         // Parse and apply selector
         let parsed = line_range_selector::parse_selector(sel)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-        apply_line_selector(&lines, parsed, path)
+        apply_line_selector(&lines, parsed)
     } else {
         // Use offset/limit for backward compatibility
         let start = offset.unwrap_or(0).min(lines.len());
         let end = limit.map_or(lines.len(), |lim| {
             start.saturating_add(lim).min(lines.len())
         });
-        (start, end, None)
-    };
-
-    let selected = if start_index < end_index {
-        lines[start_index..end_index].join("\n")
-    } else {
-        String::new()
+        (start, end - start, lines[start..end].join("\n"))
     };
 
     Ok(ReadFileOutput {
@@ -391,11 +385,11 @@ pub fn read_file_with_selector(
         file: TextFilePayload {
             file_path: absolute_path.to_string_lossy().into_owned(),
             content: selected,
-            num_lines: end_index.saturating_sub(start_index),
+            num_lines,
             start_line: start_index.saturating_add(1),
             total_lines,
         },
-        truncation_footer,
+        truncation_footer: None,
     })
 }
 
@@ -594,64 +588,33 @@ fn format_conflict_summary(conflicts: &[ConflictBlock], display_path: &str) -> S
     output.join("\n")
 }
 
-/// Apply a parsed line selector to file lines and return the selected range.
-///
-/// Returns (start_index, end_index, truncation_footer).
-fn apply_line_selector(
-    lines: &[&str],
-    selector: LineRangeSelector,
-    _file_path: &str,
-) -> (usize, usize, Option<String>) {
-    match selector {
-        LineRangeSelector::Raw => {
-            // Return entire file without truncation footer for raw mode
-            (0, lines.len(), None)
+/// Returns the first source index, selected line count, and content.
+fn apply_line_selector(lines: &[&str], selector: LineRangeSelector) -> (usize, usize, String) {
+    let LineRangeSelector::Lines(ranges) = selector else {
+        return (0, lines.len(), lines.join("\n"));
+    };
+    // The parser sorts and merges ranges. A one-based inclusive end is
+    // already the exclusive slice bound, even for a saturated line count.
+    let mut content = String::new();
+    let mut first = 0;
+    let mut count = 0;
+    for range in ranges {
+        let start = range.start_line - 1;
+        if start >= lines.len() {
+            break;
         }
-        LineRangeSelector::Conflicts => {
-            // Conflicts are handled specially in read_file_with_selector, so this shouldn't be reached
-            (0, lines.len(), None)
+        if count == 0 {
+            first = start;
         }
-        LineRangeSelector::Lines(ranges) => {
-            // Collect all lines specified by ranges
-            let mut selected_indices = std::collections::BTreeSet::new();
-            for range in ranges {
-                let (start_zero, end_zero) = range.zero_indexed();
-                // Ranges that start past the last line select nothing. An
-                // empty file has no last line, so clamping the end to
-                // `len - 1` would otherwise select a nonexistent line 1.
-                if start_zero >= lines.len() {
-                    continue;
-                }
-                for i in start_zero..=end_zero.min(lines.len() - 1) {
-                    selected_indices.insert(i);
-                }
+        for line in &lines[start..range.end_line.min(lines.len())] {
+            if count > 0 {
+                content.push('\n');
             }
-
-            if selected_indices.is_empty() {
-                return (0, 0, None);
-            }
-
-            // Find contiguous blocks and return the first one (or could merge all)
-            let indices: Vec<usize> = selected_indices.iter().copied().collect();
-            let first = indices[0];
-            let last = indices[indices.len() - 1];
-
-            // Check if it's a contiguous range
-            let is_contiguous = (last - first + 1) == indices.len();
-
-            if is_contiguous {
-                (first, last + 1, None)
-            } else {
-                // Return all selected indices as one continuous block from first to last
-                // In the future, this could be improved to show multiple blocks
-                (first, last + 1, None)
-            }
-        }
-        LineRangeSelector::None => {
-            // No selector, return entire file
-            (0, lines.len(), None)
+            content.push_str(line);
+            count += 1;
         }
     }
+    (first, count, content)
 }
 
 /// Replaces a file's contents and returns patch metadata.
@@ -2470,6 +2433,18 @@ mod tests {
         assert_eq!(output.file.content, "line2\nline3");
         assert_eq!(output.file.start_line, 2);
         assert_eq!(output.file.num_lines, 2);
+    }
+
+    #[test]
+    fn read_with_disjoint_ranges_counts_only_selected_lines() {
+        let path = temp_path("selector-disjoint.txt");
+        let path = path.to_string_lossy();
+        write_file(&path, "one\n\nskip\nfour\nfive").unwrap();
+        let output = super::read_file_with_selector(&path, None, None, Some("2,4-9")).unwrap();
+        assert_eq!(output.file.content, "\nfour\nfive");
+        assert_eq!(output.file.start_line, 2);
+        assert_eq!(output.file.num_lines, 3);
+        assert_eq!(output.file.total_lines, 5);
     }
 
     #[test]
