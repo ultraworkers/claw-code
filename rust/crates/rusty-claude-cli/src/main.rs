@@ -18092,8 +18092,10 @@ mod tests {
     fn permission_mode_default_preserves_grants_but_plan_and_read_only_do_not() {
         let root = temp_dir();
         let project = root.join("project");
-        std::fs::create_dir_all(project.join(".claw")).unwrap();
-        let loader = runtime::ConfigLoader::new(&project, root.join("home"));
+        let home = root.join("home");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let loader = runtime::ConfigLoader::new(&project, &home);
         for (label, expected) in [
             ("default", PermissionMode::Default),
             ("plan", PermissionMode::ReadOnly),
@@ -18102,7 +18104,7 @@ mod tests {
             let settings = serde_json::json!({
                 "permissions": {"defaultMode": label, "allow": ["bash(git:*)"]}
             });
-            std::fs::write(project.join(".claw/settings.json"), settings.to_string()).unwrap();
+            std::fs::write(home.join("settings.json"), settings.to_string()).unwrap();
             let config = loader.load().unwrap();
             let mode = super::permission_mode_from_resolved(config.permission_mode().unwrap());
             assert_eq!(mode, expected);
