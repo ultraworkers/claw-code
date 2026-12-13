@@ -410,6 +410,9 @@ impl TerminalRenderer {
                 self.push_text(text.as_ref(), state, output, code_buffer, *in_code_block);
             }
             Event::Html(html) => self.write_block_lines(output, &html, state.quote),
+            Event::InlineHtml(html) if state.link_stack.is_empty() && state.table.is_none() => {
+                self.write_block_lines(output, &html, state.quote);
+            }
             Event::InlineHtml(html) => state.append_raw(output, &html),
             Event::FootnoteReference(reference) => {
                 state.append_raw(output, &format!("[{reference}]"));
@@ -1221,6 +1224,26 @@ mod tests {
         assert_eq!(
             strip_ansi(&renderer.render_markdown("> a <b>word</b>")),
             "│ a <b>word</b>"
+        );
+    }
+
+    #[test]
+    fn blockquote_multiline_inline_html_preserves_depth() {
+        let output = TerminalRenderer::new()
+            .render_markdown(">> before <span\n>> title='x'>text</span> after");
+        assert_eq!(
+            strip_ansi(&output),
+            "│ │ before <span\n│ │ title='x'>text</span> after"
+        );
+    }
+
+    #[test]
+    fn blockquote_multiline_inline_html_in_link_has_one_marker() {
+        let output =
+            TerminalRenderer::new().render_markdown("> [a <span\n> title='x'>b</span>](url)");
+        assert_eq!(
+            strip_ansi(&output),
+            "│ [a <span\n│ title='x'>b</span>](url)"
         );
     }
 
