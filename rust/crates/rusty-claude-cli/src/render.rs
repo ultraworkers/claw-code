@@ -918,7 +918,8 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         *cursor += line.len();
         Some((start, line))
     }) {
-        let line_without_newline = line.trim_end_matches('\n');
+        // Drop the whole line ending, so a CRLF closing fence still closes.
+        let line_without_newline = line.trim_end_matches('\n').trim_end_matches('\r');
         if let Some(opener) = open_fence {
             if line_closes_fence(line_without_newline, opener) {
                 open_fence = None;
@@ -1008,7 +1009,9 @@ fn strip_ansi(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_ansi, MarkdownStreamState, Spinner, TerminalRenderer};
+    use super::{
+        find_stream_safe_boundary, strip_ansi, MarkdownStreamState, Spinner, TerminalRenderer,
+    };
 
     #[test]
     fn renders_markdown_with_styling_and_lists() {
@@ -1347,5 +1350,12 @@ mod tests {
                 split_pos
             );
         }
+    }
+
+    #[test]
+    fn stream_boundary_closes_a_crlf_fence() {
+        let markdown = "~~~rust\r\nfn main() {}\r\n~~~\r\nmore";
+        let after_close = markdown.find("more").expect("tail");
+        assert_eq!(find_stream_safe_boundary(markdown), Some(after_close));
     }
 }
