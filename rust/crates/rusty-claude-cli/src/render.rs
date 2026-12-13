@@ -310,14 +310,33 @@ impl TerminalRenderer {
         code_language: &mut String,
         in_code_block: &mut bool,
     ) {
+        // Tight definitions can start with inline content instead of a paragraph.
+        // Wait for content: a definition may instead contain another block quote.
+        if state.quote > 0
+            && !*in_code_block
+            && state.table.is_none()
+            && (output.is_empty() || output.ends_with('\n'))
+            && matches!(
+                event,
+                Event::Text(_)
+                    | Event::Code(_)
+                    | Event::InlineHtml(_)
+                    | Event::InlineMath(_)
+                    | Event::DisplayMath(_)
+                    | Event::FootnoteReference(_)
+                    | Event::Start(Tag::Link { .. } | Tag::Image { .. })
+            )
+        {
+            self.write_quote_markers(output, state.quote);
+        }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 Self::ensure_newlines(output, 1);
                 Self::start_heading(state, level as u8, output);
                 self.write_quote_markers(output, state.quote);
             }
-            Event::Start(Tag::Paragraph) if output.is_empty() || output.ends_with('\n') => {
-                self.write_quote_markers(output, state.quote);
+            Event::End(TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition) => {
+                Self::ensure_newlines(output, 1);
             }
             Event::End(TagEnd::Paragraph) => output.push_str("\n\n"),
             Event::Start(Tag::BlockQuote(..)) => {
@@ -1152,6 +1171,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["│ │ 1. first", "│ │ 2. second"]
         );
+    }
+
+    #[test]
+    fn blockquote_tight_definition_list_preserves_depth() {
+        let output = TerminalRenderer::new().render_markdown("> term\n> : definition");
+        assert_eq!(strip_ansi(&output), "│ term\n│ definition");
+    }
+
+    #[test]
+    fn nested_blockquote_tight_definition_list_preserves_depth() {
+        let output = TerminalRenderer::new().render_markdown(">> term\n>> : definition");
+        assert_eq!(strip_ansi(&output), "│ │ term\n│ │ definition");
+    }
+
+    #[test]
+    fn blockquote_definition_with_nested_quote_has_no_marker_only_line() {
+        let output = TerminalRenderer::new().render_markdown("> term\n> : > inner");
+        assert_eq!(strip_ansi(&output), "│ term\n│ │ inner");
     }
 
     #[test]
