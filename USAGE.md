@@ -590,7 +590,7 @@ Runtime config is loaded in this order, with later entries overriding earlier on
 4. `<repo>/.claw/settings.json`
 5. `<repo>/.claw/settings.local.json`
 
-With `CLAW_CONFIG_HOME` set, the first two paths are `.claw.json` in its parent directory and `settings.json` inside it. For keys accepted from each source, project-local settings override project settings, project settings override the legacy project `.claw.json`, and project files override user files. `claw --output-format json config` includes each discovered file's `precedence_rank`, `wins_for_keys`, and `shadowed_keys` so automation can see which file controls each effective key without reimplementing the merge order.
+With `CLAW_CONFIG_HOME` set, the first two paths are `.claw.json` in its parent directory and `settings.json` inside it. For the same scalar key, the last accepted value wins. Arrays such as `permissions.deny` and `permissions.ask` combine across files, so an empty local list does not clear shared rules. `claw --output-format json config` reports each discovered file's `precedence_rank`, `wins_for_keys`, and `shadowed_keys`.
 
 ### Untrusted project settings
 
@@ -606,7 +606,7 @@ Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before 
 
 **Migrating existing settings:** Keep shared `plan` or `read-only` modes and `deny` and `ask` rules in the project settings. Move only reviewed `permissions.allow` rules to an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects.
 
-To preserve the shared mode, omit both `permissions.defaultMode` and legacy `permissionMode` from the local file. A local mode can override a shared restriction, but a grant-capable local `permissions.defaultMode` does not override a shared legacy `permissionMode` of `plan` or `read-only`. Check `claw status --output-format json` for the effective `permission_mode` and `claw --output-format json config` for `shadowed_keys` after migration.
+To preserve the shared mode, omit both `permissions.defaultMode` and legacy `permissionMode` from the local file. For example, local `permissions.defaultMode: workspace-write` replaces shared `permissions.defaultMode: plan` but not shared legacy `permissionMode: plan`. In the other direction, shared `permissions.defaultMode: plan` clears an earlier user `permissionMode: workspace-write`. Check `claw status --output-format json` for the effective `permission_mode` and `claw --output-format json config` for `shadowed_keys` after migration.
 
 ## Migrating project MCP servers
 
