@@ -11798,7 +11798,8 @@ printf 'pwsh:%s' "$1"
         let root = temp_path("perm-read-selector");
         fs::create_dir_all(&root).expect("create root");
         let file = root.join("multi-line.txt");
-        fs::write(&file, "line1\nline2\nline3\nline4\nline5\n").expect("write test file");
+        let source = "line1\r\nline2\nline3\r\nline4\nline5\n";
+        fs::write(&file, source).expect("write test file");
         let original_dir = std::env::current_dir().expect("cwd");
         std::env::set_current_dir(&root).expect("set cwd");
 
@@ -11817,7 +11818,8 @@ printf 'pwsh:%s' "$1"
             (":2-3,5-5", "line2\nline3\nline5"),
             ("5,2-3,3,99", "line2\nline3\nline5"),
             (":2", "line2\nline3\nline4\nline5"),
-            (":raw", "line1\nline2\nline3\nline4\nline5"),
+            ("raw", source),
+            (":raw", source),
         ];
         let results = cases.map(|(selector, expected)| (selector, expected, read(selector)));
         let invalid = [":", ":0"].map(read);
