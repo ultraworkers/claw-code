@@ -354,7 +354,10 @@ impl TerminalRenderer {
             Event::End(TagEnd::Item) => state.append_raw(output, "\n"),
             Event::SoftBreak | Event::HardBreak => {
                 state.append_raw(output, "\n");
-                self.write_quote_markers(output, state.quote);
+                // Buffered links emit continuation markers when the label is flushed.
+                if state.link_stack.is_empty() {
+                    self.write_quote_markers(output, state.quote);
+                }
             }
             Event::Start(Tag::List(first_item)) => {
                 Self::ensure_newlines(output, 1);
@@ -430,12 +433,19 @@ impl TerminalRenderer {
                     } else {
                         link.text
                     };
-                    let rendered = format!(
-                        "{}",
-                        format!("[{label}]({})", link.destination)
-                            .underlined()
-                            .with(self.color_theme.link)
-                    );
+                    let markdown = format!("[{label}]({})", link.destination);
+                    let mut rendered = String::new();
+                    for (index, line) in markdown.split('\n').enumerate() {
+                        if index > 0 {
+                            rendered.push('\n');
+                            self.write_quote_markers(&mut rendered, state.quote);
+                        }
+                        let _ = write!(
+                            rendered,
+                            "{}",
+                            line.underlined().with(self.color_theme.link)
+                        );
+                    }
                     state.append_raw(output, &rendered);
                 }
             }
@@ -1109,6 +1119,18 @@ mod tests {
 
         assert!(plain_text.contains("[Claw](https://example.com/docs)"));
         assert!(markdown_output.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn blockquote_link_label_preserves_soft_break() {
+        let output = TerminalRenderer::new().render_markdown("> See [first\n> second](url) now.");
+        assert_eq!(strip_ansi(&output), "│ See [first\n│ second](url) now.");
+    }
+
+    #[test]
+    fn nested_blockquote_link_label_preserves_hard_break() {
+        let output = TerminalRenderer::new().render_markdown(">> [first  \n>> second](url)");
+        assert_eq!(strip_ansi(&output), "│ │ [first\n│ │ second](url)");
     }
 
     #[test]
