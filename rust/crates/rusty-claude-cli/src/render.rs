@@ -918,8 +918,12 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         *cursor += line.len();
         Some((start, line))
     }) {
+        // A partial line can still grow into indented code or fence content.
+        let Some(content) = line.strip_suffix('\n') else {
+            break;
+        };
         // Drop the whole line ending, so a CRLF closing fence still closes.
-        let line_without_newline = line.trim_end_matches('\n').trim_end_matches('\r');
+        let line_without_newline = content.trim_end_matches('\r');
         if let Some(opener) = open_fence {
             if line_closes_fence(line_without_newline, opener) {
                 open_fence = None;
@@ -1075,6 +1079,25 @@ mod tests {
         assert_eq!(lines[2], "│ alpha │ 1     │");
         assert_eq!(lines[3], "│ beta  │ 22    │");
         assert!(markdown_output.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn stream_boundary_waits_for_a_complete_closing_fence_line() {
+        assert_eq!(find_stream_safe_boundary("~~~text\n~~~"), None);
+        assert_eq!(find_stream_safe_boundary("~~~text\n~~~more\n\n"), None);
+    }
+
+    #[test]
+    fn streaming_preserves_indentation_split_from_code() {
+        let renderer = TerminalRenderer::new();
+        let mut state = MarkdownStreamState::default();
+        let intro = state.push(&renderer, "Intro\n\n    ").expect("intro");
+        assert_eq!(state.push(&renderer, "example"), None);
+        let code = state.flush(&renderer).expect("code");
+        assert_eq!(
+            strip_ansi(&(intro + &code)),
+            strip_ansi(&renderer.render_markdown("Intro\n\n    example"))
+        );
     }
 
     #[test]
