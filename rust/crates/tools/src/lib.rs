@@ -4490,10 +4490,7 @@ fn parse_skill_frontmatter_value(contents: &str, key: &str) -> Option<String> {
             break;
         }
         if let Some(value) = trimmed.strip_prefix(&format!("{key}:")) {
-            let value = value
-                .trim()
-                .trim_matches(|ch| matches!(ch, '"' | '\''))
-                .trim();
+            let value = unquote_skill_frontmatter_value(value.trim());
             if !value.is_empty() {
                 return Some(value.to_string());
             }
@@ -4501,6 +4498,21 @@ fn parse_skill_frontmatter_value(contents: &str, key: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Strip one matching pair of outer quotes, so quotes inside the value (as in
+/// "Run 'make' first") are kept.
+fn unquote_skill_frontmatter_value(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
+        .unwrap_or(value)
+        .trim()
 }
 
 const DEFAULT_AGENT_MODEL: &str = "claude-opus-4-6";
@@ -7306,16 +7318,10 @@ fn make_cell_id(cells: &[Value]) -> String {
         .expect("there is always a free id")
 }
 
+/// The skill's frontmatter description. A "description:" line in the body is
+/// prompt text, not metadata.
 fn parse_skill_description(contents: &str) -> Option<String> {
-    for line in contents.lines() {
-        if let Some(value) = line.strip_prefix("description:") {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+    parse_skill_frontmatter_value(contents, "description")
 }
 
 pub mod lane_completion;
@@ -7338,10 +7344,10 @@ mod tests {
         absorb_tool_result_message, agent_permission_policy, allowed_tools_for_subagent,
         build_agent_system_prompt, classify_lane_failure, convert_message, derive_agent_state,
         execute_agent_with_spawn, execute_tool, extract_recovery_outcome, final_assistant_text,
-        global_cron_registry, maybe_commit_provenance, mvp_tool_specs, permission_mode_from_plugin,
-        persist_agent_terminal_state, push_output_block, run_task_packet, AgentInput, AgentJob,
-        GlobalToolRegistry, LaneEventName, LaneFailureClass, ProviderRuntimeClient,
-        SubagentToolExecutor,
+        global_cron_registry, maybe_commit_provenance, mvp_tool_specs, parse_skill_description,
+        parse_skill_name, permission_mode_from_plugin, persist_agent_terminal_state,
+        push_output_block, run_task_packet, AgentInput, AgentJob, GlobalToolRegistry,
+        LaneEventName, LaneFailureClass, ProviderRuntimeClient, SubagentToolExecutor,
     };
     use api::{InputContentBlock, InputMessage, OutputContentBlock};
     use runtime::ProviderFallbackConfig;
@@ -9189,6 +9195,24 @@ mod tests {
 
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         fs::remove_dir_all(root).expect("temp project should clean up");
+    }
+
+    #[test]
+    fn skill_frontmatter_values_keep_inner_quotes_and_ignore_the_body() {
+        let contents = "---\nname: \"review-pr\"\ndescription: \"Run 'make check' before review\"\n---\n# Review\n";
+        assert_eq!(parse_skill_name(contents).as_deref(), Some("review-pr"));
+        assert_eq!(
+            parse_skill_description(contents).as_deref(),
+            Some("Run 'make check' before review")
+        );
+        assert_eq!(
+            parse_skill_description("---\ndescription: 'Say \"hi\"'\n---\n").as_deref(),
+            Some("Say \"hi\"")
+        );
+
+        // A "description:" line in the prompt body is not the skill's description.
+        let body_only = "---\nname: notes\n---\n# Notes\ndescription: fill this in per ticket\n";
+        assert_eq!(parse_skill_description(body_only), None);
     }
 
     #[test]
