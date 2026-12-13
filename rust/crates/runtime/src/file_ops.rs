@@ -159,6 +159,9 @@ pub struct TextFilePayload {
     /// Source bytes before line selection or summary truncation.
     #[serde(rename = "totalBytes")]
     pub total_bytes: usize,
+    /// Summary budget that shortened the requested page, not explicit pagination.
+    #[serde(rename = "truncatedBy")]
+    pub truncated_by: Option<String>,
 }
 
 /// Output envelope for the `read_file` tool.
@@ -350,6 +353,7 @@ pub fn read_file_with_selector(
                 start_line: 1,
                 total_lines,
                 total_bytes,
+                truncated_by: None,
             },
             truncation_footer: None,
         });
@@ -381,6 +385,7 @@ pub fn read_file_with_selector(
                 start_line: 1,
                 total_lines,
                 total_bytes,
+                truncated_by: None,
             },
             truncation_footer: None,
         });
@@ -410,6 +415,7 @@ pub fn read_file_with_selector(
             start_line: start_index.saturating_add(1),
             total_lines,
             total_bytes,
+            truncated_by: None,
         },
         truncation_footer: None,
     })
