@@ -315,6 +315,9 @@ impl TerminalRenderer {
                 Self::ensure_newlines(output, 1);
                 Self::start_heading(state, level as u8, output);
             }
+            Event::Start(Tag::Paragraph) if state.quote > 0 && output.ends_with('\n') => {
+                self.write_quote_marker(output);
+            }
             Event::End(TagEnd::Paragraph) => output.push_str("\n\n"),
             Event::Start(Tag::BlockQuote(..)) => {
                 Self::ensure_newlines(output, 1);
@@ -1102,6 +1105,19 @@ mod tests {
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>(),
             ["│ first", "│ second", "│ third", "outside", "plain"]
+        );
+    }
+
+    #[test]
+    fn preserves_blockquote_marker_across_paragraphs() {
+        let output = TerminalRenderer::new().render_markdown("> first\n>\n> second\n\noutside");
+        let plain = strip_ansi(&output);
+        assert_eq!(
+            plain
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            ["│ first", "│ second", "outside"]
         );
     }
 
