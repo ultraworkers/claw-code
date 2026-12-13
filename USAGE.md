@@ -599,10 +599,10 @@ Repository settings (`.claw.json`, `.claw/settings.json`) are untrusted. Before 
 - **Hooks** (`hooks.*`): Project hooks are always stripped. User and local settings (`.claw/settings.local.json`) may define hooks.
 - **MCP servers** (`mcpServers`): Project servers are stripped before validation. See [Migrating project MCP servers](#migrating-project-mcp-servers).
 - **Permission grants** (`permissions.allow`): Only user and local settings may grant access.
-- **Permission modes** (`permissions.defaultMode`, legacy top-level `permissionMode`): Project files may select only modes that resolve to read-only. Use `plan` or `read-only` for shared restrictions. Set `default` in user or local settings instead: when it supports grants, project files cannot select it.
+- **Permission modes** (`permissions.defaultMode`, legacy top-level `permissionMode`): Project files may select only modes that resolve to read-only. Use `plan` or `read-only` for shared restrictions. This loader also accepts `default` as a read-only alias. Builds that treat `default` as a separate grant-capable mode ignore it in project files.
 - **Permission restrictions** (`permissions.deny`, `permissions.ask`) remain active from project files, as they only limit access.
 
-`claw` warns about ignored settings. Project restrictions still apply alongside inherited user grants.
+`claw` warns about ignored settings. Selecting a shared mode does not clear user or local `permissions.allow` rules. In builds without a read-only enforcement ceiling, a matching grant can still authorize a tool even when `claw status` reports `read-only`. Review inherited grants as well as the reported mode.
 
 **Migrating existing settings:** Keep shared `plan` or `read-only` modes and `deny` and `ask` rules in the project settings. Move only reviewed `permissions.allow` rules to an untracked `.claw/settings.local.json` for this checkout or `~/.claw/settings.json` for all projects.
 
