@@ -314,6 +314,7 @@ impl TerminalRenderer {
             Event::Start(Tag::Heading { level, .. }) => {
                 Self::ensure_newlines(output, 1);
                 Self::start_heading(state, level as u8, output);
+                self.write_quote_markers(output, state.quote);
             }
             Event::Start(Tag::Paragraph) if output.is_empty() || output.ends_with('\n') => {
                 self.write_quote_markers(output, state.quote);
@@ -348,7 +349,10 @@ impl TerminalRenderer {
                 state.list_stack.pop();
                 output.push('\n');
             }
-            Event::Start(Tag::Item) => Self::start_item(state, output),
+            Event::Start(Tag::Item) => {
+                self.write_quote_markers(output, state.quote);
+                Self::start_item(state, output);
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 Self::ensure_newlines(output, 2);
                 *in_code_block = true;
@@ -1104,6 +1108,28 @@ mod tests {
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>(),
             ["│ first", "│ second", "│ third", "outside", "plain"]
+        );
+    }
+
+    #[test]
+    fn blockquote_heading_and_following_paragraph_keep_depth() {
+        let output = TerminalRenderer::new().render_markdown(">> # Title\n>> body");
+        assert_eq!(strip_ansi(&output).trim(), "│ │ Title\n\n│ │ body");
+    }
+
+    #[test]
+    fn blockquote_lists_prefix_each_item_once() {
+        let renderer = TerminalRenderer::new();
+        let tight = renderer.render_markdown("> - first\n> - second");
+        assert_eq!(strip_ansi(&tight).trim(), "│ • first\n│ • second");
+
+        let loose = renderer.render_markdown(">> 1. first\n>>\n>> 2. second");
+        assert_eq!(
+            strip_ansi(&loose)
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            ["│ │ 1. first", "│ │ 2. second"]
         );
     }
 
