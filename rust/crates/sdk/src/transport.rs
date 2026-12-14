@@ -786,6 +786,8 @@ async fn handle_server_text(
             || frame.data.get("status").and_then(Value::as_str) == Some("error")
         {
             Err(error_from_response(&frame))
+        } else if frame.data.contains_key("ok") {
+            frame.ok().map(|_| frame)
         } else {
             Ok(frame)
         };
@@ -984,6 +986,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.result(), Some(json!({"session": 7})));
+        client.close().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_ok_never_completes_a_request_successfully() {
+        let (listener, url) = test_server().await;
+        let invalid = [json!("false"), Value::Null, json!(1)];
+        let count = invalid.len();
+        let server = tokio::spawn(async move {
+            let mut socket = accept(&listener).await;
+            complete_hello(&mut socket, "invalid-ok").await;
+            for ok in invalid {
+                let request = read_frame(&mut socket).await;
+                let response = json!({
+                    "type": "broker_response", "id": request.data["id"], "ok": ok
+                });
+                socket
+                    .send(Message::Text(response.to_string()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = SdkClient::connect(test_config(url)).await.unwrap();
+        for _ in 0..count {
+            let error = client.request("session.get", json!({})).await.unwrap_err();
+            assert_eq!(error.code, SdkErrorCode::FrameError);
+        }
         client.close().await.unwrap();
         server.await.unwrap();
     }
