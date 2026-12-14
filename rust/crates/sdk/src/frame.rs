@@ -147,11 +147,15 @@ impl SdkFrame {
     }
 
     /// Read the remote error code and message from an error response.
+    /// Only an absent `error` field returns `None`.
     pub fn error(&self) -> Option<SdkResult<(String, String)>> {
-        let error = self.data.get("error")?.as_object()?;
-        let code = error.get("code")?.as_str()?.to_string();
-        let message = error.get("message")?.as_str()?.to_string();
-        Some(Ok((code, message)))
+        let error = self.data.get("error")?;
+        Some(match (error["code"].as_str(), error["message"].as_str()) {
+            (Some(code), Some(message)) => Ok((code.to_owned(), message.to_owned())),
+            _ => Err(SdkError::frame_error(
+                "response 'error' must contain string 'code' and 'message' fields",
+            )),
+        })
     }
 
     /// Get the response result field.
@@ -337,6 +341,26 @@ mod tests {
             ("invalid_input".into(), "bad input".into())
         );
         assert!(!frame.ok().unwrap());
+    }
+
+    #[test]
+    fn malformed_error_details_are_not_absent() {
+        let mut frame = SdkFrame::from_json(r#"{"ok":false}"#).unwrap();
+        assert!(frame.error().is_none());
+        for details in [
+            Value::Null,
+            serde_json::json!("bad input"),
+            serde_json::json!({"message": "bad input"}),
+            serde_json::json!({"code": 42, "message": "bad input"}),
+            serde_json::json!({"code": "invalid_input"}),
+            serde_json::json!({"code": "invalid_input", "message": false}),
+        ] {
+            frame.data.insert("error".into(), details);
+            assert_eq!(
+                frame.error().expect("present error").unwrap_err().code,
+                crate::error::SdkErrorCode::FrameError
+            );
+        }
     }
 
     #[test]
