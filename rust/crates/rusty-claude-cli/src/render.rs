@@ -448,10 +448,18 @@ impl TerminalRenderer {
             }
             Event::Html(html) => self.write_block_lines(output, &html, state.quote),
             Event::InlineHtml(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
-                if state.link_stack.is_empty() && state.table.is_none() {
-                    self.write_block_lines(output, &text, state.quote);
-                } else {
-                    state.append_raw(output, &text);
+                for line in text.split_inclusive('\n') {
+                    // Keep resets before newlines so quote markers stay outside the style.
+                    let content = line.strip_suffix('\n').unwrap_or(line);
+                    let mut styled = state.inline_style(content).to_string();
+                    if line.ends_with('\n') {
+                        styled.push('\n');
+                    }
+                    if state.link_stack.is_empty() && state.table.is_none() {
+                        self.write_block_lines(output, &styled, state.quote);
+                    } else {
+                        state.append_raw(output, &styled);
+                    }
                 }
             }
             Event::FootnoteReference(reference) => {
@@ -1141,6 +1149,18 @@ mod tests {
 
         let output = TerminalRenderer::new().render_markdown("~~obsolete~~ current");
         assert_eq!(output, format!("{} current", "obsolete".crossed_out()));
+    }
+
+    #[test]
+    fn inline_html_and_math_inherit_only_enclosing_inline_styles() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        for (source, text) in [("<br>", "<br>"), ("$x$", "x"), ("$$y$$", "y")] {
+            let output = renderer.render_markdown(&format!("~~***{source}***~~ {source}"));
+            let styled = text.bold().italic().crossed_out();
+            assert_eq!(output, format!("{styled} {text}"));
+        }
     }
 
     #[test]
