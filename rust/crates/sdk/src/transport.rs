@@ -19,7 +19,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::error::{SdkError, SdkErrorCode, SdkResult, SdkSentRecord};
-use crate::frame::{SdkFrame, MAX_FRAME_BYTES, PROTOCOL_VERSION};
+use crate::frame::{FrameType, SdkFrame, MAX_FRAME_BYTES, PROTOCOL_VERSION};
 
 const MAX_SENT_RECORDS: usize = 256;
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
@@ -770,6 +770,18 @@ async fn handle_server_text(
         return;
     }
 
+    // A request can carry the same UUID without answering our pending call.
+    if matches!(
+        frame.frame_type(),
+        Ok(FrameType::BrokerRequest
+            | FrameType::QueryRequest
+            | FrameType::ControlRequest
+            | FrameType::EventReplay
+            | FrameType::SessionActivate)
+    ) {
+        return;
+    }
+
     let id = match frame.response_id() {
         Ok(Some(id)) => id,
         Ok(None) => return,
@@ -1007,6 +1019,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.result(), Some(json!({"session": 7})));
+        client.close().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn echoed_request_does_not_consume_pending_response() {
+        let (listener, url) = test_server().await;
+        let server = tokio::spawn(async move {
+            let mut socket = accept(&listener).await;
+            complete_hello(&mut socket, "echo").await;
+            let request = read_frame(&mut socket).await;
+            let id = request.id().unwrap().unwrap();
+            socket
+                .send(Message::Text(request.to_json().unwrap()))
+                .await
+                .unwrap();
+            send_response(&mut socket, id, json!("actual")).await;
+        });
+        let client = SdkClient::connect(test_config(url)).await.unwrap();
+        let response = client.request("session.get", json!({})).await.unwrap();
+        assert_eq!(response.result(), Some(json!("actual")));
         client.close().await.unwrap();
         server.await.unwrap();
     }
