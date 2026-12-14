@@ -372,7 +372,7 @@ impl TerminalRenderer {
             }
             Event::End(TagEnd::Heading(..)) => {
                 state.heading_level = None;
-                output.push_str("\n\n");
+                Self::ensure_newlines(output, 2);
             }
             Event::End(TagEnd::Item) => {
                 let loose = state.list_stack.last().is_some_and(|list| list.loose);
@@ -621,8 +621,8 @@ impl TerminalRenderer {
     ) {
         if in_code_block {
             code_buffer.push_str(text);
-        } else if state.quote > 0 && text == "\n" {
-            // Keep entity newlines visible to the line-start check, without a style reset.
+        } else if text == "\n" {
+            // Style resets hide entity newlines from line-start and block-spacing checks.
             state.append_raw(output, text);
         } else {
             state.append_styled(output, text, &self.color_theme);
@@ -1259,6 +1259,12 @@ mod tests {
             strip_ansi(&output),
             "1. parent\n  • child\n    • leaf\n  • sibling\n2. next\n\nAfter"
         );
+    }
+
+    #[test]
+    fn headings_with_trailing_newlines_do_not_expand_block_spacing() {
+        let output = TerminalRenderer::new().render_markdown("# First&#10;\n\nBody\n\n##\n\nAfter");
+        assert_eq!(strip_ansi(&output), "First\n\nBody\n\nAfter");
     }
 
     #[test]
