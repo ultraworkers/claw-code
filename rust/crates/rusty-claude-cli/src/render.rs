@@ -455,7 +455,8 @@ impl TerminalRenderer {
                 }
             }
             Event::FootnoteReference(reference) => {
-                state.append_raw(output, &format!("[{reference}]"));
+                let marker = format!("[{reference}]");
+                state.append_raw(output, &state.inline_style(&marker).to_string());
             }
             Event::TaskListMarker(done) => {
                 state.append_raw(output, if done { "[x] " } else { "[ ] " });
@@ -1140,6 +1141,15 @@ mod tests {
 
         let output = TerminalRenderer::new().render_markdown("~~obsolete~~ current");
         assert_eq!(output, format!("{} current", "obsolete".crossed_out()));
+    }
+
+    #[test]
+    fn footnote_references_inherit_only_enclosing_inline_styles() {
+        use crossterm::style::Stylize;
+
+        let output = TerminalRenderer::new().render_markdown("~~***[^old]***~~ [^new]");
+        let old = "[old]".bold().italic().crossed_out();
+        assert_eq!(output, format!("{old} [new]"));
     }
 
     #[test]
