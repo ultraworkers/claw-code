@@ -770,14 +770,14 @@ async fn handle_server_text(
         return;
     }
 
-    // A request can carry the same UUID without answering our pending call.
-    if matches!(
+    // A matching UUID alone doesn't make a frame a response.
+    if !matches!(
         frame.frame_type(),
-        Ok(FrameType::BrokerRequest
-            | FrameType::QueryRequest
-            | FrameType::ControlRequest
-            | FrameType::EventReplay
-            | FrameType::SessionActivate)
+        Ok(FrameType::BrokerResponse
+            | FrameType::QueryResponse
+            | FrameType::ControlResponse
+            | FrameType::EventReplayResult
+            | FrameType::SessionActivateResult)
     ) {
         return;
     }
@@ -1024,7 +1024,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn echoed_request_does_not_consume_pending_response() {
+    async fn non_response_frames_do_not_consume_pending_response() {
         let (listener, url) = test_server().await;
         let server = tokio::spawn(async move {
             let mut socket = accept(&listener).await;
@@ -1035,6 +1035,13 @@ mod tests {
                 .send(Message::Text(request.to_json().unwrap()))
                 .await
                 .unwrap();
+            for frame in [
+                json!({"type":"progress", "requestId":id, "result":"partial"}),
+                json!({"id":id, "ok":true}),
+                json!({"type":null, "id":id}),
+            ] {
+                socket.send(Message::Text(frame.to_string())).await.unwrap();
+            }
             send_response(&mut socket, id, json!("actual")).await;
         });
         let client = SdkClient::connect(test_config(url)).await.unwrap();
