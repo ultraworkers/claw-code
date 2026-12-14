@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.73] - 2026-12-14
+
+### Fixed
+
+- HTML and math in Markdown now preserve surrounding bold, italic, and strikethrough styles in terminal output (#3583)
+
 ## [0.1.72] - 2026-12-14
 
 ### Fixed
