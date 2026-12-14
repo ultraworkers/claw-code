@@ -619,7 +619,8 @@ impl TerminalRenderer {
             .map(|column| {
                 rows.iter()
                     .filter_map(|row| row.get(column))
-                    .map(|cell| visible_width(cell))
+                    .flat_map(|cell| cell.lines())
+                    .map(visible_width)
                     .max()
                     .unwrap_or(0)
             })
@@ -667,24 +668,34 @@ impl TerminalRenderer {
     ) -> String {
         let border = format!("{}", "│".with(self.color_theme.table_border));
         let mut line = String::new();
-        line.push_str(&border);
-
-        for (index, width) in widths.iter().enumerate() {
-            let cell = row.get(index).map_or("", String::as_str);
-            let padding = width.saturating_sub(visible_width(cell));
-            let left = match alignments.get(index) {
-                Some(Alignment::Right) => padding,
-                Some(Alignment::Center) => padding / 2,
-                _ => 0,
-            };
-            line.push_str(&" ".repeat(left + 1));
-            if is_header {
-                let _ = write!(line, "{}", cell.bold().with(self.color_theme.heading));
-            } else {
-                line.push_str(cell);
-            }
-            line.push_str(&" ".repeat(padding - left + 1));
+        let mut cells = row
+            .iter()
+            .map(|cell| cell.lines().peekable())
+            .collect::<Vec<_>>();
+        loop {
             line.push_str(&border);
+
+            for (index, width) in widths.iter().enumerate() {
+                let cell = cells.get_mut(index).and_then(Iterator::next).unwrap_or("");
+                let padding = width.saturating_sub(visible_width(cell));
+                let left = match alignments.get(index) {
+                    Some(Alignment::Right) => padding,
+                    Some(Alignment::Center) => padding / 2,
+                    _ => 0,
+                };
+                line.push_str(&" ".repeat(left + 1));
+                if is_header {
+                    let _ = write!(line, "{}", cell.bold().with(self.color_theme.heading));
+                } else {
+                    line.push_str(cell);
+                }
+                line.push_str(&" ".repeat(padding - left + 1));
+                line.push_str(&border);
+            }
+            if !cells.iter_mut().any(|cell| cell.peek().is_some()) {
+                break;
+            }
+            line.push('\n');
         }
 
         line
@@ -1304,7 +1315,21 @@ mod tests {
         let output = TerminalRenderer::new()
             .render_markdown(">> | x |\n>> |---|\n>> | [first&#10;second](url) |");
         let plain = strip_ansi(&output);
-        assert!(plain.contains("[first\n│ │ second](url)"), "{plain}");
+        assert!(
+            plain.ends_with("│ │ │ [first       │\n│ │ │ second](url) │"),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn aligns_multiline_table_headers_and_uneven_cells() {
+        let output = TerminalRenderer::new().render_markdown(
+            "| A&#10;字 | B |\n| --- | ---: |\n| x | 12&#10;3 |\n| ab&#10;c | 4 |",
+        );
+        assert_eq!(
+            strip_ansi(&output),
+            "│ A  │  B │\n│ 字 │    │\n│────┼────│\n│ x  │ 12 │\n│    │  3 │\n│ ab │  4 │\n│ c  │    │"
+        );
     }
 
     #[test]
