@@ -592,6 +592,9 @@ impl TerminalRenderer {
     ) {
         if in_code_block {
             code_buffer.push_str(text);
+        } else if state.quote > 0 && text == "\n" {
+            // Keep entity newlines visible to the line-start check, without a style reset.
+            state.append_raw(output, text);
         } else {
             state.append_styled(output, text, &self.color_theme);
         }
@@ -1174,6 +1177,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["│ first", "│ second", "│ third", "outside", "plain"]
         );
+    }
+
+    #[test]
+    fn blockquote_entity_newline_preserves_depth() {
+        let output = TerminalRenderer::new().render_markdown(">> **first&#10;second**");
+        assert_eq!(strip_ansi(&output), "│ │ first\n│ │ second");
+    }
+
+    #[test]
+    fn blockquote_entity_newline_in_link_has_one_marker() {
+        let output = TerminalRenderer::new().render_markdown("> [first&NewLine;second](url)");
+        assert_eq!(strip_ansi(&output), "│ [first\n│ second](url)");
     }
 
     #[test]
