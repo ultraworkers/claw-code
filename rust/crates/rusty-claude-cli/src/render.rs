@@ -134,7 +134,8 @@ struct TableState {
 
 impl TableState {
     fn push_cell(&mut self) {
-        let cell = self.current_cell.trim().to_string();
+        // Terminal tab stops depend on the cursor column, unlike our fixed cell widths.
+        let cell = self.current_cell.trim().replace('\t', " ");
         self.current_row.push(cell);
         self.current_cell.clear();
     }
@@ -1395,6 +1396,16 @@ mod tests {
         assert_eq!(
             strip_ansi(&output).trim(),
             "│ A    │  B   │    C │\n│──────┼──────┼──────│\n│ word │ wide │ 東京 │\n│ x    │  字  │    7 │"
+        );
+    }
+
+    #[test]
+    fn table_tabs_do_not_move_borders_to_terminal_tab_stops() {
+        let output = TerminalRenderer::new()
+            .render_markdown("| A | B |\n| --- | ---: |\n| a\tb | 1 |\n| abc | 22 |");
+        assert_eq!(
+            strip_ansi(&output),
+            "│ A   │  B │\n│─────┼────│\n│ a b │  1 │\n│ abc │ 22 │"
         );
     }
 
