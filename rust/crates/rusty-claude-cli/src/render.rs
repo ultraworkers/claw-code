@@ -368,7 +368,7 @@ impl TerminalRenderer {
             }
             Event::End(TagEnd::BlockQuote(..)) => {
                 state.quote = state.quote.saturating_sub(1);
-                output.push('\n');
+                Self::ensure_newlines(output, 2);
             }
             Event::End(TagEnd::Heading(..)) => {
                 state.heading_level = None;
@@ -1265,6 +1265,16 @@ mod tests {
         assert_eq!(
             strip_ansi(&output),
             "1. parent\n  • child\n    • leaf\n  • sibling\n2. next\n\nAfter"
+        );
+    }
+
+    #[test]
+    fn nested_blockquotes_resume_without_extra_blank_lines() {
+        let output =
+            TerminalRenderer::new().render_markdown("> outer\n> > nested\n>\n> resumed\n\nAfter");
+        assert_eq!(
+            strip_ansi(&output),
+            "│ outer\n\n│ │ nested\n\n│ resumed\n\nAfter"
         );
     }
 
