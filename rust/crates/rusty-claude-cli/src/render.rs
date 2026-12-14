@@ -157,6 +157,7 @@ impl TableState {
 struct RenderState {
     emphasis: usize,
     strong: usize,
+    strikethrough: usize,
     heading_level: Option<u8>,
     quote: usize,
     list_stack: Vec<ListKind>,
@@ -179,6 +180,9 @@ impl RenderState {
         }
         if self.emphasis > 0 {
             style = style.italic();
+        }
+        if self.strikethrough > 0 {
+            style = style.crossed_out();
         }
 
         if let Some(level) = self.heading_level {
@@ -397,6 +401,10 @@ impl TerminalRenderer {
             Event::End(TagEnd::Emphasis) => state.emphasis = state.emphasis.saturating_sub(1),
             Event::Start(Tag::Strong) => state.strong += 1,
             Event::End(TagEnd::Strong) => state.strong = state.strong.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => state.strikethrough += 1,
+            Event::End(TagEnd::Strikethrough) => {
+                state.strikethrough = state.strikethrough.saturating_sub(1);
+            }
             Event::Code(code) => {
                 let rendered =
                     format!("{}", format!("`{code}`").with(self.color_theme.inline_code));
@@ -1105,6 +1113,26 @@ mod tests {
         assert!(markdown_output.contains("• item"));
         assert!(markdown_output.contains("code"));
         assert!(markdown_output.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn renders_strikethrough_without_styling_following_text() {
+        use crossterm::style::Stylize;
+
+        let output = TerminalRenderer::new().render_markdown("~~obsolete~~ current");
+        assert_eq!(output, format!("{} current", "obsolete".crossed_out()));
+    }
+
+    #[test]
+    fn streamed_strikethrough_composes_with_strong_text() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        let mut stream = MarkdownStreamState::default();
+        assert!(stream.push(&renderer, "~~**old").is_none());
+        let output = stream.push(&renderer, "**~~\n\n").unwrap();
+        let expected = "old".bold().crossed_out().with(renderer.color_theme.strong);
+        assert_eq!(output, expected.to_string());
     }
 
     #[test]
