@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.67] - 2026-12-14
+
+### Fixed
+
+- Terminal output no longer adds extra blank lines after nested Markdown lists (#3570)
+- Terminal output preserves Markdown bold and italic on inline code (#3569)
+
 ## [0.1.66] - 2026-12-14
 
 ### Fixed
