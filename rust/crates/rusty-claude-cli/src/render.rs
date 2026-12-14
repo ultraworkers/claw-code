@@ -410,18 +410,18 @@ impl TerminalRenderer {
                 self.push_text(text.as_ref(), state, output, code_buffer, *in_code_block);
             }
             Event::Html(html) => self.write_block_lines(output, &html, state.quote),
-            Event::InlineHtml(html) if state.link_stack.is_empty() && state.table.is_none() => {
-                self.write_block_lines(output, &html, state.quote);
+            Event::InlineHtml(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
+                if state.link_stack.is_empty() && state.table.is_none() {
+                    self.write_block_lines(output, &text, state.quote);
+                } else {
+                    state.append_raw(output, &text);
+                }
             }
-            Event::InlineHtml(html) => state.append_raw(output, &html),
             Event::FootnoteReference(reference) => {
                 state.append_raw(output, &format!("[{reference}]"));
             }
             Event::TaskListMarker(done) => {
                 state.append_raw(output, if done { "[x] " } else { "[ ] " });
-            }
-            Event::InlineMath(math) | Event::DisplayMath(math) => {
-                state.append_raw(output, &math);
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
                 state.link_stack.push(LinkState {
@@ -1245,6 +1245,21 @@ mod tests {
             strip_ansi(&output),
             "│ [a <span\n│ title='x'>b</span>](url)"
         );
+    }
+
+    #[test]
+    fn blockquote_multiline_math_preserves_depth() {
+        let renderer = TerminalRenderer::new();
+        let display = renderer.render_markdown(">> $$a +\n>> b$$");
+        assert_eq!(strip_ansi(&display), "│ │ a +\n│ │ b");
+        let inline = renderer.render_markdown("> sum $a +\n> b$ here");
+        assert_eq!(strip_ansi(&inline), "│ sum a +\n│ b here");
+    }
+
+    #[test]
+    fn blockquote_multiline_math_in_link_has_one_marker() {
+        let output = TerminalRenderer::new().render_markdown("> [sum $a +\n> b$](url)");
+        assert_eq!(strip_ansi(&output), "│ [sum a +\n│ b](url)");
     }
 
     #[test]
