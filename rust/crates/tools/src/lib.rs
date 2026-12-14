@@ -3899,19 +3899,24 @@ fn html_to_text(html: &str) -> String {
 /// with, through its end tag (or the end of `html` when it is never closed).
 /// Their content is code, not page text.
 fn raw_text_element_len(html: &str) -> Option<usize> {
-    let name = ["script", "style"].into_iter().find(|name| {
-        html.get(1..=name.len())
+    fn matches_name(input: &str, name: &str) -> bool {
+        input
+            .get(..name.len())
             .is_some_and(|tag| tag.eq_ignore_ascii_case(name))
-            && html
+            && input
                 .as_bytes()
-                .get(name.len() + 1)
+                .get(name.len())
                 .is_some_and(|&next| next == b'>' || next == b'/' || next.is_ascii_whitespace())
-    })?;
-    // ASCII-only lowercasing keeps byte offsets aligned with `html`.
-    let lowered = html.to_ascii_lowercase();
-    let len = lowered
-        .find(&format!("</{name}"))
-        .and_then(|close| lowered[close..].find('>').map(|end| close + end + 1))
+    }
+
+    let opening = html.strip_prefix('<')?;
+    let name = ["script", "style"]
+        .into_iter()
+        .find(|name| matches_name(opening, name))?;
+    let len = html
+        .match_indices("</")
+        .find(|&(index, _)| matches_name(&html[index + 2..], name))
+        .and_then(|(close, _)| html[close..].find('>').map(|end| close + end + 1))
         .unwrap_or(html.len());
     Some(len)
 }
@@ -3927,6 +3932,14 @@ mod html_to_text_tests {
             <body><p>Hello</p> <p>world</p></body></html>";
         assert_eq!(html_to_text(html), "Hello world");
         assert_eq!(html_to_text("<p>Text</p><script>var x = 1;"), "Text");
+    }
+
+    #[test]
+    fn given_longer_end_tag_names_when_extracting_text_then_code_stays_hidden() {
+        let html = "Before<script>const s = '</scripture>'; hidden();</ScRiPt >\
+            <style>/* </style-sheet> */ body { color: red; }</STYLE/>After";
+        assert_eq!(html_to_text(html), "BeforeAfter");
+        assert_eq!(html_to_text("Visible<script>π</scripté>hidden"), "Visible");
     }
 }
 
