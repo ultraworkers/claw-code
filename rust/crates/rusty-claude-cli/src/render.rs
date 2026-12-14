@@ -347,8 +347,8 @@ impl TerminalRenderer {
         }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                Self::ensure_newlines(output, 1);
-                Self::start_heading(state, level as u8, output);
+                Self::ensure_newlines(output, 2);
+                state.heading_level = Some(level as u8);
                 self.write_quote_markers(output, state.quote);
             }
             Event::End(TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition) => {
@@ -546,13 +546,6 @@ impl TerminalRenderer {
             }
             Event::Start(Tag::Paragraph | Tag::MetadataBlock(..) | _)
             | Event::End(TagEnd::Image | TagEnd::MetadataBlock(..) | _) => {}
-        }
-    }
-
-    fn start_heading(state: &mut RenderState, level: u8, output: &mut String) {
-        state.heading_level = Some(level);
-        if !output.is_empty() {
-            output.push('\n');
         }
     }
 
@@ -1266,6 +1259,12 @@ mod tests {
             strip_ansi(&output),
             "1. parent\n  • child\n    • leaf\n  • sibling\n2. next\n\nAfter"
         );
+    }
+
+    #[test]
+    fn headings_reuse_existing_block_separators() {
+        let output = TerminalRenderer::new().render_markdown("> note\n\n# First\n\n## Second");
+        assert_eq!(strip_ansi(&output), "│ note\n\nFirst\n\nSecond");
     }
 
     #[test]
