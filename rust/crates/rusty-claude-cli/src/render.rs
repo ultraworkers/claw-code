@@ -2,7 +2,7 @@ use std::fmt::Write as FmtWrite;
 use std::io::{self, Write};
 
 use crossterm::cursor::{MoveToColumn, RestorePosition, SavePosition};
-use crossterm::style::{Color, Print, ResetColor, SetForegroundColor, Stylize};
+use crossterm::style::{Color, Print, ResetColor, SetForegroundColor, StyledContent, Stylize};
 use crossterm::terminal::{Clear, ClearType};
 use crossterm::{execute, queue};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -172,10 +172,10 @@ struct LinkState {
 }
 
 impl RenderState {
-    fn style_text(&self, text: &str, theme: &ColorTheme) -> String {
+    fn inline_style<'a>(&self, text: &'a str) -> StyledContent<&'a str> {
         let mut style = text.stylize();
 
-        if matches!(self.heading_level, Some(1 | 2)) || self.strong > 0 {
+        if self.strong > 0 {
             style = style.bold();
         }
         if self.emphasis > 0 {
@@ -184,11 +184,15 @@ impl RenderState {
         if self.strikethrough > 0 {
             style = style.crossed_out();
         }
+        style
+    }
 
+    fn style_text(&self, text: &str, theme: &ColorTheme) -> String {
+        let mut style = self.inline_style(text);
         if let Some(level) = self.heading_level {
             style = match level {
-                1 => style.with(theme.heading),
-                2 => style.white(),
+                1 => style.bold().with(theme.heading),
+                2 => style.bold().white(),
                 3 => style.with(Color::Blue),
                 _ => style.with(Color::Grey),
             };
@@ -406,10 +410,8 @@ impl TerminalRenderer {
                 state.strikethrough = state.strikethrough.saturating_sub(1);
             }
             Event::Code(code) => {
-                let mut styled = format!("`{code}`").with(self.color_theme.inline_code);
-                if state.strikethrough > 0 {
-                    styled = styled.crossed_out();
-                }
+                let span = format!("`{code}`");
+                let styled = state.inline_style(&span).with(self.color_theme.inline_code);
                 state.append_raw(output, &styled.to_string());
             }
             Event::Rule => {
@@ -1135,6 +1137,20 @@ mod tests {
         let old = "`old`".with(color).crossed_out();
         let new = "`new`".with(color);
         assert_eq!(output, format!("{old} {new}"));
+    }
+
+    #[test]
+    fn inline_code_inherits_emphasis_and_strong_without_color_changes() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        let output = renderer.render_markdown("**`a`** ***`b`*** *`c`* `d`");
+        let color = renderer.color_theme.inline_code;
+        let a = "`a`".with(color).bold();
+        let b = "`b`".with(color).bold().italic();
+        let c = "`c`".with(color).italic();
+        let d = "`d`".with(color);
+        assert_eq!(output, format!("{a} {b} {c} {d}"));
     }
 
     #[test]
