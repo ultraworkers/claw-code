@@ -481,26 +481,7 @@ async fn connect_once(config: &SdkClientConfig, hello: &str) -> SdkResult<Connec
                 }
                 let frame = SdkFrame::from_json(&text)?;
                 if frame.is_server_hello() {
-                    if let Some(version) = frame.data.get("protocolVersion") {
-                        let version = version.as_u64().ok_or_else(|| {
-                            SdkError::new(
-                                SdkErrorCode::ProtocolError,
-                                "server protocolVersion must be an unsigned integer",
-                            )
-                        })?;
-                        if version != u64::from(PROTOCOL_VERSION) {
-                            return Err(SdkError::new(
-                                SdkErrorCode::ProtocolError,
-                                format!(
-                                    "server protocol version {version} does not match {PROTOCOL_VERSION}"
-                                ),
-                            ));
-                        }
-                    }
-                    let connection_id = frame
-                        .connection_id()
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned);
+                    let connection_id = validated_hello_connection_id(&frame)?.map(str::to_owned);
                     return Ok(ConnectedSocket {
                         socket,
                         connection_id,
@@ -749,6 +730,24 @@ fn cancel_request(
         .get(id)
 }
 
+fn validated_hello_connection_id(frame: &SdkFrame) -> SdkResult<Option<&str>> {
+    if let Some(version) = frame.data.get("protocolVersion") {
+        let version = version.as_u64().ok_or_else(|| {
+            SdkError::new(
+                SdkErrorCode::ProtocolError,
+                "server protocolVersion must be an unsigned integer",
+            )
+        })?;
+        if version != u64::from(PROTOCOL_VERSION) {
+            return Err(SdkError::new(
+                SdkErrorCode::ProtocolError,
+                format!("server protocol version {version} does not match {PROTOCOL_VERSION}"),
+            ));
+        }
+    }
+    Ok(frame.connection_id().filter(|id| !id.is_empty()))
+}
+
 async fn handle_server_text(
     text: &str,
     pending_requests: &mut HashMap<Uuid, PendingRequest>,
@@ -763,8 +762,10 @@ async fn handle_server_text(
         }
     };
     if frame.is_server_hello() {
-        if let Some(id) = frame.connection_id().filter(|id| !id.is_empty()) {
-            *connection_id.write().await = Some(id.to_string());
+        match validated_hello_connection_id(&frame) {
+            Ok(Some(id)) => *connection_id.write().await = Some(id.to_owned()),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "ignoring invalid SDK server hello"),
         }
         return;
     }
@@ -941,6 +942,26 @@ mod tests {
             SdkClient::connect(config).await.unwrap_err().code,
             SdkErrorCode::InvalidInput
         );
+    }
+
+    #[tokio::test]
+    async fn follow_up_hello_checks_version_before_updating_connection_id() {
+        let mut pending = HashMap::new();
+        let records = Arc::new(Mutex::new(SentRecordStore::new()));
+        let id = Arc::new(RwLock::new(Some("initial".to_string())));
+        for (version, expected) in [
+            (json!("3"), "initial"),
+            (json!(4), "initial"),
+            (json!(PROTOCOL_VERSION), "updated"),
+        ] {
+            let hello = json!({
+                "type": "broker_hello",
+                "connectionId": "updated",
+                "protocolVersion": version,
+            });
+            handle_server_text(&hello.to_string(), &mut pending, &records, &id).await;
+            assert_eq!(id.read().await.as_deref(), Some(expected));
+        }
     }
 
     #[tokio::test]
