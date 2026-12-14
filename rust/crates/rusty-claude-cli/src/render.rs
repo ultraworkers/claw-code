@@ -122,6 +122,13 @@ enum ListKind {
     Ordered { next_index: u64 },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListState {
+    kind: ListKind,
+    quote_depth: usize,
+    loose: bool,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 struct TableState {
     alignments: Vec<Alignment>,
@@ -160,7 +167,7 @@ struct RenderState {
     strikethrough: usize,
     heading_level: Option<u8>,
     quote: usize,
-    list_stack: Vec<ListKind>,
+    list_stack: Vec<ListState>,
     link_stack: Vec<LinkState>,
     table: Option<TableState>,
 }
@@ -343,7 +350,14 @@ impl TerminalRenderer {
             Event::End(TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition) => {
                 Self::ensure_newlines(output, 1);
             }
-            Event::End(TagEnd::Paragraph) => output.push_str("\n\n"),
+            Event::End(TagEnd::Paragraph) => {
+                // Tight items omit paragraph events. A paragraph in a deeper
+                // block quote doesn't tell us anything about the enclosing list.
+                if let Some(list) = state.list_stack.last_mut() {
+                    list.loose |= list.quote_depth == state.quote;
+                }
+                output.push_str("\n\n");
+            }
             Event::Start(Tag::BlockQuote(..)) => {
                 Self::ensure_newlines(output, 1);
                 state.quote += 1;
@@ -356,7 +370,10 @@ impl TerminalRenderer {
                 state.heading_level = None;
                 output.push_str("\n\n");
             }
-            Event::End(TagEnd::Item) => Self::ensure_newlines(output, 1),
+            Event::End(TagEnd::Item) => {
+                let loose = state.list_stack.last().is_some_and(|list| list.loose);
+                Self::ensure_newlines(output, if loose { 2 } else { 1 });
+            }
             Event::SoftBreak | Event::HardBreak => {
                 state.append_raw(output, "\n");
                 // Buffered links emit continuation markers when the label is flushed.
@@ -370,7 +387,11 @@ impl TerminalRenderer {
                     Some(index) => ListKind::Ordered { next_index: index },
                     None => ListKind::Unordered,
                 };
-                state.list_stack.push(kind);
+                state.list_stack.push(ListState {
+                    kind,
+                    quote_depth: state.quote,
+                    loose: false,
+                });
             }
             Event::End(TagEnd::List(..)) => {
                 state.list_stack.pop();
@@ -556,7 +577,7 @@ impl TerminalRenderer {
         let depth = state.list_stack.len().saturating_sub(1);
         output.push_str(&"  ".repeat(depth));
 
-        let marker = match state.list_stack.last_mut() {
+        let marker = match state.list_stack.last_mut().map(|list| &mut list.kind) {
             Some(ListKind::Ordered { next_index }) => {
                 let value = *next_index;
                 *next_index += 1;
@@ -1209,6 +1230,16 @@ mod tests {
         assert!(plain_text.contains("2. second"));
         assert!(plain_text.contains("  • nested"));
         assert!(plain_text.contains("  • child"));
+    }
+
+    #[test]
+    fn loose_parent_keeps_spacing_after_tight_children() {
+        let output =
+            TerminalRenderer::new().render_markdown("- parent\n  - child\n  - sibling\n\n- next");
+        assert_eq!(
+            strip_ansi(&output),
+            "• parent\n\n  • child\n  • sibling\n\n• next"
+        );
     }
 
     #[test]
