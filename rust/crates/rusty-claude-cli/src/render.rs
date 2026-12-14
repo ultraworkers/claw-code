@@ -577,6 +577,7 @@ impl TerminalRenderer {
         depth: usize,
     ) {
         let mut highlighted = self.highlight_code(code_buffer, code_language);
+        Self::ensure_newlines(&mut highlighted, 1);
         let _ = write!(
             highlighted,
             "{}",
@@ -1297,6 +1298,21 @@ mod tests {
         let renderer = TerminalRenderer::new();
         assert_eq!(strip_ansi(&renderer.render_markdown("> ---")), "│ ---");
         assert_eq!(strip_ansi(&renderer.render_markdown(">> ***")), "│ │ ---");
+    }
+
+    #[test]
+    fn code_frame_footer_starts_a_new_line_at_eof() {
+        let renderer = TerminalRenderer::new();
+        for markdown in ["```\nlast", "```\nlast\n", "```\nlast\n```"] {
+            let output = renderer.render_markdown(markdown);
+            assert_eq!(strip_ansi(&output), "╭─ code\nlast\n╰─");
+        }
+    }
+
+    #[test]
+    fn quoted_code_frame_footer_keeps_depth_at_eof() {
+        let output = TerminalRenderer::new().render_markdown(">> ```\n>> last");
+        assert_eq!(strip_ansi(&output), "│ │ ╭─ code\n│ │ last\n│ │ ╰─");
     }
 
     #[test]
