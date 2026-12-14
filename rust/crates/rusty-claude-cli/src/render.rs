@@ -356,7 +356,7 @@ impl TerminalRenderer {
                 state.heading_level = None;
                 output.push_str("\n\n");
             }
-            Event::End(TagEnd::Item) => state.append_raw(output, "\n"),
+            Event::End(TagEnd::Item) => Self::ensure_newlines(output, 1),
             Event::SoftBreak | Event::HardBreak => {
                 state.append_raw(output, "\n");
                 // Buffered links emit continuation markers when the label is flushed.
@@ -374,7 +374,10 @@ impl TerminalRenderer {
             }
             Event::End(TagEnd::List(..)) => {
                 state.list_stack.pop();
-                output.push('\n');
+                // A nested list's final item already terminated the parent line.
+                if state.list_stack.is_empty() {
+                    Self::ensure_newlines(output, 2);
+                }
             }
             Event::Start(Tag::Item) => {
                 self.write_quote_markers(output, state.quote);
@@ -1209,6 +1212,16 @@ mod tests {
     }
 
     #[test]
+    fn tight_nested_lists_resume_without_extra_blank_lines() {
+        let output = TerminalRenderer::new()
+            .render_markdown("1. parent\n   - child\n     - leaf\n   - sibling\n2. next\n\nAfter");
+        assert_eq!(
+            strip_ansi(&output),
+            "1. parent\n  • child\n    • leaf\n  • sibling\n2. next\n\nAfter"
+        );
+    }
+
+    #[test]
     fn preserves_blockquote_marker_across_soft_and_hard_breaks() {
         let output = TerminalRenderer::new()
             .render_markdown("> first\n> second  \n> third\n\noutside\nplain");
@@ -1247,13 +1260,7 @@ mod tests {
         assert_eq!(strip_ansi(&tight).trim(), "│ • first\n│ • second");
 
         let loose = renderer.render_markdown(">> 1. first\n>>\n>> 2. second");
-        assert_eq!(
-            strip_ansi(&loose)
-                .lines()
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>(),
-            ["│ │ 1. first", "│ │ 2. second"]
-        );
+        assert_eq!(strip_ansi(&loose), "│ │ 1. first\n\n│ │ 2. second");
     }
 
     #[test]
