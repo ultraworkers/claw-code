@@ -481,8 +481,13 @@ async fn connect_once(config: &SdkClientConfig, hello: &str) -> SdkResult<Connec
                 }
                 let frame = SdkFrame::from_json(&text)?;
                 if frame.is_server_hello() {
-                    if let Some(version) = frame.data.get("protocolVersion").and_then(Value::as_u64)
-                    {
+                    if let Some(version) = frame.data.get("protocolVersion") {
+                        let version = version.as_u64().ok_or_else(|| {
+                            SdkError::new(
+                                SdkErrorCode::ProtocolError,
+                                "server protocolVersion must be an unsigned integer",
+                            )
+                        })?;
                         if version != u64::from(PROTOCOL_VERSION) {
                             return Err(SdkError::new(
                                 SdkErrorCode::ProtocolError,
@@ -934,6 +939,27 @@ mod tests {
             SdkClient::connect(config).await.unwrap_err().code,
             SdkErrorCode::InvalidInput
         );
+    }
+
+    #[tokio::test]
+    async fn handshake_rejects_invalid_or_incompatible_protocol_versions() {
+        for version in [json!(-1), json!(3.5), json!("3"), Value::Null, json!(4)] {
+            let (listener, url) = test_server().await;
+            let hello = json!({"type":"hello", "protocolVersion":version});
+            let server = tokio::spawn(async move {
+                let mut socket = accept(&listener).await;
+                read_frame(&mut socket).await;
+                socket.send(Message::Text(hello.to_string())).await.unwrap();
+            });
+
+            let client_hello = SdkFrame::client_hello(&[]).to_json().unwrap();
+            let result = connect_once(&test_config(url), &client_hello).await;
+            server.await.unwrap();
+            assert!(
+                matches!(result, Err(error) if error.code == SdkErrorCode::ProtocolError),
+                "expected protocol error for version {version}"
+            );
+        }
     }
 
     #[tokio::test]
