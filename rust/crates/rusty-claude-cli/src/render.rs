@@ -733,9 +733,9 @@ impl TerminalRenderer {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MarkdownStreamState {
     pending: String,
-    /// Track whether the last emitted output ended with a newline.
-    /// Used to ensure proper spacing when resuming from a buffer.
-    last_output_ends_with_newline: bool,
+    // Rendering trims trailing whitespace. Restore the blank line only when
+    // another block arrives, not at the end of the response.
+    needs_separator: bool,
 }
 
 impl MarkdownStreamState {
@@ -749,18 +749,11 @@ impl MarkdownStreamState {
         let mut rendered = renderer.markdown_to_ansi(&ready);
         let stripped = strip_ansi(&rendered);
 
-        // If the previous output didn't end with a newline and this chunk starts
-        // with a block-level element, ensure proper spacing before it.
-        if !self.last_output_ends_with_newline
-            && !rendered.is_empty()
-            && (stripped.starts_with("\u{256d}\u{2500}")
-                || stripped.starts_with("```")
-                || stripped.starts_with("|")
-                || stripped.starts_with("• ")
-                || stripped.starts_with("1. ")
-                || stripped.starts_with("-"))
-        {
-            rendered = format!("\n\n{}", rendered);
+        if rendered.is_empty() {
+            return Some(rendered);
+        }
+        if self.needs_separator {
+            rendered.insert_str(0, "\n\n");
         }
 
         // When markdown ends with a code block closing marker or other block-level element,
@@ -777,7 +770,7 @@ impl MarkdownStreamState {
             }
         }
 
-        self.last_output_ends_with_newline = rendered.ends_with('\n');
+        self.needs_separator = !rendered.ends_with('\n');
         Some(rendered)
     }
 
@@ -790,23 +783,10 @@ impl MarkdownStreamState {
             let pending = std::mem::take(&mut self.pending);
             let mut rendered = renderer.markdown_to_ansi(&pending);
 
-            // If the previous output didn't end with a newline and this output
-            // starts with a block-level element, ensure proper spacing.
-            if !self.last_output_ends_with_newline && !rendered.is_empty() {
-                // Check if output starts with a block element by looking for common markers
-                let stripped = strip_ansi(&rendered);
-                if stripped.starts_with("\u{256d}\u{2500}")
-                    || stripped.starts_with("```")
-                    || stripped.starts_with("|")
-                    || stripped.starts_with("• ")
-                    || stripped.starts_with("1. ")
-                    || stripped.starts_with("-")
-                {
-                    rendered = format!("\n\n{}", rendered);
-                }
+            if self.needs_separator && !rendered.is_empty() {
+                rendered.insert_str(0, "\n\n");
             }
-
-            self.last_output_ends_with_newline = rendered.ends_with('\n');
+            self.needs_separator = false;
             Some(rendered)
         }
     }
@@ -1547,6 +1527,19 @@ mod tests {
 
         let output = String::from_utf8_lossy(&out);
         assert!(output.contains("Working"));
+    }
+
+    #[test]
+    fn streamed_paragraphs_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let mut state = MarkdownStreamState::default();
+        let mut output = state.push(&renderer, "First.\n\n").unwrap();
+        output.push_str(&state.push(&renderer, "**Second.**\n\nLast.").unwrap());
+        output.push_str(&state.flush(&renderer).unwrap());
+        assert_eq!(
+            output,
+            renderer.render_markdown("First.\n\n**Second.**\n\nLast.")
+        );
     }
 
     #[test]
