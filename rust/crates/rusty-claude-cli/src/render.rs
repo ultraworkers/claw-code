@@ -569,14 +569,9 @@ impl TerminalRenderer {
         );
     }
 
-    fn finish_code_block(
-        &self,
-        code_buffer: &str,
-        code_language: &str,
-        output: &mut String,
-        depth: usize,
-    ) {
-        let mut highlighted = self.highlight_code(code_buffer, code_language);
+    fn finish_code_block(&self, code_buffer: &str, info: &str, output: &mut String, depth: usize) {
+        let language = info.split_whitespace().next().unwrap_or_default();
+        let mut highlighted = self.highlight_code(code_buffer, language);
         Self::ensure_newlines(&mut highlighted, 1);
         let _ = write!(
             highlighted,
@@ -1166,6 +1161,16 @@ mod tests {
         assert!(plain_text.contains("fn hi"));
         assert!(markdown_output.contains('\u{1b}'));
         assert!(markdown_output.contains("[48;5;236m"));
+    }
+
+    #[test]
+    fn fence_metadata_preserves_language_highlighting_and_title() {
+        let renderer = TerminalRenderer::new();
+        let rust = renderer.render_markdown("```rust\nfn main() {}\n```");
+        let annotated = renderer.render_markdown("```rust title=main.rs\nfn main() {}\n```");
+
+        assert!(strip_ansi(&annotated).starts_with("╭─ rust title=main.rs\n"));
+        assert_eq!(annotated.lines().nth(1), rust.lines().nth(1));
     }
 
     #[test]
