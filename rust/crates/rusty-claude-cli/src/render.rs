@@ -493,11 +493,9 @@ impl TerminalRenderer {
                 }
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
-                let rendered = format!(
-                    "{}",
-                    format!("[image:{dest_url}]").with(self.color_theme.link)
-                );
-                state.append_raw(output, &rendered);
+                let marker = format!("[image:{dest_url}]");
+                let styled = state.inline_style(&marker).with(self.color_theme.link);
+                state.append_raw(output, &styled.to_string());
             }
             Event::Start(Tag::Table(alignments)) => {
                 Self::ensure_newlines(output, 1);
@@ -1142,6 +1140,18 @@ mod tests {
 
         let output = TerminalRenderer::new().render_markdown("~~obsolete~~ current");
         assert_eq!(output, format!("{} current", "obsolete".crossed_out()));
+    }
+
+    #[test]
+    fn image_markers_inherit_inline_styles_only_inside_the_span() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        let output = renderer.render_markdown("~~***![](old.png)***~~ ![](new.png)");
+        let color = renderer.color_theme.link;
+        let old = "[image:old.png]".with(color).bold().italic().crossed_out();
+        let new = "[image:new.png]".with(color);
+        assert_eq!(output, format!("{old} {new}"));
     }
 
     #[test]
