@@ -441,7 +441,10 @@ impl TerminalRenderer {
                     for (index, line) in markdown.split('\n').enumerate() {
                         if index > 0 {
                             rendered.push('\n');
-                            self.write_quote_markers(&mut rendered, state.quote);
+                            // Tables prefix each line after laying out the cells.
+                            if state.table.is_none() {
+                                self.write_quote_markers(&mut rendered, state.quote);
+                            }
                         }
                         let _ = write!(
                             rendered,
@@ -1294,6 +1297,14 @@ mod tests {
     fn blockquote_table_prefixes_header_separator_and_rows() {
         let output = TerminalRenderer::new().render_markdown(">> | x |\n>> |---|\n>> | y |");
         assert_eq!(strip_ansi(&output), "│ │ │ x │\n│ │ │───│\n│ │ │ y │");
+    }
+
+    #[test]
+    fn blockquote_table_link_continuation_gets_quote_depth_once() {
+        let output = TerminalRenderer::new()
+            .render_markdown(">> | x |\n>> |---|\n>> | [first&#10;second](url) |");
+        let plain = strip_ansi(&output);
+        assert!(plain.contains("[first\n│ │ second](url)"), "{plain}");
     }
 
     #[test]
