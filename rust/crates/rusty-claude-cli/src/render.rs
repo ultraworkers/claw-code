@@ -406,9 +406,11 @@ impl TerminalRenderer {
                 state.strikethrough = state.strikethrough.saturating_sub(1);
             }
             Event::Code(code) => {
-                let rendered =
-                    format!("{}", format!("`{code}`").with(self.color_theme.inline_code));
-                state.append_raw(output, &rendered);
+                let mut styled = format!("`{code}`").with(self.color_theme.inline_code);
+                if state.strikethrough > 0 {
+                    styled = styled.crossed_out();
+                }
+                state.append_raw(output, &styled.to_string());
             }
             Event::Rule => {
                 Self::ensure_newlines(output, 1);
@@ -1121,6 +1123,18 @@ mod tests {
 
         let output = TerminalRenderer::new().render_markdown("~~obsolete~~ current");
         assert_eq!(output, format!("{} current", "obsolete".crossed_out()));
+    }
+
+    #[test]
+    fn strikethrough_applies_only_to_enclosed_inline_code() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        let output = renderer.render_markdown("~~`old`~~ `new`");
+        let color = renderer.color_theme.inline_code;
+        let old = "`old`".with(color).crossed_out();
+        let new = "`new`".with(color);
+        assert_eq!(output, format!("{old} {new}"));
     }
 
     #[test]
