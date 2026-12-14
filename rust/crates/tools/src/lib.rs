@@ -3862,10 +3862,17 @@ fn html_to_text(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut in_tag = false;
     let mut previous_was_space = false;
+    let mut skip_until = 0;
 
-    for ch in html.chars() {
+    for (index, ch) in html.char_indices() {
+        if index < skip_until {
+            continue;
+        }
         match ch {
-            '<' => in_tag = true,
+            '<' => match raw_text_element_len(&html[index..]) {
+                Some(len) => skip_until = index + len,
+                None => in_tag = true,
+            },
             '>' => in_tag = false,
             _ if in_tag => {}
             '&' => {
@@ -3886,6 +3893,41 @@ fn html_to_text(html: &str) -> String {
     }
 
     collapse_whitespace(&decode_html_entities(&text))
+}
+
+/// Byte length of the `<script>` or `<style>` element that `html` starts
+/// with, through its end tag (or the end of `html` when it is never closed).
+/// Their content is code, not page text.
+fn raw_text_element_len(html: &str) -> Option<usize> {
+    let name = ["script", "style"].into_iter().find(|name| {
+        html.get(1..=name.len())
+            .is_some_and(|tag| tag.eq_ignore_ascii_case(name))
+            && html
+                .as_bytes()
+                .get(name.len() + 1)
+                .is_some_and(|&next| next == b'>' || next == b'/' || next.is_ascii_whitespace())
+    })?;
+    // ASCII-only lowercasing keeps byte offsets aligned with `html`.
+    let lowered = html.to_ascii_lowercase();
+    let len = lowered
+        .find(&format!("</{name}"))
+        .and_then(|close| lowered[close..].find('>').map(|end| close + end + 1))
+        .unwrap_or(html.len());
+    Some(len)
+}
+
+#[cfg(test)]
+mod html_to_text_tests {
+    use super::html_to_text;
+
+    #[test]
+    fn script_and_style_content_is_not_page_text() {
+        let html = "<html><head><style>body { color: red; }</style>\
+            <SCRIPT type=\"text/javascript\">if (1 < 2) { track(); }</SCRIPT></head>\
+            <body><p>Hello</p> <p>world</p></body></html>";
+        assert_eq!(html_to_text(html), "Hello world");
+        assert_eq!(html_to_text("<p>Text</p><script>var x = 1;"), "Text");
+    }
 }
 
 fn decode_html_entities(input: &str) -> String {
