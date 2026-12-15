@@ -154,6 +154,7 @@ impl SentRecordStore {
 
 struct RequestMessage {
     id: Uuid,
+    expected_response: FrameType,
     operation: Option<String>,
     serialized: String,
     deadline: Instant,
@@ -169,6 +170,7 @@ enum ClientCommand {
 }
 
 struct PendingRequest {
+    expected_response: FrameType,
     response_tx: oneshot::Sender<SdkResult<SdkFrame>>,
     sent_record: SdkSentRecord,
 }
@@ -247,7 +249,7 @@ impl SdkClient {
             .await
     }
 
-    /// Send a typed frame, replacing its `id` with a fresh UUID for correlation.
+    /// Send a request frame, correlating by fresh UUID and matching response type.
     pub async fn request_frame(&self, frame: SdkFrame) -> SdkResult<SdkFrame> {
         self.request_frame_with_timeout(frame, self.config.request_timeout)
             .await
@@ -269,12 +271,21 @@ impl SdkClient {
         frame.set_id(id);
         let operation = frame.operation();
         let serialized = self.config.serialize_outgoing(&frame)?;
+        let expected_response = match frame.frame_type()? {
+            FrameType::BrokerRequest => FrameType::BrokerResponse,
+            FrameType::QueryRequest => FrameType::QueryResponse,
+            FrameType::ControlRequest => FrameType::ControlResponse,
+            FrameType::EventReplay => FrameType::EventReplayResult,
+            FrameType::SessionActivate => FrameType::SessionActivateResult,
+            _ => return Err(SdkError::frame_error("expected a request frame")),
+        };
 
         let deadline = Instant::now() + request_timeout;
         let (response_tx, response_rx) = oneshot::channel();
         self.command_tx
             .send(ClientCommand::Request(RequestMessage {
                 id,
+                expected_response,
                 operation,
                 serialized,
                 deadline,
@@ -679,6 +690,7 @@ async fn send_request(
     pending_requests.insert(
         request.id,
         PendingRequest {
+            expected_response: request.expected_response,
             response_tx: request.response_tx,
             sent_record: sent_record.clone(),
         },
@@ -770,17 +782,9 @@ async fn handle_server_text(
         return;
     }
 
-    // A matching UUID alone doesn't make a frame a response.
-    if !matches!(
-        frame.frame_type(),
-        Ok(FrameType::BrokerResponse
-            | FrameType::QueryResponse
-            | FrameType::ControlResponse
-            | FrameType::EventReplayResult
-            | FrameType::SessionActivateResult)
-    ) {
+    let Ok(response_type) = frame.frame_type() else {
         return;
-    }
+    };
 
     let id = match frame.response_id() {
         Ok(Some(id)) => id,
@@ -790,7 +794,11 @@ async fn handle_server_text(
             return;
         }
     };
-    if let Some(pending) = pending_requests.remove(&id) {
+    if let std::collections::hash_map::Entry::Occupied(entry) = pending_requests.entry(id) {
+        if entry.get().expected_response != response_type {
+            return;
+        }
+        let pending = entry.remove();
         sent_records
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1024,7 +1032,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_response_frames_do_not_consume_pending_response() {
+    async fn unrelated_frames_do_not_consume_pending_response() {
         let (listener, url) = test_server().await;
         let server = tokio::spawn(async move {
             let mut socket = accept(&listener).await;
@@ -1039,6 +1047,7 @@ mod tests {
                 json!({"type":"progress", "requestId":id, "result":"partial"}),
                 json!({"id":id, "ok":true}),
                 json!({"type":null, "id":id}),
+                json!({"type":"query_response", "id":id, "result":"wrong family"}),
             ] {
                 socket.send(Message::Text(frame.to_string())).await.unwrap();
             }
@@ -1047,6 +1056,38 @@ mod tests {
         let client = SdkClient::connect(test_config(url)).await.unwrap();
         let response = client.request("session.get", json!({})).await.unwrap();
         assert_eq!(response.result(), Some(json!("actual")));
+        client.close().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn typed_requests_ignore_broker_responses_with_matching_ids() {
+        let (listener, url) = test_server().await;
+        let pairs = [
+            ("query_request", "query_response"),
+            ("control_request", "control_response"),
+            ("event_replay", "event_replay_result"),
+            ("session_activate", "session_activate_result"),
+        ];
+        let server = tokio::spawn(async move {
+            let mut socket = accept(&listener).await;
+            complete_hello(&mut socket, "typed").await;
+            for (_, reply) in pairs {
+                let id = read_frame(&mut socket).await.id().unwrap().unwrap();
+                send_response(&mut socket, id, json!("wrong family")).await;
+                let response = json!({"type":reply, "id":id});
+                socket
+                    .send(Message::Text(response.to_string()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = SdkClient::connect(test_config(url)).await.unwrap();
+        for (kind, reply) in pairs {
+            let frame = serde_json::from_value(json!({"type":kind})).unwrap();
+            let response = client.request_frame(frame).await.unwrap();
+            assert_eq!(response.data["type"], reply);
+        }
         client.close().await.unwrap();
         server.await.unwrap();
     }
