@@ -116,10 +116,13 @@ impl SdkFrame {
         }
     }
 
-    /// Set the frame's correlation UUID.
+    /// Set the frame's correlation UUID, keeping an existing `requestId` in sync.
     pub fn set_id(&mut self, id: Uuid) {
-        self.data
-            .insert("id".to_string(), Value::String(id.to_string()));
+        let id = Value::String(id.to_string());
+        if let Some(alias) = self.data.get_mut("requestId") {
+            *alias = id.clone();
+        }
+        self.data.insert("id".to_string(), id);
     }
 
     /// Read a response correlation UUID from either supported field name.
@@ -385,6 +388,21 @@ mod tests {
         assert!(SdkFrame::from_json("{").is_err());
         assert!(SdkFrame::from_json("[]").is_err());
         assert!(SdkFrame::from_json("null").is_err());
+    }
+
+    #[test]
+    fn set_id_refreshes_only_existing_request_id_aliases() {
+        let mut frame = SdkFrame::broker_request(Uuid::nil(), "list".into(), Value::Null);
+        frame.set_id(Uuid::new_v4());
+        assert!(!frame.data.contains_key("requestId"));
+
+        frame
+            .data
+            .insert("requestId".into(), frame.data["id"].clone());
+        let fresh = Uuid::new_v4();
+        frame.set_id(fresh);
+        assert_eq!(frame.data["requestId"], fresh.to_string());
+        assert_eq!(frame.response_id().unwrap(), Some(fresh));
     }
 
     #[test]
