@@ -167,6 +167,7 @@ struct RenderState {
     strikethrough: usize,
     heading_level: Option<u8>,
     quote: usize,
+    image_depth: usize,
     list_stack: Vec<ListState>,
     link_stack: Vec<LinkState>,
     table: Option<TableState>,
@@ -368,6 +369,14 @@ impl TerminalRenderer {
     ) {
         // Tight definitions can start with inline content instead of a paragraph.
         // Wait for content: a definition may instead contain another block quote.
+        if state.image_depth > 0 {
+            match event {
+                Event::Start(Tag::Image { .. }) => state.image_depth += 1,
+                Event::End(TagEnd::Image) => state.image_depth -= 1,
+                _ => {}
+            }
+            return;
+        }
         if state.quote > 0
             && !*in_code_block
             && state.table.is_none()
@@ -538,6 +547,7 @@ impl TerminalRenderer {
                 }
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
+                state.image_depth += 1;
                 let marker = format!("[image:{dest_url}]");
                 let style = state.inline_span_style(false);
                 if !state.push_link_piece(&marker, Some(style)) {
@@ -590,8 +600,11 @@ impl TerminalRenderer {
                     table.push_cell();
                 }
             }
+            Event::End(TagEnd::Image) => {
+                state.image_depth = state.image_depth.saturating_sub(1);
+            }
             Event::Start(Tag::Paragraph | Tag::MetadataBlock(..) | _)
-            | Event::End(TagEnd::Image | TagEnd::MetadataBlock(..) | _) => {}
+            | Event::End(TagEnd::MetadataBlock(..) | _) => {}
         }
     }
 
@@ -2103,6 +2116,27 @@ mod tests {
             .underlined();
         let new = "[plain](https://example.com)".with(color).underlined();
         assert_eq!(output, format!("{old} {new}"));
+    }
+
+    #[test]
+    fn image_markers_do_not_leak_alt_text() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        let color = renderer.color_theme.link;
+        let marker = "[image:diagram.png]".with(color);
+        assert_eq!(
+            renderer.render_markdown("![diagram](diagram.png)"),
+            marker.to_string()
+        );
+        assert_eq!(
+            renderer.render_markdown("![**bold** `code`](diagram.png)"),
+            marker.to_string()
+        );
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("[![alt](img.png)](https://example.com)")),
+            "[[image:img.png]](https://example.com)"
+        );
     }
 
     #[test]
