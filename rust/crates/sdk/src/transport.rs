@@ -810,18 +810,18 @@ async fn handle_server_text(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(id);
+        let status = frame.data.get("status");
+        let broker = response_type == FrameType::BrokerResponse;
         let result = if frame.data.get("ok") == Some(&Value::Bool(false))
-            || frame.data.get("status").and_then(Value::as_str) == Some("error")
+            || status.and_then(Value::as_str) == Some("error")
         {
             Err(error_from_response(&frame))
+        } else if broker && status.is_some_and(|value| !value.is_string()) {
+            Err(SdkError::frame_error("invalid 'status' field"))
         } else if frame.data.contains_key("ok") {
             frame.ok().map(|_| frame)
-        } else if response_type == FrameType::BrokerResponse {
-            match frame.data.get("status") {
-                None if frame.data.contains_key("error") => Err(error_from_response(&frame)),
-                None | Some(Value::String(_)) => Ok(frame),
-                Some(_) => Err(SdkError::frame_error("invalid 'status' field")),
-            }
+        } else if broker && status.is_none() && frame.data.contains_key("error") {
+            Err(error_from_response(&frame))
         } else {
             Ok(frame)
         };
@@ -1125,6 +1125,7 @@ mod tests {
             json!({}),
             json!({"status":"ok","error":null}),
             json!({"ok":true,"error":null}),
+            json!({"ok":true,"status":"ok"}),
         ];
         let count = cases.len();
         let server = tokio::spawn(async move {
@@ -1158,6 +1159,8 @@ mod tests {
             json!({"ok":"false"}),
             json!({"ok":null}),
             json!({"ok":1}),
+            json!({"ok":true,"status":false}),
+            json!({"ok":true,"status":null}),
             json!({"status":null,"error":error}),
             json!({"status":false,"error":error}),
             json!({"error":null}),
