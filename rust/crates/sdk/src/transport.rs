@@ -816,6 +816,11 @@ async fn handle_server_text(
             Err(error_from_response(&frame))
         } else if frame.data.contains_key("ok") {
             frame.ok().map(|_| frame)
+        } else if response_type == FrameType::BrokerResponse
+            && !frame.data.contains_key("status")
+            && frame.data.get("error").is_some_and(Value::is_object)
+        {
+            Err(error_from_response(&frame))
         } else {
             Ok(frame)
         };
@@ -1178,27 +1183,32 @@ mod tests {
     #[tokio::test]
     async fn broker_errors_are_returned_with_typed_codes() {
         let (listener, url) = test_server().await;
+        let cases = [json!({"ok":false}), json!({})];
+        let count = cases.len();
         let server = tokio::spawn(async move {
             let mut socket = accept(&listener).await;
             complete_hello(&mut socket, "errors").await;
-            let request = read_frame(&mut socket).await;
-            let id = request.id().unwrap().unwrap();
-            socket
-                .send(Message::Text(
-                    json!({"type":"broker_response", "id":id, "ok":false, "error":{"code":"not_found", "message":"missing"}})
-                        .to_string(),
-                ))
-                .await
-                .unwrap();
+            for mut response in cases {
+                let request = read_frame(&mut socket).await;
+                response["type"] = json!("broker_response");
+                response["id"] = request.data["id"].clone();
+                response["error"] = json!({"code":"not_found", "message":"missing"});
+                socket
+                    .send(Message::Text(response.to_string()))
+                    .await
+                    .unwrap();
+            }
         });
         let client = SdkClient::connect(test_config(url)).await.unwrap();
-        let error = client
-            .request("session.missing", json!({}))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, SdkErrorCode::NotFound);
-        assert_eq!(error.message, "missing");
-        assert!(error.sent_record.is_none());
+        for _ in 0..count {
+            let error = client
+                .request("session.missing", json!({}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, SdkErrorCode::NotFound);
+            assert_eq!(error.message, "missing");
+            assert!(error.sent_record.is_none());
+        }
         client.close().await.unwrap();
         server.await.unwrap();
     }
