@@ -318,7 +318,22 @@ impl TerminalRenderer {
 
         // Preserve literal ASCII punctuation in prose, including CLI flags.
         let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
-        for event in Parser::new_ext(&normalized, options) {
+        let mut events = Parser::new_ext(&normalized, options).peekable();
+        while let Some(event) = events.next() {
+            let event = match event {
+                Event::Html(html) => {
+                    // pulldown-cmark emits multiline HTML blocks line-by-line;
+                    // coalesce them so comments spanning lines are stripped.
+                    let mut combined = String::from(html);
+                    while matches!(events.peek(), Some(Event::Html(_))) {
+                        if let Some(Event::Html(next)) = events.next() {
+                            combined.push_str(&next);
+                        }
+                    }
+                    Event::Html(combined.into())
+                }
+                other => other,
+            };
             self.render_event(
                 event,
                 &mut state,
@@ -507,8 +522,9 @@ impl TerminalRenderer {
             }
             Event::Html(html) => {
                 let visible = strip_html_comments(&html);
+                let visible = visible.trim_matches('\n');
                 if !visible.trim().is_empty() {
-                    self.write_block_lines(output, &visible, state.quote);
+                    self.write_block_lines(output, visible, state.quote);
                 }
             }
             Event::InlineHtml(text) => {
@@ -2253,6 +2269,24 @@ mod tests {
                 expected,
                 "source: {source:?}"
             );
+        }
+    }
+
+    #[test]
+    fn multiline_html_comments_are_omitted() {
+        let renderer = TerminalRenderer::new();
+        for (source, expected) in [
+            ("Before\n<!--\nhidden\n-->\nAfter", "Before\n\nAfter"),
+            (
+                "<!--\nhidden\n-->\n<div>visible</div>",
+                "<div>visible</div>",
+            ),
+        ] {
+            let output = renderer.render_markdown(source);
+            let plain = strip_ansi(&output);
+            assert!(!plain.contains("<!--"), "{plain}");
+            assert!(!plain.contains("hidden"), "{plain}");
+            assert_eq!(plain, expected, "source: {source:?}");
         }
     }
 }
