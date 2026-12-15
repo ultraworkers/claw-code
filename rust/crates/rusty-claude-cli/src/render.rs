@@ -175,7 +175,22 @@ struct RenderState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LinkState {
     destination: String,
+    pieces: Vec<LinkPiece>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkPiece {
     text: String,
+    style: Option<InlineSpanStyle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InlineSpanStyle {
+    strong: bool,
+    emphasis: bool,
+    strikethrough: bool,
+    heading_level: Option<u8>,
+    inline_code: bool,
 }
 
 impl RenderState {
@@ -216,17 +231,42 @@ impl RenderState {
         format!("{style}")
     }
 
+    fn inline_span_style(&self, inline_code: bool) -> InlineSpanStyle {
+        InlineSpanStyle {
+            strong: self.strong > 0,
+            emphasis: self.emphasis > 0,
+            strikethrough: self.strikethrough > 0,
+            heading_level: self.heading_level,
+            inline_code,
+        }
+    }
+
+    fn push_link_piece(&mut self, text: &str, style: Option<InlineSpanStyle>) -> bool {
+        let Some(link) = self.link_stack.last_mut() else {
+            return false;
+        };
+        link.pieces.push(LinkPiece {
+            text: text.to_string(),
+            style,
+        });
+        true
+    }
+
     fn append_raw(&mut self, output: &mut String, text: &str) {
-        if let Some(link) = self.link_stack.last_mut() {
-            link.text.push_str(text);
-        } else if let Some(table) = self.table.as_mut() {
-            table.current_cell.push_str(text);
-        } else {
-            output.push_str(text);
+        if !self.push_link_piece(text, None) {
+            if let Some(table) = self.table.as_mut() {
+                table.current_cell.push_str(text);
+            } else {
+                output.push_str(text);
+            }
         }
     }
 
     fn append_styled(&mut self, output: &mut String, text: &str, theme: &ColorTheme) {
+        let style = self.inline_span_style(false);
+        if self.push_link_piece(text, Some(style)) {
+            return;
+        }
         let styled = self.style_text(text, theme);
         self.append_raw(output, &styled);
     }
@@ -435,8 +475,11 @@ impl TerminalRenderer {
             }
             Event::Code(code) => {
                 let span = format!("`{code}`");
-                let styled = state.inline_style(&span).with(self.color_theme.inline_code);
-                state.append_raw(output, &styled.to_string());
+                let style = state.inline_span_style(true);
+                if !state.push_link_piece(&span, Some(style)) {
+                    let styled = state.inline_style(&span).with(self.color_theme.inline_code);
+                    state.append_raw(output, &styled.to_string());
+                }
             }
             Event::Rule => {
                 Self::ensure_newlines(output, 1);
@@ -448,23 +491,29 @@ impl TerminalRenderer {
             }
             Event::Html(html) => self.write_block_lines(output, &html, state.quote),
             Event::InlineHtml(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
-                for line in text.split_inclusive('\n') {
-                    // Keep resets before newlines so quote markers stay outside the style.
-                    let content = line.strip_suffix('\n').unwrap_or(line);
-                    let mut styled = state.inline_style(content).to_string();
-                    if line.ends_with('\n') {
-                        styled.push('\n');
-                    }
-                    if state.link_stack.is_empty() && state.table.is_none() {
-                        self.write_block_lines(output, &styled, state.quote);
-                    } else {
-                        state.append_raw(output, &styled);
+                let style = state.inline_span_style(false);
+                if !state.push_link_piece(text.as_ref(), Some(style)) {
+                    for line in text.split_inclusive('\n') {
+                        // Keep resets before newlines so quote markers stay outside the style.
+                        let content = line.strip_suffix('\n').unwrap_or(line);
+                        let mut styled = state.inline_style(content).to_string();
+                        if line.ends_with('\n') {
+                            styled.push('\n');
+                        }
+                        if state.link_stack.is_empty() && state.table.is_none() {
+                            self.write_block_lines(output, &styled, state.quote);
+                        } else {
+                            state.append_raw(output, &styled);
+                        }
                     }
                 }
             }
             Event::FootnoteReference(reference) => {
                 let marker = format!("[{reference}]");
-                state.append_raw(output, &state.inline_style(&marker).to_string());
+                let style = state.inline_span_style(false);
+                if !state.push_link_piece(&marker, Some(style)) {
+                    state.append_raw(output, &state.inline_style(&marker).to_string());
+                }
             }
             Event::TaskListMarker(done) => {
                 state.append_raw(output, if done { "[x] " } else { "[ ] " });
@@ -472,39 +521,29 @@ impl TerminalRenderer {
             Event::Start(Tag::Link { dest_url, .. }) => {
                 state.link_stack.push(LinkState {
                     destination: dest_url.to_string(),
-                    text: String::new(),
+                    pieces: Vec::new(),
                 });
             }
             Event::End(TagEnd::Link) => {
                 if let Some(link) = state.link_stack.pop() {
-                    let label = if link.text.is_empty() {
-                        link.destination.clone()
-                    } else {
-                        link.text
-                    };
-                    let markdown = format!("[{label}]({})", link.destination);
-                    let mut rendered = String::new();
-                    for (index, line) in markdown.split('\n').enumerate() {
-                        if index > 0 {
-                            rendered.push('\n');
-                            // Tables prefix each line after laying out the cells.
-                            if state.table.is_none() {
-                                self.write_quote_markers(&mut rendered, state.quote);
-                            }
-                        }
-                        let _ = write!(
-                            rendered,
-                            "{}",
-                            line.underlined().with(self.color_theme.link)
-                        );
-                    }
+                    let bracket_style = state.inline_span_style(false);
+                    let rendered = self.render_link(
+                        &link.destination,
+                        link.pieces,
+                        bracket_style,
+                        state.quote,
+                        state.table.is_some(),
+                    );
                     state.append_raw(output, &rendered);
                 }
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let marker = format!("[image:{dest_url}]");
-                let styled = state.inline_style(&marker).with(self.color_theme.link);
-                state.append_raw(output, &styled.to_string());
+                let style = state.inline_span_style(false);
+                if !state.push_link_piece(&marker, Some(style)) {
+                    let styled = state.inline_style(&marker).with(self.color_theme.link);
+                    state.append_raw(output, &styled.to_string());
+                }
             }
             Event::Start(Tag::Table(alignments)) => {
                 Self::ensure_newlines(output, 1);
@@ -573,6 +612,90 @@ impl TerminalRenderer {
             }
             output.push_str(line);
         }
+    }
+
+    fn render_link(
+        &self,
+        destination: &str,
+        pieces: Vec<LinkPiece>,
+        bracket_style: InlineSpanStyle,
+        quote: usize,
+        in_table: bool,
+    ) -> String {
+        let mut ordered = Vec::with_capacity(pieces.len() + 2);
+        ordered.push(LinkPiece {
+            text: "[".to_string(),
+            style: Some(bracket_style),
+        });
+        if pieces.is_empty() {
+            ordered.push(LinkPiece {
+                text: destination.to_string(),
+                style: Some(bracket_style),
+            });
+        } else {
+            ordered.extend(pieces);
+        }
+        ordered.push(LinkPiece {
+            text: format!("]({destination})"),
+            style: Some(bracket_style),
+        });
+
+        let mut runs: Vec<LinkPiece> = Vec::new();
+        for piece in ordered {
+            if let Some(last) = runs.last_mut() {
+                if last.style == piece.style {
+                    last.text.push_str(&piece.text);
+                    continue;
+                }
+            }
+            runs.push(piece);
+        }
+
+        let mut rendered = String::new();
+        for run in runs {
+            for (index, line) in run.text.split('\n').enumerate() {
+                if index > 0 {
+                    rendered.push('\n');
+                    // Tables prefix each line after laying out the cells.
+                    if !in_table {
+                        self.write_quote_markers(&mut rendered, quote);
+                    }
+                }
+                if !line.is_empty() {
+                    let _ = write!(rendered, "{}", self.render_link_text(line, run.style));
+                }
+            }
+        }
+        rendered
+    }
+
+    fn render_link_text(&self, text: &str, style: Option<InlineSpanStyle>) -> String {
+        let Some(style) = style else {
+            return text.to_string();
+        };
+        let mut styled = text.stylize();
+        if style.strong {
+            styled = styled.bold();
+        }
+        if style.emphasis {
+            styled = styled.italic();
+        }
+        if style.strikethrough {
+            styled = styled.crossed_out();
+        }
+        styled = if style.inline_code {
+            styled.with(self.color_theme.inline_code)
+        } else if let Some(level) = style.heading_level {
+            match level {
+                1 => styled.bold().with(self.color_theme.heading),
+                2 => styled.bold().white(),
+                3 => styled.with(Color::Blue),
+                _ => styled.with(Color::Grey),
+            }
+        } else {
+            styled.with(self.color_theme.link)
+        };
+        format!("{}", styled.underlined())
     }
 
     fn start_item(state: &mut RenderState, output: &mut String) {
@@ -1937,5 +2060,36 @@ mod tests {
         let markdown = "~~~rust\r\nfn main() {}\r\n~~~\r\nmore";
         let after_close = markdown.find("more").expect("tail");
         assert_eq!(find_stream_safe_boundary(markdown), Some(after_close));
+    }
+
+    #[test]
+    fn link_labels_preserve_enclosing_inline_styles() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        let output = renderer
+            .render_markdown("~~***[Claw](https://example.com)***~~ [plain](https://example.com)");
+        let color = renderer.color_theme.link;
+        let old = "[Claw](https://example.com)"
+            .with(color)
+            .bold()
+            .italic()
+            .crossed_out()
+            .underlined();
+        let new = "[plain](https://example.com)".with(color).underlined();
+        assert_eq!(output, format!("{old} {new}"));
+    }
+
+    #[test]
+    fn link_labels_preserve_inner_inline_styles() {
+        use crossterm::style::Stylize;
+
+        let renderer = TerminalRenderer::new();
+        let output = renderer.render_markdown("[**bold**](url)");
+        let color = renderer.color_theme.link;
+        let opening = "[".with(color).underlined();
+        let label = "bold".with(color).bold().underlined();
+        let closing = "](url)".with(color).underlined();
+        assert_eq!(output, format!("{opening}{label}{closing}"));
     }
 }
