@@ -816,6 +816,12 @@ async fn handle_server_text(
             Err(error_from_response(&frame))
         } else if frame.data.contains_key("ok") {
             frame.ok().map(|_| frame)
+        } else if response_type == FrameType::BrokerResponse {
+            match frame.data.get("status") {
+                None if frame.data.contains_key("error") => Err(error_from_response(&frame)),
+                None | Some(Value::String(_)) => Ok(frame),
+                Some(_) => Err(SdkError::frame_error("invalid 'status' field")),
+            }
         } else {
             Ok(frame)
         };
@@ -1113,18 +1119,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_ok_never_completes_a_request_successfully() {
+    async fn broker_results_accept_omitted_or_explicit_success_flags() {
         let (listener, url) = test_server().await;
-        let invalid = [json!("false"), Value::Null, json!(1)];
+        let cases = [
+            json!({}),
+            json!({"status":"ok","error":null}),
+            json!({"ok":true,"error":null}),
+        ];
+        let count = cases.len();
+        let server = tokio::spawn(async move {
+            let mut socket = accept(&listener).await;
+            complete_hello(&mut socket, "results").await;
+            for mut response in cases {
+                let request = read_frame(&mut socket).await;
+                response["type"] = json!("broker_response");
+                response["id"] = request.data["id"].clone();
+                response["result"] = json!("found");
+                socket
+                    .send(Message::Text(response.to_string()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = SdkClient::connect(test_config(url)).await.unwrap();
+        for _ in 0..count {
+            let response = client.request("session.get", json!({})).await.unwrap();
+            assert_eq!(response.result(), Some(json!("found")));
+        }
+        client.close().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_broker_fields_never_complete_a_request_successfully() {
+        let (listener, url) = test_server().await;
+        let error = json!({"code":"not_found","message":"missing"});
+        let invalid = [
+            json!({"ok":"false"}),
+            json!({"ok":null}),
+            json!({"ok":1}),
+            json!({"status":null,"error":error}),
+            json!({"status":false,"error":error}),
+            json!({"error":null}),
+            json!({"error":"missing"}),
+            json!({"error":[]}),
+            json!({"error":{"code":"not_found"}}),
+        ];
         let count = invalid.len();
         let server = tokio::spawn(async move {
             let mut socket = accept(&listener).await;
-            complete_hello(&mut socket, "invalid-ok").await;
-            for ok in invalid {
+            complete_hello(&mut socket, "invalid-fields").await;
+            for mut response in invalid {
                 let request = read_frame(&mut socket).await;
-                let response = json!({
-                    "type": "broker_response", "id": request.data["id"], "ok": ok
-                });
+                response["type"] = json!("broker_response");
+                response["id"] = request.data["id"].clone();
                 socket
                     .send(Message::Text(response.to_string()))
                     .await
@@ -1178,27 +1226,32 @@ mod tests {
     #[tokio::test]
     async fn broker_errors_are_returned_with_typed_codes() {
         let (listener, url) = test_server().await;
+        let cases = [json!({"ok":false}), json!({"status":"error"}), json!({})];
+        let count = cases.len();
         let server = tokio::spawn(async move {
             let mut socket = accept(&listener).await;
             complete_hello(&mut socket, "errors").await;
-            let request = read_frame(&mut socket).await;
-            let id = request.id().unwrap().unwrap();
-            socket
-                .send(Message::Text(
-                    json!({"type":"broker_response", "id":id, "ok":false, "error":{"code":"not_found", "message":"missing"}})
-                        .to_string(),
-                ))
-                .await
-                .unwrap();
+            for mut response in cases {
+                let request = read_frame(&mut socket).await;
+                response["type"] = json!("broker_response");
+                response["id"] = request.data["id"].clone();
+                response["error"] = json!({"code":"not_found", "message":"missing"});
+                socket
+                    .send(Message::Text(response.to_string()))
+                    .await
+                    .unwrap();
+            }
         });
         let client = SdkClient::connect(test_config(url)).await.unwrap();
-        let error = client
-            .request("session.missing", json!({}))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, SdkErrorCode::NotFound);
-        assert_eq!(error.message, "missing");
-        assert!(error.sent_record.is_none());
+        for _ in 0..count {
+            let error = client
+                .request("session.missing", json!({}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, SdkErrorCode::NotFound);
+            assert_eq!(error.message, "missing");
+            assert!(error.sent_record.is_none());
+        }
         client.close().await.unwrap();
         server.await.unwrap();
     }
