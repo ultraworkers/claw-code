@@ -502,6 +502,9 @@ impl TerminalRenderer {
             Event::Text(text) => {
                 self.push_text(text.as_ref(), state, output, code_buffer, *in_code_block);
             }
+            Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {
+                Self::ensure_newlines(output, 2);
+            }
             Event::Html(html) => {
                 let visible = strip_html_comments(&html);
                 if !visible.trim().is_empty() {
@@ -2231,5 +2234,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let source = "\"quoted\" 'single' --flag --- wait... don't";
         assert_eq!(strip_ansi(&renderer.render_markdown(source)), source);
+    }
+
+    #[test]
+    fn html_blocks_keep_blank_line_before_following_blocks() {
+        let renderer = TerminalRenderer::new();
+        for (source, expected) in [
+            ("<div>hi</div>\n\nafter", "<div>hi</div>\n\nafter"),
+            (
+                "<div>a</div>\n\n<div>b</div>\n\nAfter",
+                "<div>a</div>\n\n<div>b</div>\n\nAfter",
+            ),
+            ("<div>hi</div>\n\n- item", "<div>hi</div>\n\n• item"),
+            ("> <div>hi</div>\n>\n> after", "│ <div>hi</div>\n\n│ after"),
+        ] {
+            assert_eq!(
+                strip_ansi(&renderer.render_markdown(source)),
+                expected,
+                "source: {source:?}"
+            );
+        }
     }
 }
