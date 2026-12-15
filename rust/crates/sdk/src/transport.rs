@@ -812,21 +812,21 @@ async fn handle_server_text(
             .remove(id);
         let status = frame.data.get("status");
         let broker = response_type == FrameType::BrokerResponse;
-        let result = if frame.data.get("ok") == Some(&Value::Bool(false))
-            || status.and_then(Value::as_str) == Some("error")
-        {
-            Err(error_from_response(&frame))
-        } else if broker
-            && status.is_some_and(|value| value.as_str().is_none_or(|s| s.trim().is_empty()))
-        {
-            Err(SdkError::frame_error("invalid 'status' field"))
-        } else if frame.data.contains_key("ok") {
-            frame.ok().map(|_| frame)
-        } else if broker && status.is_none() && frame.data.contains_key("error") {
-            Err(error_from_response(&frame))
-        } else {
-            Ok(frame)
-        };
+        let status_text = status
+            .and_then(Value::as_str)
+            .map(|s| if broker { s.trim() } else { s });
+        let result =
+            if frame.data.get("ok") == Some(&Value::Bool(false)) || status_text == Some("error") {
+                Err(error_from_response(&frame))
+            } else if broker && status.is_some() && status_text.is_none_or(str::is_empty) {
+                Err(SdkError::frame_error("invalid 'status' field"))
+            } else if frame.data.contains_key("ok") {
+                frame.ok().map(|_| frame)
+            } else if broker && status.is_none() && frame.data.contains_key("error") {
+                Err(error_from_response(&frame))
+            } else {
+                Ok(frame)
+            };
         let _ = pending.response_tx.send(result);
     }
 }
@@ -1233,7 +1233,13 @@ mod tests {
     #[tokio::test]
     async fn broker_errors_are_returned_with_typed_codes() {
         let (listener, url) = test_server().await;
-        let cases = [json!({"ok":false}), json!({"status":"error"}), json!({})];
+        let cases = [
+            json!({"ok":false}),
+            json!({"status":"error"}),
+            json!({"status":" error\t"}),
+            json!({"ok":true,"status":" error "}),
+            json!({}),
+        ];
         let count = cases.len();
         let server = tokio::spawn(async move {
             let mut socket = accept(&listener).await;
