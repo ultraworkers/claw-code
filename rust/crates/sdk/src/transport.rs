@@ -280,7 +280,9 @@ impl SdkClient {
             _ => return Err(SdkError::frame_error("expected a request frame")),
         };
 
-        let deadline = Instant::now() + request_timeout;
+        let deadline = Instant::now()
+            .checked_add(request_timeout)
+            .ok_or_else(|| SdkError::invalid_input("SDK request timeout is too large"))?;
         let (response_tx, response_rx) = oneshot::channel();
         self.command_tx
             .send(ClientCommand::Request(RequestMessage {
@@ -411,7 +413,9 @@ fn authenticated_url(config: &SdkClientConfig) -> SdkResult<Url> {
 
 async fn connect_with_retry(config: &SdkClientConfig) -> SdkResult<ConnectedSocket> {
     let hello = config.serialize_outgoing(&SdkFrame::client_hello(&config.capabilities))?;
-    let deadline = Instant::now() + config.reconnect_deadline;
+    let deadline = Instant::now()
+        .checked_add(config.reconnect_deadline)
+        .ok_or_else(|| SdkError::invalid_input("SDK reconnect deadline is too large"))?;
     let mut last_error = None;
 
     for attempt in 0..=config.reconnect_attempts {
@@ -472,11 +476,11 @@ async fn connect_once(config: &SdkClientConfig, hello: &str) -> SdkResult<Connec
             SdkError::connection_error(format!("client hello send failed: {error}"))
         })?;
 
-    let handshake_deadline = Instant::now() + config.connect_timeout;
+    // The connection attempt timeout already covers the hello exchange.
     loop {
-        let message = timeout_at(handshake_deadline, socket.next())
+        let message = socket
+            .next()
             .await
-            .map_err(|_| SdkError::timeout("SDK server hello handshake timed out"))?
             .ok_or_else(|| SdkError::connection_error("WebSocket closed before server hello"))?
             .map_err(|error| {
                 SdkError::connection_error(format!("WebSocket failed before server hello: {error}"))
@@ -1333,6 +1337,35 @@ mod tests {
         config.reconnect_attempts = 0;
         let error = SdkClient::connect(config).await.unwrap_err();
         assert_eq!(error.code, SdkErrorCode::ReconnectExhausted);
+    }
+
+    #[tokio::test]
+    async fn overflowing_reconnect_deadline_returns_invalid_input() {
+        let mut config = test_config("ws://localhost".to_string());
+        config.reconnect_deadline = Duration::MAX;
+        let error = SdkClient::connect(config).await.unwrap_err();
+        assert_eq!(error.code, SdkErrorCode::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn overflowing_request_timeout_is_rejected_before_dispatch() {
+        let (listener, url) = test_server().await;
+        let server = tokio::spawn(async move {
+            let mut socket = accept(&listener).await;
+            complete_hello(&mut socket, "overflow").await;
+            assert_no_text_frame(&mut socket).await;
+        });
+        let mut config = test_config(url);
+        config.connect_timeout = Duration::MAX;
+        let client = SdkClient::connect(config).await.unwrap();
+        let error = client
+            .request_with_timeout("too.long", json!({}), Duration::MAX)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, SdkErrorCode::InvalidInput);
+        assert!(client.uncertain_sends().is_empty());
+        client.close().await.unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]
