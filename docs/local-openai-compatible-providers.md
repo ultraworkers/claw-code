@@ -547,6 +547,28 @@ curl -sS "https://api.airub.ru/v1/models" \
 
 See the [airub docs](https://airub.ru/docs) (in Russian) for setup details; keys are created in the airub account, and per-model rates are on the [models page](https://airub.ru/models).
 
+## Kunavo
+
+A bare `claude-haiku-4-5` selects Anthropic even if `OPENAI_BASE_URL` points to Kunavo. Give Claw `local/claude-haiku-4-5` to select the OpenAI-compatible transport. Claw removes `local/` before sending the request. Here the server is remote and receives your prompt and any context Claw includes.
+
+Kunavo lists media models alongside chat models. With `KUNAVO_API_KEY` already set, use [model discovery](https://kunavo.com/openapi.json) to find chat IDs that advertise both streaming and function calling:
+
+```bash
+printf 'Authorization: Bearer %s\n' "$KUNAVO_API_KEY" |
+  curl -fsS -H @- https://api.kunavo.com/v1/models |
+  jq -r '.data[] | select(.kunavo.endpoint == "chat")
+    | select((.kunavo.capabilities // []) | contains(["streaming", "function"])) | .id'
+```
+
+If the list includes `claude-haiku-4-5`, try this billable prompt from an empty directory. The two environment overrides apply only to this command.
+
+```bash
+OPENAI_BASE_URL=https://api.kunavo.com/v1 OPENAI_API_KEY="$KUNAVO_API_KEY" \
+  claw --model local/claude-haiku-4-5 prompt "Reply exactly ROUTE_OK"
+```
+
+For a model-not-found error, keep `local/` and replace everything after it with an exact ID from the list. Claw's short aliases can expand to a different ID.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
