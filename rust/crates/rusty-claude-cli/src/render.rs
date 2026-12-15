@@ -1026,6 +1026,8 @@ fn normalize_nested_fences(markdown: &str) -> String {
 fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut open_fence: Option<FenceMarker> = None;
     let mut last_boundary = None;
+    let mut at_block_start = true;
+    let mut in_indented_code = false;
 
     for (offset, line) in markdown.split_inclusive('\n').scan(0usize, |cursor, line| {
         let start = *cursor;
@@ -1042,21 +1044,56 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             if line_closes_fence(line_without_newline, opener) {
                 open_fence = None;
                 last_boundary = Some(offset + line.len());
+                at_block_start = true;
             }
             continue;
         }
 
         if let Some(opener) = parse_fence_opener(line_without_newline) {
             open_fence = Some(opener);
+            in_indented_code = false;
+            at_block_start = false;
             continue;
         }
 
         if line_without_newline.trim().is_empty() {
-            last_boundary = Some(offset + line.len());
+            // Blank lines inside an indented code block belong to that block;
+            // splitting there would render one block as two framed blocks.
+            if !in_indented_code {
+                last_boundary = Some(offset + line.len());
+            }
+            at_block_start = true;
+            continue;
         }
+
+        let indented = has_indented_code_prefix(line_without_newline);
+        if in_indented_code && !indented {
+            in_indented_code = false;
+        }
+        if indented && at_block_start {
+            in_indented_code = true;
+        }
+        at_block_start = false;
     }
 
     last_boundary
+}
+
+fn has_indented_code_prefix(line: &str) -> bool {
+    let mut spaces = 0usize;
+    for ch in line.chars() {
+        match ch {
+            ' ' => {
+                spaces += 1;
+                if spaces >= 4 {
+                    return true;
+                }
+            }
+            '\t' => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1691,6 +1728,23 @@ mod tests {
             output,
             renderer.render_markdown("First.\n\n**Second.**\n\nLast.")
         );
+    }
+
+    #[test]
+    fn streamed_indented_code_preserves_blank_lines() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "Intro\n\n    first\n\n    second\n\nOutro";
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in ["Intro\n\n", "    first\n\n", "    second\n\n", "Outro"] {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(output, renderer.render_markdown(markdown));
     }
 
     #[test]
