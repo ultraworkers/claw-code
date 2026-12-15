@@ -316,7 +316,9 @@ impl TerminalRenderer {
         let mut code_buffer = String::new();
         let mut in_code_block = false;
 
-        for event in Parser::new_ext(&normalized, Options::all()) {
+        // Preserve literal ASCII punctuation in prose, including CLI flags.
+        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+        for event in Parser::new_ext(&normalized, options) {
             self.render_event(
                 event,
                 &mut state,
@@ -2222,5 +2224,12 @@ mod tests {
         let label = "bold".with(color).bold().underlined();
         let closing = "](url)".with(color).underlined();
         assert_eq!(output, format!("{opening}{label}{closing}"));
+    }
+
+    #[test]
+    fn markdown_preserves_ascii_punctuation() {
+        let renderer = TerminalRenderer::new();
+        let source = "\"quoted\" 'single' --flag --- wait... don't";
+        assert_eq!(strip_ansi(&renderer.render_markdown(source)), source);
     }
 }
