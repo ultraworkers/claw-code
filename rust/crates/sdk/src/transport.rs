@@ -456,11 +456,14 @@ async fn connect_with_retry(config: &SdkClientConfig) -> SdkResult<ConnectedSock
 }
 
 fn reconnect_delay(config: &SdkClientConfig, attempt: u32) -> Duration {
-    let multiplier = 1_u32.checked_shl(attempt).unwrap_or(u32::MAX);
-    config
-        .reconnect_initial_backoff
-        .saturating_mul(multiplier)
-        .min(config.reconnect_max_backoff)
+    let mut delay = config.reconnect_initial_backoff;
+    for _ in 0..attempt {
+        if delay.is_zero() || delay >= config.reconnect_max_backoff {
+            break;
+        }
+        delay = delay.saturating_mul(2);
+    }
+    delay.min(config.reconnect_max_backoff)
 }
 
 async fn connect_once(config: &SdkClientConfig, hello: &str) -> SdkResult<ConnectedSocket> {
@@ -910,6 +913,19 @@ mod tests {
             ))
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn reconnect_delay_keeps_doubling_past_the_u32_multiplier_limit() {
+        let mut config = test_config("ws://localhost".to_string());
+        config.reconnect_initial_backoff = Duration::from_nanos(1);
+        config.reconnect_max_backoff = Duration::from_secs(10);
+        assert_eq!(reconnect_delay(&config, 32), Duration::from_nanos(1 << 32));
+        assert_eq!(reconnect_delay(&config, 33), Duration::from_nanos(1 << 33));
+        assert_eq!(reconnect_delay(&config, u32::MAX), Duration::from_secs(10));
+
+        config.reconnect_initial_backoff = Duration::ZERO;
+        assert_eq!(reconnect_delay(&config, u32::MAX), Duration::ZERO);
     }
 
     #[test]
