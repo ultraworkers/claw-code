@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as FmtWrite;
 use std::io::{self, Write};
 
@@ -377,20 +378,21 @@ impl TerminalRenderer {
             }
             return;
         }
+        let starts_inline_content = match &event {
+            Event::Text(_)
+            | Event::Code(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_)
+            | Event::FootnoteReference(_)
+            | Event::Start(Tag::Link { .. } | Tag::Image { .. }) => true,
+            Event::InlineHtml(text) => !strip_html_comments(text).trim().is_empty(),
+            _ => false,
+        };
         if state.quote > 0
             && !*in_code_block
             && state.table.is_none()
             && (output.is_empty() || output.ends_with('\n'))
-            && matches!(
-                event,
-                Event::Text(_)
-                    | Event::Code(_)
-                    | Event::InlineHtml(_)
-                    | Event::InlineMath(_)
-                    | Event::DisplayMath(_)
-                    | Event::FootnoteReference(_)
-                    | Event::Start(Tag::Link { .. } | Tag::Image { .. })
-            )
+            && starts_inline_content
         {
             self.write_quote_markers(output, state.quote);
         }
@@ -498,24 +500,20 @@ impl TerminalRenderer {
             Event::Text(text) => {
                 self.push_text(text.as_ref(), state, output, code_buffer, *in_code_block);
             }
-            Event::Html(html) => self.write_block_lines(output, &html, state.quote),
-            Event::InlineHtml(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
-                let style = state.inline_span_style(false);
-                if !state.push_link_piece(text.as_ref(), Some(style)) {
-                    for line in text.split_inclusive('\n') {
-                        // Keep resets before newlines so quote markers stay outside the style.
-                        let content = line.strip_suffix('\n').unwrap_or(line);
-                        let mut styled = state.inline_style(content).to_string();
-                        if line.ends_with('\n') {
-                            styled.push('\n');
-                        }
-                        if state.link_stack.is_empty() && state.table.is_none() {
-                            self.write_block_lines(output, &styled, state.quote);
-                        } else {
-                            state.append_raw(output, &styled);
-                        }
-                    }
+            Event::Html(html) => {
+                let visible = strip_html_comments(&html);
+                if !visible.trim().is_empty() {
+                    self.write_block_lines(output, &visible, state.quote);
                 }
+            }
+            Event::InlineHtml(text) => {
+                let visible = strip_html_comments(&text);
+                if !visible.trim().is_empty() {
+                    self.append_inline_literal(&visible, state, output);
+                }
+            }
+            Event::InlineMath(text) | Event::DisplayMath(text) => {
+                self.append_inline_literal(text.as_ref(), state, output);
             }
             Event::FootnoteReference(reference) => {
                 let marker = format!("[{reference}]");
@@ -605,6 +603,26 @@ impl TerminalRenderer {
             }
             Event::Start(Tag::Paragraph | Tag::MetadataBlock(..) | _)
             | Event::End(TagEnd::MetadataBlock(..) | _) => {}
+        }
+    }
+
+    fn append_inline_literal(&self, text: &str, state: &mut RenderState, output: &mut String) {
+        let style = state.inline_span_style(false);
+        if state.push_link_piece(text, Some(style)) {
+            return;
+        }
+        for line in text.split_inclusive('\n') {
+            // Keep resets before newlines so quote markers stay outside the style.
+            let content = line.strip_suffix('\n').unwrap_or(line);
+            let mut styled = state.inline_style(content).to_string();
+            if line.ends_with('\n') {
+                styled.push('\n');
+            }
+            if state.link_stack.is_empty() && state.table.is_none() {
+                self.write_block_lines(output, &styled, state.quote);
+            } else {
+                state.append_raw(output, &styled);
+            }
         }
     }
 
@@ -1274,6 +1292,26 @@ fn line_closes_fence(line: &str, opener: FenceMarker) -> bool {
 
 fn visible_width(input: &str) -> usize {
     strip_ansi(input).width()
+}
+
+fn strip_html_comments(input: &str) -> Cow<'_, str> {
+    if !input.contains("<!--") {
+        return Cow::Borrowed(input);
+    }
+
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("<!--") {
+        output.push_str(&rest[..start]);
+        let after_open = &rest[start + 4..];
+        let Some(end) = after_open.find("-->") else {
+            output.push_str(&rest[start..]);
+            return Cow::Owned(output);
+        };
+        rest = &after_open[end + 3..];
+    }
+    output.push_str(rest);
+    Cow::Owned(output)
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -2136,6 +2174,40 @@ mod tests {
         assert_eq!(
             strip_ansi(&renderer.render_markdown("[![alt](img.png)](https://example.com)")),
             "[[image:img.png]](https://example.com)"
+        );
+    }
+
+    #[test]
+    fn html_comments_are_omitted_without_hiding_other_text() {
+        let renderer = TerminalRenderer::new();
+        let plain = strip_ansi(
+            &renderer.render_markdown(
+                "Before\n\n<!-- react text separator -->\n\nAfter <thinking>visible</thinking><!-- -->tail",
+            ),
+        );
+        assert!(!plain.contains("<!--"), "{plain}");
+        assert!(!plain.contains("-->"), "{plain}");
+        assert!(plain.contains("Before"), "{plain}");
+        assert!(plain.contains("After"), "{plain}");
+        assert!(plain.contains("visible"), "{plain}");
+        assert!(plain.contains("tail"), "{plain}");
+        assert!(plain.contains("<thinking>"), "{plain}");
+        assert!(plain.contains("</thinking>"), "{plain}");
+
+        let mixed =
+            strip_ansi(&renderer.render_markdown("<!-- leading --> <div>html stays visible</div>"));
+        assert!(!mixed.contains("<!--"), "{mixed}");
+        assert!(!mixed.contains("-->"), "{mixed}");
+        assert!(mixed.contains("<div>html stays visible</div>"), "{mixed}");
+
+        assert_eq!(renderer.render_markdown("<!-- hidden -->"), "");
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("> <!-- hidden -->\n> visible")),
+            "│ visible"
+        );
+        assert!(
+            strip_ansi(&renderer.render_markdown("```html\n<!-- keep -->\n```"))
+                .contains("<!-- keep -->")
         );
     }
 
