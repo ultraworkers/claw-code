@@ -816,7 +816,9 @@ async fn handle_server_text(
             || status.and_then(Value::as_str) == Some("error")
         {
             Err(error_from_response(&frame))
-        } else if broker && status.is_some_and(|value| !value.is_string()) {
+        } else if broker
+            && status.is_some_and(|value| value.as_str().is_none_or(|s| s.trim().is_empty()))
+        {
             Err(SdkError::frame_error("invalid 'status' field"))
         } else if frame.data.contains_key("ok") {
             frame.ok().map(|_| frame)
@@ -1161,6 +1163,8 @@ mod tests {
             json!({"ok":1}),
             json!({"ok":true,"status":false}),
             json!({"ok":true,"status":null}),
+            json!({"status":"","error":error}),
+            json!({"ok":true,"status":" \t"}),
             json!({"status":null,"error":error}),
             json!({"status":false,"error":error}),
             json!({"error":null}),
