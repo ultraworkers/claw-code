@@ -484,7 +484,7 @@ impl TerminalRenderer {
             Event::Rule => {
                 Self::ensure_newlines(output, 1);
                 self.write_quote_markers(output, state.quote);
-                output.push_str("---\n");
+                output.push_str("---\n\n");
             }
             Event::Text(text) => {
                 self.push_text(text.as_ref(), state, output, code_buffer, *in_code_block);
@@ -1471,6 +1471,31 @@ mod tests {
     fn headings_reuse_existing_block_separators() {
         let output = TerminalRenderer::new().render_markdown("> note\n\n# First\n\n## Second");
         assert_eq!(strip_ansi(&output), "│ note\n\nFirst\n\nSecond");
+    }
+
+    #[test]
+    fn horizontal_rules_reuse_block_separators() {
+        let renderer = TerminalRenderer::new();
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("Before\n\n---\n\nAfter")),
+            "Before\n\n---\n\nAfter"
+        );
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("Before\n\n---\n\n- item")),
+            "Before\n\n---\n\n• item"
+        );
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("Before\n\n---\n\n> quote")),
+            "Before\n\n---\n\n│ quote"
+        );
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("Before\n\n---\n\n---\n\nAfter")),
+            "Before\n\n---\n\n---\n\nAfter"
+        );
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("Before\n\n---")),
+            "Before\n\n---"
+        );
     }
 
     #[test]
