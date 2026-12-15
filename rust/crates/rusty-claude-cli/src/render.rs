@@ -1195,7 +1195,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
 /// Find a safe boundary for streaming markdown rendering.
 /// Safe boundaries are:
 /// - After a closing fence line (when fence is closed)
-/// - After an empty line
+/// - After an empty line outside indented code and multiline HTML comments
 ///
 /// This function returns the position of the last safe boundary found.
 fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
@@ -1203,6 +1203,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut last_boundary = None;
     let mut at_block_start = true;
     let mut in_indented_code = false;
+    let mut in_html_comment = false;
 
     for (offset, line) in markdown.split_inclusive('\n').scan(0usize, |cursor, line| {
         let start = *cursor;
@@ -1224,8 +1225,23 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             continue;
         }
 
+        if in_html_comment {
+            if line_without_newline.contains("-->") {
+                in_html_comment = false;
+                at_block_start = false;
+            }
+            continue;
+        }
+
         if let Some(opener) = parse_fence_opener(line_without_newline) {
             open_fence = Some(opener);
+            in_indented_code = false;
+            at_block_start = false;
+            continue;
+        }
+
+        if opens_multiline_html_comment(line_without_newline) {
+            in_html_comment = true;
             in_indented_code = false;
             at_block_start = false;
             continue;
@@ -1252,6 +1268,15 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     }
 
     last_boundary
+}
+
+fn opens_multiline_html_comment(line: &str) -> bool {
+    let indent = line.chars().take_while(|c| *c == ' ').count();
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent..];
+    rest.starts_with("<!--") && !rest.contains("-->")
 }
 
 fn has_indented_code_prefix(line: &str) -> bool {
@@ -2288,5 +2313,32 @@ mod tests {
             assert!(!plain.contains("hidden"), "{plain}");
             assert_eq!(plain, expected, "source: {source:?}");
         }
+    }
+
+    #[test]
+    fn streamed_multiline_html_comments_span_blank_lines() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "Before\n\n<!--\nhidden\n\nstill hidden\n-->\n\nAfter";
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in [
+            "Before\n\n",
+            "<!--\nhidden\n\n",
+            "still hidden\n-->\n\n",
+            "After",
+        ] {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+
+        assert_eq!(strip_ansi(&output), "Before\n\nAfter");
+        assert_eq!(
+            strip_ansi(&output),
+            strip_ansi(&renderer.render_markdown(markdown))
+        );
     }
 }
