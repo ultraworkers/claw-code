@@ -1069,8 +1069,8 @@ fn normalize_nested_fences(markdown: &str) -> String {
     }
 
     let mut stack: Vec<StackEntry> = Vec::new();
-    // Paired blocks: (opener_line, closer_line, max_inner_fence_len)
-    let mut pairs: Vec<(usize, usize, usize)> = Vec::new();
+    // Paired blocks: (opener_line, closer_line) in innermost-first order.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
 
     for (i, fi) in fence_info.iter().enumerate() {
         let Some(fl) = fi else { continue };
@@ -1088,14 +1088,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
                 .is_some_and(|top| top.fence.char == fl.char && fl.len >= top.fence.len);
             if closes_top {
                 let opener = stack.pop().unwrap();
-                // Find max fence length of any fence line strictly between
-                // opener and closer (these are the nested fences).
-                let inner_max = fence_info[opener.line_idx + 1..i]
-                    .iter()
-                    .filter_map(|fi| fi.as_ref().map(|f| f.len))
-                    .max()
-                    .unwrap_or(0);
-                pairs.push((opener.line_idx, i, inner_max));
+                pairs.push((opener.line_idx, i));
             } else {
                 // Treat as opener.
                 stack.push(StackEntry {
@@ -1115,17 +1108,19 @@ fn normalize_nested_fences(markdown: &str) -> String {
     }
     let mut rewrites: std::collections::HashMap<usize, Rewrite> = std::collections::HashMap::new();
 
-    for (opener_idx, closer_idx, inner_max) in &pairs {
+    for (opener_idx, closer_idx) in &pairs {
         let opener_fl = fence_info[*opener_idx].as_ref().unwrap();
-        if opener_fl.len <= *inner_max {
+        // Pairs close inner-first, so nested fence upgrades are already recorded.
+        let inner_max = ((*opener_idx + 1)..*closer_idx)
+            .filter_map(|idx| {
+                fence_info[idx]
+                    .as_ref()
+                    .map(|f| rewrites.get(&idx).map_or(f.len, |rw| rw.new_len))
+            })
+            .max()
+            .unwrap_or(0);
+        if opener_fl.len <= inner_max {
             let new_len = inner_max + 1;
-            let info_part = {
-                let trimmed = lines[*opener_idx]
-                    .trim_end_matches('\n')
-                    .trim_end_matches('\r');
-                let rest = &trimmed[opener_fl.indent..];
-                rest[opener_fl.len..].to_string()
-            };
             rewrites.insert(
                 *opener_idx,
                 Rewrite {
@@ -1143,11 +1138,6 @@ fn normalize_nested_fences(markdown: &str) -> String {
                     indent: closer_fl.indent,
                 },
             );
-            // Store info string only in the opener; closer keeps the trailing
-            // portion which is already handled through the original line.
-            // Actually, we rebuild both lines from scratch below, including
-            // the info string for the opener.
-            let _ = info_part; // consumed in rebuild
         }
     }
 
@@ -2363,5 +2353,13 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(output, renderer.render_markdown(markdown));
+    }
+
+    #[test]
+    fn nested_fenced_blocks_upgrade_all_enclosing_fences() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "```markdown\n```rust\n```py\nx\n```\n```\n```";
+        let output = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(output, "╭─ markdown\n````rust\n```py\nx\n```\n````\n╰─");
     }
 }
