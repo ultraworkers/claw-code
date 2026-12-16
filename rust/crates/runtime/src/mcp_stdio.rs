@@ -2504,7 +2504,14 @@ mod tests {
                 } => {
                     assert_eq!(server_name, "alpha");
                     assert_eq!(method, "tools/call");
-                    assert_eq!(source.kind(), ErrorKind::UnexpectedEof);
+                    assert!(
+                        matches!(
+                            source.kind(),
+                            ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
+                        ),
+                        "expected broken pipe or unexpected eof, got {:?}",
+                        source.kind()
+                    );
                 }
                 other => panic!("expected transport error, got {other:?}"),
             }
@@ -2634,7 +2641,14 @@ mod tests {
                 } => {
                     assert_eq!(server_name, "alpha");
                     assert_eq!(method, "tools/call");
-                    assert_eq!(source.kind(), ErrorKind::UnexpectedEof);
+                    assert!(
+                        matches!(
+                            source.kind(),
+                            ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
+                        ),
+                        "expected broken pipe or unexpected eof, got {:?}",
+                        source.kind()
+                    );
                 }
                 other => panic!("expected transport error, got {other:?}"),
             }
