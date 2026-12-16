@@ -1178,7 +1178,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut last_boundary = None;
     let mut at_block_start = true;
     let mut in_indented_code = false;
-    let mut in_html_comment = false;
+    let mut html_block: Option<HtmlBlockKind> = None;
 
     for (offset, line) in markdown.split_inclusive('\n').scan(0usize, |cursor, line| {
         let start = *cursor;
@@ -1206,9 +1206,9 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             continue;
         }
 
-        if in_html_comment {
-            if line_without_newline.contains("-->") {
-                in_html_comment = false;
+        if let Some(kind) = html_block {
+            if kind.closes_on(line_without_newline) {
+                html_block = None;
                 at_block_start = false;
             }
             continue;
@@ -1221,8 +1221,8 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             continue;
         }
 
-        if opens_multiline_html_comment(line_without_newline) {
-            in_html_comment = true;
+        if let Some(kind) = opens_multiline_html_block(line_without_newline) {
+            html_block = Some(kind);
             in_indented_code = false;
             at_block_start = false;
             continue;
@@ -1251,13 +1251,74 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     last_boundary
 }
 
-fn opens_multiline_html_comment(line: &str) -> bool {
-    let indent = line.chars().take_while(|c| *c == ' ').count();
-    if indent > 3 {
-        return false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HtmlBlockKind {
+    RawText(&'static str),
+    Comment,
+    ProcessingInstruction,
+    Declaration,
+    Cdata,
+}
+
+impl HtmlBlockKind {
+    fn opens_on(line: &str) -> Option<Self> {
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        if indent > 3 {
+            return None;
+        }
+        let rest = &line[indent..];
+        if rest.starts_with("<!--") {
+            return Some(Self::Comment);
+        }
+        if rest.starts_with("<?") {
+            return Some(Self::ProcessingInstruction);
+        }
+        if rest.starts_with("<![CDATA[") {
+            return Some(Self::Cdata);
+        }
+        if let Some(after) = rest.strip_prefix("<!") {
+            if after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            {
+                return Some(Self::Declaration);
+            }
+        }
+
+        const RAW_TEXT_TAGS: [&str; 4] = ["script", "pre", "style", "textarea"];
+        for tag in RAW_TEXT_TAGS {
+            let Some(head) = rest.get(..tag.len() + 1) else {
+                continue;
+            };
+            if !head.starts_with('<') || !head[1..].eq_ignore_ascii_case(tag) {
+                continue;
+            }
+            let boundary = rest[tag.len() + 1..].chars().next();
+            if boundary.is_none_or(|c| c == '>' || c.is_whitespace()) {
+                return Some(Self::RawText(tag));
+            }
+        }
+        None
     }
-    let rest = &line[indent..];
-    rest.starts_with("<!--") && !rest.contains("-->")
+
+    fn closes_on(self, line: &str) -> bool {
+        match self {
+            Self::RawText(tag) => {
+                let closing = format!("</{tag}>");
+                line.to_ascii_lowercase().contains(closing.as_str())
+            }
+            Self::Comment => line.contains("-->"),
+            Self::ProcessingInstruction => line.contains("?>"),
+            Self::Declaration => line.contains('>'),
+            Self::Cdata => line.contains("]]>"),
+        }
+    }
+}
+
+fn opens_multiline_html_block(line: &str) -> Option<HtmlBlockKind> {
+    let kind = HtmlBlockKind::opens_on(line)?;
+    (!kind.closes_on(line)).then_some(kind)
 }
 
 fn has_indented_code_prefix(line: &str) -> bool {
@@ -2413,5 +2474,36 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn streamed_html_blocks_keep_blank_line_content_literal() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "<script>\nconst a = 1;\n\n**bold**\n</script>\n\nAfter",
+            "<pre>\na\n\n**bold**\n</pre>\n\nAfter",
+            "<style>\n.a {}\n\n**bold**\n</style>\n\nAfter",
+            "<textarea>\na\n\n**bold**\n</textarea>\n\nAfter",
+            "<?php\na\n\n**bold**\n?>\n\nAfter",
+            "<!DOCTYPE\nhtml\n\n**bold**\n>\n\nAfter",
+            "<![CDATA[\na\n\n**bold**\n]]>\n\nAfter",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+            assert!(
+                strip_ansi(&output).contains("**bold**"),
+                "markdown: {markdown:?}"
+            );
+        }
     }
 }
