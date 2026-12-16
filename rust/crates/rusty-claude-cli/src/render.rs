@@ -1244,6 +1244,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut deferred_boundary = None;
     // (marker indent, content indent) for each open list level.
     let mut list_stack: Vec<(usize, usize)> = Vec::new();
+    let mut definition_content_indent: Option<usize> = None;
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
@@ -1292,7 +1293,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             // Blank lines inside a list keep its nesting context open; wait for
             // the next non-blank line before accepting the boundary.
             if !in_indented_code {
-                if list_stack.is_empty() {
+                if list_stack.is_empty() && definition_content_indent.is_none() {
                     last_boundary = Some(offset + line.len());
                 } else {
                     deferred_boundary = Some(offset + line.len());
@@ -1300,6 +1301,21 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
             at_block_start = true;
             continue;
+        }
+
+        if let Some((_, content_indent)) = definition_item_content_indent(line_without_newline) {
+            definition_content_indent = Some(content_indent);
+            deferred_boundary = None;
+        } else if let Some(content_indent) = definition_content_indent {
+            let indent = leading_whitespace(line_without_newline, 0).1;
+            if indent >= content_indent {
+                deferred_boundary = None;
+            } else if starts_non_definition_block(line_without_newline) {
+                if let Some(boundary) = deferred_boundary.take() {
+                    last_boundary = Some(boundary);
+                }
+                definition_content_indent = None;
+            }
         }
 
         if let Some((marker_indent, content_indent)) =
@@ -1329,8 +1345,10 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 list_stack.pop();
             }
             if list_stack.is_empty() {
-                if let Some(boundary) = deferred_boundary.take() {
-                    last_boundary = Some(boundary);
+                if definition_content_indent.is_none() {
+                    if let Some(boundary) = deferred_boundary.take() {
+                        last_boundary = Some(boundary);
+                    }
                 }
             } else {
                 deferred_boundary = None;
@@ -1355,7 +1373,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         if in_indented_code && !indented {
             in_indented_code = false;
         }
-        if indented && at_block_start {
+        if indented && at_block_start && definition_content_indent.is_none() {
             in_indented_code = true;
         }
         at_block_start = false;
@@ -1456,6 +1474,41 @@ fn leading_whitespace(line: &str, start_column: usize) -> (usize, usize) {
         }
     }
     (bytes, columns)
+}
+
+/// Returns `(marker indent, content indent)` when `line` starts a definition.
+fn definition_item_content_indent(line: &str) -> Option<(usize, usize)> {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return None;
+    }
+    let rest = line[indent_bytes..].strip_prefix(':')?;
+    let (_, spacing) = leading_whitespace(rest, indent + 1);
+    // Definition markers use up to four spaces of padding; five or more
+    // collapse to a single column.
+    let padding = if spacing <= 4 { spacing } else { 1 };
+    Some((indent, indent + 1 + padding))
+}
+
+/// Returns whether `line` starts a block that ends an open definition list.
+fn starts_non_definition_block(line: &str) -> bool {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent_bytes..];
+    if list_item_content_indent(line).is_some()
+        || parse_fence_opener(line).is_some()
+        || rest.starts_with('>')
+    {
+        return true;
+    }
+    let heading_hashes = rest.bytes().take_while(|byte| *byte == b'#').count();
+    (1..=6).contains(&heading_hashes)
+        && rest[heading_hashes..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
 }
 
 /// Returns `(marker indent, content indent)` when `line` starts a list item.
@@ -2792,6 +2845,31 @@ mod tests {
             "-     code\n\n    more code\n\nAfter",
             "1.     code\n\n   after",
             "-     code\n\n  after",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_definition_list_continuations_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "Term\n: def\n\n    code\n\nAfter",
+            "Term\n: def\n\nTerm2\n: def2\n\nAfter",
+            "a\n: b\n\n\tc",
+            "Term\n: def1\n\n: def2\n\nAfter",
+            "Term\n: def\n\n  continuation\n\nAfter",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
