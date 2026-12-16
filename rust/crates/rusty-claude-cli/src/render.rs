@@ -1333,7 +1333,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
             html_block = None;
             if !line_without_newline.trim().is_empty() {
-                at_block_start = false;
+                at_block_start = true;
                 continue;
             }
             // Block-tag HTML blocks end before a blank line; fall through so
@@ -1354,6 +1354,12 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
             at_block_start = true;
             continue;
+        }
+
+        let indented = has_indented_code_prefix(line_without_newline);
+        if in_indented_code && !indented {
+            in_indented_code = false;
+            at_block_start = true;
         }
 
         if let Some((_, content_indent)) = definition_item_content_indent(line_without_newline) {
@@ -1425,21 +1431,24 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             continue;
         }
 
-        if let Some(kind) = opens_multiline_html_block(line_without_newline, at_block_start) {
-            html_block = Some(kind);
+        if let Some(kind) = HtmlBlockKind::opens_on(line_without_newline, at_block_start) {
             in_indented_code = false;
-            at_block_start = false;
+            if kind.closes_on(line_without_newline) {
+                at_block_start = true;
+            } else {
+                html_block = Some(kind);
+                at_block_start = false;
+            }
             continue;
         }
 
-        let indented = has_indented_code_prefix(line_without_newline);
-        if in_indented_code && !indented {
-            in_indented_code = false;
-        }
         if indented && at_block_start && definition_content_indent.is_none() {
             in_indented_code = true;
         }
-        at_block_start = false;
+        let setext_underline = !at_block_start && is_setext_underline(line_without_newline);
+        at_block_start = is_atx_heading(line_without_newline)
+            || is_thematic_break(line_without_newline)
+            || setext_underline;
     }
 
     last_boundary
@@ -1598,11 +1607,6 @@ impl HtmlBlockKind {
     }
 }
 
-fn opens_multiline_html_block(line: &str, at_block_start: bool) -> Option<HtmlBlockKind> {
-    let kind = HtmlBlockKind::opens_on(line, at_block_start)?;
-    (!kind.closes_on(line)).then_some(kind)
-}
-
 /// Returns whether `line` is a single complete HTML open or closing tag.
 fn is_complete_html_tag(line: &str) -> bool {
     let Some(rest) = line.strip_prefix('<') else {
@@ -1751,18 +1755,56 @@ fn starts_non_definition_block(line: &str) -> bool {
         return false;
     }
     let rest = &line[indent_bytes..];
-    if list_item_content_indent(line).is_some()
+    list_item_content_indent(line).is_some()
         || parse_fence_opener(line).is_some()
         || rest.starts_with('>')
-    {
-        return true;
+        || is_atx_heading(line)
+}
+
+fn is_atx_heading(line: &str) -> bool {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return false;
     }
+    let rest = &line[indent_bytes..];
     let heading_hashes = rest.bytes().take_while(|byte| *byte == b'#').count();
     (1..=6).contains(&heading_hashes)
         && rest[heading_hashes..]
             .chars()
             .next()
             .is_none_or(char::is_whitespace)
+}
+
+fn is_thematic_break(line: &str) -> bool {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return false;
+    }
+    let mut marker = None;
+    let mut count = 0usize;
+    for ch in line[indent_bytes..].chars() {
+        match ch {
+            ' ' | '\t' => {}
+            '*' | '-' | '_' if marker.is_none_or(|seen| seen == ch) => {
+                marker = Some(ch);
+                count += 1;
+            }
+            _ => return false,
+        }
+    }
+    count >= 3
+}
+
+fn is_setext_underline(line: &str) -> bool {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return false;
+    }
+    let rest = line[indent_bytes..].trim_end_matches([' ', '\t']);
+    let Some(marker) = rest.chars().next() else {
+        return false;
+    };
+    matches!(marker, '=' | '-') && rest.chars().all(|ch| ch == marker)
 }
 
 /// Returns `(marker indent, content indent)` when `line` starts a list item.
@@ -3302,6 +3344,33 @@ mod tests {
             "1. a\ncontinuation\n\n- b\n",
             "- a\nlazy\n\n1. b\n",
             "1. outer\n   - inner\nlazy\n\n1. next\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_code_stays_intact_after_block_ending_lines() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "# h\n    code\n\n    more\n",
+            "# h\n---\n    code\n\n    more\n",
+            "---\n    code\n\n    more\n",
+            "<!-- c -->\n    code\n\n    more\n",
+            "Title\n=====\n    code\n\n    more\n",
+            "<!-- c -->\n</script>\n```\n````\n    - c\n",
+            "    <div>\n<br>\n~~~\n~~~\n# h\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
