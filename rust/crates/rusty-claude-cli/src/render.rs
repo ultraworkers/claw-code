@@ -1393,20 +1393,28 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             deferred_boundary = None;
         } else if !list_stack.is_empty() {
             let indent = leading_whitespace(line_without_newline, 0).1;
-            while list_stack
-                .last()
-                .is_some_and(|&(_, content)| content > indent)
-            {
-                list_stack.pop();
-            }
-            if list_stack.is_empty() {
-                if definition_content_indent.is_none() {
-                    if let Some(boundary) = deferred_boundary.take() {
-                        last_boundary = Some(boundary);
-                    }
+            // A non-blank line that is not a new block can be a lazy
+            // continuation of the open list item's paragraph, keeping the
+            // list (and ordered-list numbering) alive across a later blank
+            // line.
+            let lazy_continuation =
+                deferred_boundary.is_none() && !starts_non_definition_block(line_without_newline);
+            if !lazy_continuation {
+                while list_stack
+                    .last()
+                    .is_some_and(|&(_, content)| content > indent)
+                {
+                    list_stack.pop();
                 }
-            } else {
-                deferred_boundary = None;
+                if list_stack.is_empty() {
+                    if definition_content_indent.is_none() {
+                        if let Some(boundary) = deferred_boundary.take() {
+                            last_boundary = Some(boundary);
+                        }
+                    }
+                } else {
+                    deferred_boundary = None;
+                }
             }
         }
 
@@ -3277,6 +3285,36 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_ordered_lists_keep_numbering_across_lazy_continuations() {
+        let renderer = TerminalRenderer::new();
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("1. a\ncontinuation\n\n1. b\n")),
+            "1. a\ncontinuation\n\n2. b"
+        );
+        for markdown in [
+            "1. a\ncontinuation\n\n1. b\n",
+            "1. first\nwrapped\nline\n\n1. second\n\nAfter\n",
+            "2. a\nlazy\n\n1. b\n",
+            "1. a\ncontinuation\n\n- b\n",
+            "- a\nlazy\n\n1. b\n",
+            "1. outer\n   - inner\nlazy\n\n1. next\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 }
