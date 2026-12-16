@@ -1316,8 +1316,10 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             if indent >= content_indent {
                 deferred_boundary = None;
             } else if starts_non_definition_block(line_without_newline) {
-                if let Some(boundary) = deferred_boundary.take() {
-                    last_boundary = Some(boundary);
+                if list_stack.is_empty() {
+                    if let Some(boundary) = deferred_boundary.take() {
+                        last_boundary = Some(boundary);
+                    }
                 }
                 definition_content_indent = None;
             }
@@ -2983,6 +2985,29 @@ mod tests {
             "<div>\n```\n```\n- item\n\nAfter",
             "</div>\n```\n```\n# heading\n\nAfter",
             "<table>\n```\n```\n- row\n\n- after",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_definition_lists_inside_lists_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- outer\n\n  Term\n  : def\n\n  - inner\n\nAfter",
+            "- outer\n\n  Term\n  : def\n\n  1. inner\n\nAfter",
+            "1. outer\n\n   Term\n   : def\n\n   1. inner\n\nAfter",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
