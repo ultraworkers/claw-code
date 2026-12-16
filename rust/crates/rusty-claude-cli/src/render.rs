@@ -310,6 +310,39 @@ impl TerminalRenderer {
     #[must_use]
     pub fn render_markdown(&self, markdown: &str) -> String {
         let normalized = normalize_nested_fences(markdown);
+        self.render_normalized(&normalized, usize::MAX, &mut String::new())
+    }
+
+    fn render_stream_chunk(
+        &self,
+        markdown: &str,
+        reference_definitions: &str,
+        new_reference_definitions: &mut String,
+    ) -> String {
+        let normalized = normalize_nested_fences(markdown);
+        if reference_definitions.is_empty() {
+            return self.render_normalized(&normalized, 0, new_reference_definitions);
+        }
+        let mut combined =
+            String::with_capacity(reference_definitions.len() + normalized.len() + 2);
+        combined.push_str(reference_definitions);
+        if !combined.ends_with("\n\n") {
+            if !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push('\n');
+        }
+        let prefix_len = combined.len();
+        combined.push_str(&normalized);
+        self.render_normalized(&combined, prefix_len, new_reference_definitions)
+    }
+
+    fn render_normalized(
+        &self,
+        normalized: &str,
+        reference_prefix_len: usize,
+        new_reference_definitions: &mut String,
+    ) -> String {
         let mut output = String::new();
         let mut state = RenderState::default();
         let mut code_language = String::new();
@@ -318,7 +351,23 @@ impl TerminalRenderer {
 
         // Preserve literal ASCII punctuation in prose, including CLI flags.
         let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
-        let mut events = Parser::new_ext(&normalized, options).peekable();
+        let parser = Parser::new_ext(normalized, options);
+        let mut definition_spans = parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, definition)| definition.span.clone())
+            .filter(|span| span.start >= reference_prefix_len)
+            .collect::<Vec<_>>();
+        definition_spans.sort_by_key(|span| span.start);
+        for span in definition_spans {
+            if let Some(definition) = normalized.get(span) {
+                new_reference_definitions.push_str(definition);
+                if !definition.ends_with('\n') {
+                    new_reference_definitions.push('\n');
+                }
+            }
+        }
+        let mut events = parser.peekable();
         while let Some(event) = events.next() {
             let event = match event {
                 Event::Html(html) => {
@@ -950,6 +999,7 @@ impl TerminalRenderer {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MarkdownStreamState {
     pending: String,
+    reference_definitions: String,
     // Rendering trims trailing whitespace. Restore the blank line only when
     // another block arrives, not at the end of the response.
     needs_separator: bool,
@@ -963,7 +1013,10 @@ impl MarkdownStreamState {
         let ready = self.pending[..split].to_string();
         self.pending.drain(..split);
 
-        let mut rendered = renderer.markdown_to_ansi(&ready);
+        let mut new_definitions = String::new();
+        let mut rendered =
+            renderer.render_stream_chunk(&ready, &self.reference_definitions, &mut new_definitions);
+        self.reference_definitions.push_str(&new_definitions);
 
         if rendered.is_empty() {
             return Some(rendered);
@@ -983,7 +1036,13 @@ impl MarkdownStreamState {
             None
         } else {
             let pending = std::mem::take(&mut self.pending);
-            let mut rendered = renderer.markdown_to_ansi(&pending);
+            let mut new_definitions = String::new();
+            let mut rendered = renderer.render_stream_chunk(
+                &pending,
+                &self.reference_definitions,
+                &mut new_definitions,
+            );
+            self.reference_definitions.push_str(&new_definitions);
 
             if self.needs_separator && !rendered.is_empty() {
                 rendered.insert_str(0, "\n\n");
@@ -2642,6 +2701,29 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn streamed_link_reference_definitions_resolve_later_references() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "[ref]: https://example.com\n\nSee [the docs][ref].",
+            "[ref]: https://example.com \"Guide\"\n\nFirst [one][ref]\n\nSecond [two][ref]",
+            "[a]: https://a.example\n[b]: https://b.example\n\nUse [a] and [b].\n\nAgain [a][a].",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
     }
 
     #[test]
