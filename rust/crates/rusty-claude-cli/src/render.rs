@@ -1280,11 +1280,16 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         }
 
         if let Some(kind) = html_block {
-            if kind.closes_on(line_without_newline) {
-                html_block = None;
-                at_block_start = false;
+            if !kind.closes_on(line_without_newline) {
+                continue;
             }
-            continue;
+            html_block = None;
+            if !line_without_newline.trim().is_empty() {
+                at_block_start = false;
+                continue;
+            }
+            // Block-tag HTML blocks end before a blank line; fall through so
+            // the blank-line boundary logic can record a safe split point.
         }
 
         if line_without_newline.trim().is_empty() {
@@ -1389,6 +1394,7 @@ enum HtmlBlockKind {
     ProcessingInstruction,
     Declaration,
     Cdata,
+    BlockTag,
 }
 
 impl HtmlBlockKind {
@@ -1414,6 +1420,89 @@ impl HtmlBlockKind {
                 .is_some_and(|c| c.is_ascii_alphabetic())
             {
                 return Some(Self::Declaration);
+            }
+        }
+
+        const BLOCK_TAGS: [&str; 62] = [
+            "address",
+            "article",
+            "aside",
+            "base",
+            "basefont",
+            "blockquote",
+            "body",
+            "caption",
+            "center",
+            "col",
+            "colgroup",
+            "dd",
+            "details",
+            "dialog",
+            "dir",
+            "div",
+            "dl",
+            "dt",
+            "fieldset",
+            "figcaption",
+            "figure",
+            "footer",
+            "form",
+            "frame",
+            "frameset",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "head",
+            "header",
+            "hr",
+            "html",
+            "iframe",
+            "legend",
+            "li",
+            "link",
+            "main",
+            "menu",
+            "menuitem",
+            "nav",
+            "noframes",
+            "ol",
+            "optgroup",
+            "option",
+            "p",
+            "param",
+            "search",
+            "section",
+            "summary",
+            "table",
+            "tbody",
+            "td",
+            "tfoot",
+            "th",
+            "thead",
+            "title",
+            "tr",
+            "track",
+            "ul",
+        ];
+        if let Some(after_tag) = rest.strip_prefix("</").or_else(|| rest.strip_prefix('<')) {
+            let tag_len = after_tag
+                .bytes()
+                .take_while(u8::is_ascii_alphanumeric)
+                .count();
+            if tag_len > 0 {
+                let name = &after_tag[..tag_len];
+                let boundary = &after_tag[tag_len..];
+                let valid_boundary = boundary.starts_with("/>")
+                    || boundary
+                        .chars()
+                        .next()
+                        .is_none_or(|c| c == '>' || c.is_whitespace());
+                if valid_boundary && BLOCK_TAGS.iter().any(|tag| name.eq_ignore_ascii_case(tag)) {
+                    return Some(Self::BlockTag);
+                }
             }
         }
 
@@ -1443,6 +1532,7 @@ impl HtmlBlockKind {
             Self::ProcessingInstruction => line.contains("?>"),
             Self::Declaration => line.contains('>'),
             Self::Cdata => line.contains("]]>"),
+            Self::BlockTag => line.trim().is_empty(),
         }
     }
 }
@@ -2870,6 +2960,29 @@ mod tests {
             "a\n: b\n\n\tc",
             "Term\n: def1\n\n: def2\n\nAfter",
             "Term\n: def\n\n  continuation\n\nAfter",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_block_tag_html_blocks_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "<div>\n```\n```\n- item\n\nAfter",
+            "</div>\n```\n```\n# heading\n\nAfter",
+            "<table>\n```\n```\n- row\n\n- after",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
