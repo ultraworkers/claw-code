@@ -1134,35 +1134,27 @@ fn normalize_nested_fences(markdown: &str) -> String {
         char: char,
         len: usize,
         has_info: bool,
-        indent: usize,
+        offset: usize,
+        base_indent: usize,
     }
 
-    fn parse_fence_line(line: &str) -> Option<FenceLine> {
-        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
-        let indent = trimmed.chars().take_while(|c| *c == ' ').count();
-        if indent > 3 {
-            return None;
+    struct StackEntry {
+        line_idx: usize,
+        fence: FenceLine,
+    }
+
+    fn line_without_ending(line: &str) -> &str {
+        line.trim_end_matches('\n').trim_end_matches('\r')
+    }
+
+    fn fence_from_marker(marker: FenceMarker, offset: usize, base_indent: usize) -> FenceLine {
+        FenceLine {
+            char: marker.character,
+            len: marker.length,
+            has_info: marker.has_info,
+            offset,
+            base_indent,
         }
-        let rest = &trimmed[indent..];
-        let ch = rest.chars().next()?;
-        if ch != '`' && ch != '~' {
-            return None;
-        }
-        let len = rest.chars().take_while(|c| *c == ch).count();
-        if len < 3 {
-            return None;
-        }
-        let after = &rest[len..];
-        if ch == '`' && after.contains('`') {
-            return None;
-        }
-        let has_info = !after.trim().is_empty();
-        Some(FenceLine {
-            char: ch,
-            len,
-            has_info,
-            indent,
-        })
     }
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
@@ -1170,45 +1162,123 @@ fn normalize_nested_fences(markdown: &str) -> String {
     // split_inclusive already keeps the original chunks, including a
     // final chunk without '\n' if the input doesn't end with one.
 
-    // First pass: classify every line.
-    let fence_info: Vec<Option<FenceLine>> = lines.iter().map(|l| parse_fence_line(l)).collect();
-
-    // Second pass: pair openers with closers using a stack, recording
-    // (opener_idx, closer_idx) pairs plus the max fence length found between
-    // them.
-    struct StackEntry {
-        line_idx: usize,
-        fence: FenceLine,
-    }
-
+    let mut fence_info: Vec<Option<FenceLine>> = vec![None; lines.len()];
     let mut stack: Vec<StackEntry> = Vec::new();
     // Paired blocks: (opener_line, closer_line) in innermost-first order.
     let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut list_stack: Vec<(usize, usize)> = Vec::new();
+    let mut definition_content_indent: Option<usize> = None;
+    let mut deferred = false;
 
-    for (i, fi) in fence_info.iter().enumerate() {
-        let Some(fl) = fi else { continue };
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line_without_ending(line);
 
-        if fl.has_info {
-            // Labeled fence ⇒ always an opener.
+        if let Some(base_indent) = stack.last().map(|top| top.fence.base_indent) {
+            if let Some(marker) = parse_fence_opener_at(trimmed, base_indent) {
+                let offset = leading_whitespace(trimmed, 0).0;
+                let fl = fence_from_marker(marker, offset, base_indent);
+                let closes_top = stack.last().is_some_and(|top| {
+                    !fl.has_info && top.fence.char == fl.char && fl.len >= top.fence.len
+                });
+                fence_info[i] = Some(fl.clone());
+                if closes_top {
+                    let opener = stack.pop().unwrap();
+                    pairs.push((opener.line_idx, i));
+                    deferred = !list_stack.is_empty() || definition_content_indent.is_some();
+                } else {
+                    stack.push(StackEntry {
+                        line_idx: i,
+                        fence: fl,
+                    });
+                }
+            }
+            continue;
+        }
+
+        if trimmed.trim().is_empty() {
+            if !list_stack.is_empty() || definition_content_indent.is_some() {
+                deferred = true;
+            }
+            continue;
+        }
+
+        let definition_item = definition_item_content(trimmed);
+        if let Some((_, content_indent, _)) = definition_item {
+            definition_content_indent = Some(content_indent);
+            deferred = false;
+        } else if let Some(content_indent) = definition_content_indent {
+            let indent = leading_whitespace(trimmed, 0).1;
+            if indent >= content_indent {
+                deferred = false;
+            } else if starts_non_definition_block(trimmed) {
+                definition_content_indent = None;
+            }
+        }
+
+        let list_item = list_item_content(trimmed);
+        if let Some((marker_indent, content_indent, _)) = list_item {
+            while list_stack
+                .last()
+                .is_some_and(|&(marker, _)| marker > marker_indent)
+            {
+                list_stack.pop();
+            }
+            if let Some(top) = list_stack
+                .last_mut()
+                .filter(|(marker, _)| *marker == marker_indent)
+            {
+                top.1 = content_indent;
+            } else {
+                list_stack.push((marker_indent, content_indent));
+            }
+            deferred = false;
+        } else if !list_stack.is_empty() {
+            let indent = leading_whitespace(trimmed, 0).1;
+            let lazy_continuation = !deferred && !starts_non_definition_block(trimmed);
+            if !lazy_continuation {
+                while list_stack
+                    .last()
+                    .is_some_and(|&(_, content)| content > indent)
+                {
+                    list_stack.pop();
+                }
+                if list_stack.is_empty() {
+                    deferred = false;
+                }
+            }
+        }
+
+        let opener = if let Some((_, content_indent, content)) = list_item {
+            parse_fence_opener(content).map(|marker| {
+                let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
+                fence_from_marker(marker, offset, content_indent)
+            })
+        } else if let Some((_, content_indent, content)) = definition_item {
+            parse_fence_opener(content).map(|marker| {
+                let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
+                fence_from_marker(marker, offset, content_indent)
+            })
+        } else {
+            let base_indent = list_stack
+                .last()
+                .map(|&(_, content)| content)
+                .into_iter()
+                .chain(definition_content_indent)
+                .max()
+                .unwrap_or(0);
+            parse_fence_opener_at(trimmed, base_indent).map(|marker| {
+                let offset = leading_whitespace(trimmed, 0).0;
+                fence_from_marker(marker, offset, base_indent)
+            })
+        };
+
+        if let Some(opener) = opener {
+            fence_info[i] = Some(opener.clone());
             stack.push(StackEntry {
                 line_idx: i,
-                fence: fl.clone(),
+                fence: opener,
             });
-        } else {
-            // Bare fence ⇒ try to close the top of the stack if compatible.
-            let closes_top = stack
-                .last()
-                .is_some_and(|top| top.fence.char == fl.char && fl.len >= top.fence.len);
-            if closes_top {
-                let opener = stack.pop().unwrap();
-                pairs.push((opener.line_idx, i));
-            } else {
-                // Treat as opener.
-                stack.push(StackEntry {
-                    line_idx: i,
-                    fence: fl.clone(),
-                });
-            }
+            deferred = false;
         }
     }
 
@@ -1217,7 +1287,6 @@ fn normalize_nested_fences(markdown: &str) -> String {
     struct Rewrite {
         char: char,
         new_len: usize,
-        indent: usize,
     }
     let mut rewrites: std::collections::HashMap<usize, Rewrite> = std::collections::HashMap::new();
 
@@ -1239,7 +1308,6 @@ fn normalize_nested_fences(markdown: &str) -> String {
                 Rewrite {
                     char: opener_fl.char,
                     new_len,
-                    indent: opener_fl.indent,
                 },
             );
             let closer_fl = fence_info[*closer_idx].as_ref().unwrap();
@@ -1248,7 +1316,6 @@ fn normalize_nested_fences(markdown: &str) -> String {
                 Rewrite {
                     char: closer_fl.char,
                     new_len,
-                    indent: closer_fl.indent,
                 },
             );
         }
@@ -1263,13 +1330,13 @@ fn normalize_nested_fences(markdown: &str) -> String {
     for (i, line) in lines.iter().enumerate() {
         if let Some(rw) = rewrites.get(&i) {
             let fence_str: String = std::iter::repeat(rw.char).take(rw.new_len).collect();
-            let indent_str: String = std::iter::repeat(' ').take(rw.indent).collect();
-            // Recover the original info string (if any) and trailing newline.
+            // Recover the original prefix, info string, and trailing newline.
             let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
             let fi = fence_info[i].as_ref().unwrap();
-            let info = &trimmed[fi.indent + fi.len..];
+            let prefix = &trimmed[..fi.offset];
+            let info = &trimmed[fi.offset + fi.len..];
             let trailing = &line[trimmed.len()..];
-            out.push_str(&indent_str);
+            out.push_str(prefix);
             out.push_str(&fence_str);
             out.push_str(info);
             out.push_str(trailing);
@@ -3472,6 +3539,28 @@ mod tests {
             "Term\n: def\n\n  ```\n  code\n  ```\n    after\n\nNext\n",
             "Term\n: ```\n  code\n  ```\n\n```\ncode\n```\n",
             "Term\n: ```\n  code\n\n  more\n  ```\n```\ncode\n```\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_list_fence_followed_by_labeled_and_indented_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- ```\n  code\n  ```\n\n```rust\nfn main() {}\n```\n\n  ```\n  code\n  ```\n",
+            "Term\n: ```\n  code\n  ```\n\n```rust\nfn main() {}\n```\n\n  ```\n  code\n  ```\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
