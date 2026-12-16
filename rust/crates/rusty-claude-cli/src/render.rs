@@ -1321,10 +1321,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
             deferred_boundary = None;
         } else if !list_stack.is_empty() {
-            let indent = line_without_newline
-                .chars()
-                .take_while(|c| *c == ' ')
-                .count();
+            let indent = leading_whitespace(line_without_newline, 0).1;
             while list_stack
                 .last()
                 .is_some_and(|&(_, content)| content > indent)
@@ -1438,26 +1435,33 @@ fn opens_multiline_html_block(line: &str) -> Option<HtmlBlockKind> {
 }
 
 fn has_indented_code_prefix(line: &str) -> bool {
-    let mut spaces = 0usize;
+    leading_whitespace(line, 0).1 >= 4
+}
+
+/// Returns `(bytes consumed, columns spanned)` for leading spaces and tabs.
+fn leading_whitespace(line: &str, start_column: usize) -> (usize, usize) {
+    let mut bytes = 0usize;
+    let mut columns = 0usize;
     for ch in line.chars() {
         match ch {
             ' ' => {
-                spaces += 1;
-                if spaces >= 4 {
-                    return true;
-                }
+                bytes += 1;
+                columns += 1;
             }
-            '\t' => return true,
-            _ => return false,
+            '\t' => {
+                bytes += 1;
+                columns += 4 - (start_column + columns) % 4;
+            }
+            _ => break,
         }
     }
-    false
+    (bytes, columns)
 }
 
 /// Returns `(marker indent, content indent)` when `line` starts a list item.
 fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
-    let indent = line.chars().take_while(|c| *c == ' ').count();
-    let rest = &line[indent..];
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    let rest = &line[indent_bytes..];
     let bytes = rest.as_bytes();
     let marker_len = match bytes.first()? {
         b'-' | b'+' | b'*' => {
@@ -1486,11 +1490,8 @@ fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
         _ => return None,
     };
     let after = &rest[marker_len..];
-    let spacing = if after.starts_with('\t') {
-        4
-    } else {
-        after.chars().take_while(|c| *c == ' ').count().clamp(1, 4)
-    };
+    let (_, spacing) = leading_whitespace(after, indent + marker_len);
+    let spacing = spacing.clamp(1, 4);
     Some((indent, indent + marker_len + spacing))
 }
 
@@ -2723,6 +2724,31 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_tab_indented_list_continuations_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- a\n\n\tcode\n\nAfter",
+            "- a\n\n\t- child\n\nAfter",
+            "- a\n\n\t> quote\n\n\tcontinued",
+            "-\titem\n\n\tcontinuation",
+            "- a\n\n  \t- child",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 
