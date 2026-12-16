@@ -1491,8 +1491,14 @@ fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
     };
     let after = &rest[marker_len..];
     let (_, spacing) = leading_whitespace(after, indent + marker_len);
-    let spacing = spacing.clamp(1, 4);
-    Some((indent, indent + marker_len + spacing))
+    // CommonMark: 5+ spaces after the marker collapse to one column of
+    // padding, so the remaining spaces belong to an indented code block.
+    let padding = if (1..=4).contains(&spacing) {
+        spacing
+    } else {
+        1
+    };
+    Some((indent, indent + marker_len + padding))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2776,6 +2782,29 @@ mod tests {
                 strip_ansi(&expected),
                 "markdown: {markdown:?}"
             );
+        }
+    }
+
+    #[test]
+    fn streamed_wide_list_padding_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "-     code\n\n    more code\n\nAfter",
+            "1.     code\n\n   after",
+            "-     code\n\n  after",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 }
