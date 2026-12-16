@@ -1369,7 +1369,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             continue;
         }
 
-        if let Some(kind) = opens_multiline_html_block(line_without_newline) {
+        if let Some(kind) = opens_multiline_html_block(line_without_newline, at_block_start) {
             html_block = Some(kind);
             in_indented_code = false;
             at_block_start = false;
@@ -1400,7 +1400,7 @@ enum HtmlBlockKind {
 }
 
 impl HtmlBlockKind {
-    fn opens_on(line: &str) -> Option<Self> {
+    fn opens_on(line: &str, at_block_start: bool) -> Option<Self> {
         let indent = line.chars().take_while(|c| *c == ' ').count();
         if indent > 3 {
             return None;
@@ -1521,7 +1521,7 @@ impl HtmlBlockKind {
                 return Some(Self::RawText(tag));
             }
         }
-        if is_complete_html_tag(rest) {
+        if at_block_start && is_complete_html_tag(rest) {
             return Some(Self::BlockTag);
         }
         None
@@ -1542,8 +1542,8 @@ impl HtmlBlockKind {
     }
 }
 
-fn opens_multiline_html_block(line: &str) -> Option<HtmlBlockKind> {
-    let kind = HtmlBlockKind::opens_on(line)?;
+fn opens_multiline_html_block(line: &str, at_block_start: bool) -> Option<HtmlBlockKind> {
+    let kind = HtmlBlockKind::opens_on(line, at_block_start)?;
     (!kind.closes_on(line)).then_some(kind)
 }
 
@@ -3140,6 +3140,31 @@ mod tests {
             "<a title=\"a > b\">\n# heading\n- item\n\nAfter",
             "</custom-tag>\n```\n```\n- item\n\nAfter",
             "<custom-tag />\n**bold**\n\nAfter",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_inline_complete_tags_do_not_interrupt_paragraphs() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "para\n<custom>\n```\n\nTerm 2\n",
+            "para\n<custom />\n```\n\nTerm 2\n",
+            "para\n<span>\n```\n\nTerm 2\n",
+            "para\n<a href=\"x\">\n```\n\nTerm 2\n",
+            "1. a\n<custom>\n  ```\n\nTerm 2\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
