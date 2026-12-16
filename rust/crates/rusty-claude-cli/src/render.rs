@@ -1446,7 +1446,10 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             in_indented_code = true;
         }
         let setext_underline = !at_block_start && is_setext_underline(line_without_newline);
-        at_block_start = is_atx_heading(line_without_newline)
+        let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
+        let blockquote_line = indent <= 3 && line_without_newline[indent_bytes..].starts_with('>');
+        at_block_start = blockquote_line
+            || is_atx_heading(line_without_newline)
             || is_thematic_break(line_without_newline)
             || setext_underline;
     }
@@ -3384,6 +3387,37 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_code_after_blockquote_lines_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(">\n    code\n\n    more\n")),
+            "╭─ text\ncode\n\nmore\n╰─"
+        );
+        for markdown in [
+            ">\n    code\n\n    more\n",
+            "> # h\n    code\n\n    more\n",
+            "> ---\n    code\n\n    more\n",
+            "> ```\n> ```\n    code\n\n    more\n",
+            "> ```\n> code\n> ```\n    code\n\n    more\n",
+            "> - a\n    code\n\n    more\n",
+            "> > nested\n    code\n\n    more\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
         }
     }
 }
