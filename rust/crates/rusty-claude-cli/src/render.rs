@@ -1315,7 +1315,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 } else {
                     open_fences.pop();
                     if open_fences.is_empty() {
-                        if list_stack.is_empty() {
+                        if list_stack.is_empty() && definition_content_indent.is_none() {
                             last_boundary = Some(offset + line.len());
                         } else {
                             deferred_boundary = Some(offset + line.len());
@@ -3418,6 +3418,30 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_definition_list_fenced_blocks_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "Term\n: def\n\n  ```\n  code\n  ```\n    after\n",
+            "Term\n\n: def\n\n  ```\n  code\n  ```\n    after\n",
+            "Term\n: def\n\n  ```\n  code\n  ```\n\n    after\n",
+            "Term\n: def\n\n  ```\n  code\n  ```\n    after\n\nNext\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 }
