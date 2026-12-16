@@ -1309,7 +1309,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
         if let Some(top) = open_fences.last().copied() {
-            if let Some(fence) = parse_fence_opener(line_without_newline) {
+            if let Some(fence) = parse_fence_opener_at(line_without_newline, top.base_indent) {
                 if fence.has_info || !line_closes_fence(line_without_newline, top) {
                     open_fences.push(fence);
                 } else {
@@ -1379,9 +1379,8 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
         }
 
-        if let Some((marker_indent, content_indent)) =
-            list_item_content_indent(line_without_newline)
-        {
+        let list_item = list_item_content(line_without_newline);
+        if let Some((marker_indent, content_indent, _)) = list_item {
             while list_stack
                 .last()
                 .is_some_and(|&(marker, _)| marker > marker_indent)
@@ -1424,7 +1423,16 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
         }
 
-        if let Some(opener) = parse_fence_opener(line_without_newline) {
+        let fence_opener = if let Some((_, content_indent, content)) = list_item {
+            parse_fence_opener(content).map(|mut fence| {
+                fence.base_indent = content_indent;
+                fence
+            })
+        } else {
+            let base_indent = list_stack.last().map_or(0, |&(_, content)| content);
+            parse_fence_opener_at(line_without_newline, base_indent)
+        };
+        if let Some(opener) = fence_opener {
             open_fences.push(opener);
             in_indented_code = false;
             at_block_start = false;
@@ -1812,6 +1820,12 @@ fn is_setext_underline(line: &str) -> bool {
 
 /// Returns `(marker indent, content indent)` when `line` starts a list item.
 fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
+    list_item_content(line)
+        .map(|(marker_indent, content_indent, _)| (marker_indent, content_indent))
+}
+
+/// Returns `(marker indent, content indent, item content)` for a list item.
+fn list_item_content(line: &str) -> Option<(usize, usize, &str)> {
     let (indent_bytes, indent) = leading_whitespace(line, 0);
     let rest = &line[indent_bytes..];
     let bytes = rest.as_bytes();
@@ -1842,7 +1856,7 @@ fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
         _ => return None,
     };
     let after = &rest[marker_len..];
-    let (_, spacing) = leading_whitespace(after, indent + marker_len);
+    let (spacing_bytes, spacing) = leading_whitespace(after, indent + marker_len);
     // CommonMark: 5+ spaces after the marker collapse to one column of
     // padding, so the remaining spaces belong to an indented code block.
     let padding = if (1..=4).contains(&spacing) {
@@ -1850,7 +1864,12 @@ fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
     } else {
         1
     };
-    Some((indent, indent + marker_len + padding))
+    let content = if spacing > 4 {
+        after
+    } else {
+        &after[spacing_bytes..]
+    };
+    Some((indent, indent + marker_len + padding, content))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1858,14 +1877,19 @@ struct FenceMarker {
     character: char,
     length: usize,
     has_info: bool,
+    base_indent: usize,
 }
 
 fn parse_fence_opener(line: &str) -> Option<FenceMarker> {
-    let indent = line.chars().take_while(|c| *c == ' ').count();
-    if indent > 3 {
+    parse_fence_opener_at(line, 0)
+}
+
+fn parse_fence_opener_at(line: &str, base_indent: usize) -> Option<FenceMarker> {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent < base_indent || indent - base_indent > 3 {
         return None;
     }
-    let rest = &line[indent..];
+    let rest = &line[indent_bytes..];
     let character = rest.chars().next()?;
     if character != '`' && character != '~' {
         return None;
@@ -1882,20 +1906,14 @@ fn parse_fence_opener(line: &str) -> Option<FenceMarker> {
         character,
         length,
         has_info: !info_string.trim().is_empty(),
+        base_indent,
     })
 }
 
 fn line_closes_fence(line: &str, opener: FenceMarker) -> bool {
-    let indent = line.chars().take_while(|c| *c == ' ').count();
-    if indent > 3 {
-        return false;
-    }
-    let rest = &line[indent..];
-    let length = rest.chars().take_while(|c| *c == opener.character).count();
-    if length < opener.length {
-        return false;
-    }
-    rest[length..].chars().all(|c| c == ' ' || c == '\t')
+    parse_fence_opener_at(line, opener.base_indent).is_some_and(|fence| {
+        fence.character == opener.character && fence.length >= opener.length && !fence.has_info
+    })
 }
 
 fn visible_width(input: &str) -> usize {
@@ -3429,6 +3447,32 @@ mod tests {
             "Term\n\n: def\n\n  ```\n  code\n  ```\n    after\n",
             "Term\n: def\n\n  ```\n  code\n  ```\n\n    after\n",
             "Term\n: def\n\n  ```\n  code\n  ```\n    after\n\nNext\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_list_item_fenced_blocks_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- ```\n  code\n  ```\n\n```\ncode\n```\n",
+            "- ```\n  code\n  ```\n```\ncode\n```\n",
+            "1. ```\n   code\n   ```\n\n```\ncode\n```\n",
+            "  - ```\n    code\n    ```\n\n```\ncode\n```\n",
+            "- ```rust\n  fn main() {}\n  ```\n\n```\ncode\n```\n",
+            "- ```\n  code\n```\n\nafter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
