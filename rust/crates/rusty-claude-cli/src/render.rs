@@ -1362,7 +1362,8 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             at_block_start = true;
         }
 
-        if let Some((_, content_indent)) = definition_item_content_indent(line_without_newline) {
+        let definition_item = definition_item_content(line_without_newline);
+        if let Some((_, content_indent, _)) = definition_item {
             definition_content_indent = Some(content_indent);
             deferred_boundary = None;
         } else if let Some(content_indent) = definition_content_indent {
@@ -1428,8 +1429,19 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 fence.base_indent = content_indent;
                 fence
             })
+        } else if let Some((_, content_indent, content)) = definition_item {
+            parse_fence_opener(content).map(|mut fence| {
+                fence.base_indent = content_indent;
+                fence
+            })
         } else {
-            let base_indent = list_stack.last().map_or(0, |&(_, content)| content);
+            let base_indent = list_stack
+                .last()
+                .map(|&(_, content)| content)
+                .into_iter()
+                .chain(definition_content_indent)
+                .max()
+                .unwrap_or(0);
             parse_fence_opener_at(line_without_newline, base_indent)
         };
         if let Some(opener) = fence_opener {
@@ -1745,18 +1757,29 @@ fn leading_whitespace(line: &str, start_column: usize) -> (usize, usize) {
     (bytes, columns)
 }
 
-/// Returns `(marker indent, content indent)` when `line` starts a definition.
-fn definition_item_content_indent(line: &str) -> Option<(usize, usize)> {
+/// Returns `(marker indent, content indent, content)` when `line` starts a definition.
+fn definition_item_content(line: &str) -> Option<(usize, usize, &str)> {
     let (indent_bytes, indent) = leading_whitespace(line, 0);
     if indent > 3 {
         return None;
     }
     let rest = line[indent_bytes..].strip_prefix(':')?;
-    let (_, spacing) = leading_whitespace(rest, indent + 1);
+    let (spacing_bytes, spacing) = leading_whitespace(rest, indent + 1);
     // Definition markers use up to four spaces of padding; five or more
     // collapse to a single column.
     let padding = if spacing <= 4 { spacing } else { 1 };
-    Some((indent, indent + 1 + padding))
+    let content = if spacing > 4 {
+        rest
+    } else {
+        &rest[spacing_bytes..]
+    };
+    Some((indent, indent + 1 + padding, content))
+}
+
+/// Returns `(marker indent, content indent)` when `line` starts a definition.
+fn definition_item_content_indent(line: &str) -> Option<(usize, usize)> {
+    definition_item_content(line)
+        .map(|(marker_indent, content_indent, _)| (marker_indent, content_indent))
 }
 
 /// Returns whether `line` starts a block that ends an open definition list.
@@ -3447,6 +3470,8 @@ mod tests {
             "Term\n\n: def\n\n  ```\n  code\n  ```\n    after\n",
             "Term\n: def\n\n  ```\n  code\n  ```\n\n    after\n",
             "Term\n: def\n\n  ```\n  code\n  ```\n    after\n\nNext\n",
+            "Term\n: ```\n  code\n  ```\n\n```\ncode\n```\n",
+            "Term\n: ```\n  code\n\n  more\n  ```\n```\ncode\n```\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
