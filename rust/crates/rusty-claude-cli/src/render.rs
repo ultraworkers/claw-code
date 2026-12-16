@@ -958,27 +958,12 @@ impl MarkdownStreamState {
         self.pending.drain(..split);
 
         let mut rendered = renderer.markdown_to_ansi(&ready);
-        let stripped = strip_ansi(&rendered);
 
         if rendered.is_empty() {
             return Some(rendered);
         }
         if self.needs_separator {
             rendered.insert_str(0, "\n\n");
-        }
-
-        // When markdown ends with a code block closing marker or other block-level element,
-        // render_markdown() trims the trailing newlines that finish_code_block() added.
-        // For streaming, we need to restore these newlines so proper spacing is preserved
-        // when chunks are combined. This is critical for idempotence across re-renders.
-        if stripped.ends_with("\u{2570}\u{2500}")
-            || stripped.ends_with("---")
-            || stripped.ends_with("|")
-        {
-            // Block element that should have trailing spacing
-            if !rendered.ends_with('\n') {
-                rendered.push_str("\n\n");
-            }
         }
 
         self.needs_separator = !rendered.ends_with('\n');
@@ -2340,5 +2325,43 @@ mod tests {
             strip_ansi(&output),
             strip_ansi(&renderer.render_markdown(markdown))
         );
+    }
+
+    #[test]
+    fn streamed_block_endings_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "ends with |\n\n",
+            "Before\n\n---\n\n",
+            "```rust\nfn main() {}\n```\n\n",
+            "| A | B |\n| --- | --- |\n| x | y |\n\n",
+        ] {
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            if let Some(rendered) = state.push(&renderer, markdown) {
+                output.push_str(&rendered);
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(
+                output,
+                renderer.render_markdown(markdown),
+                "markdown: {markdown:?}"
+            );
+        }
+
+        let markdown = "ends with |\n\nAfter";
+        let mut state = MarkdownStreamState::default();
+        let mut output = state
+            .push(&renderer, "ends with |\n\n")
+            .expect("complete block");
+        if let Some(rendered) = state.push(&renderer, "After") {
+            output.push_str(&rendered);
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(output, renderer.render_markdown(markdown));
     }
 }
