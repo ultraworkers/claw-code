@@ -1521,6 +1521,9 @@ impl HtmlBlockKind {
                 return Some(Self::RawText(tag));
             }
         }
+        if is_complete_html_tag(rest) {
+            return Some(Self::BlockTag);
+        }
         None
     }
 
@@ -1542,6 +1545,109 @@ impl HtmlBlockKind {
 fn opens_multiline_html_block(line: &str) -> Option<HtmlBlockKind> {
     let kind = HtmlBlockKind::opens_on(line)?;
     (!kind.closes_on(line)).then_some(kind)
+}
+
+/// Returns whether `line` is a single complete HTML open or closing tag.
+fn is_complete_html_tag(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('<') else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    let (closing, mut index) = if bytes.first() == Some(&b'/') {
+        (true, 1)
+    } else {
+        (false, 0)
+    };
+    if !bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    index += 1;
+    while bytes
+        .get(index)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    {
+        index += 1;
+    }
+    if !closing {
+        loop {
+            let before_whitespace = index;
+            while matches!(bytes.get(index), Some(b' ' | b'\t')) {
+                index += 1;
+            }
+            match bytes.get(index) {
+                Some(b'/') | Some(b'>') => break,
+                Some(_) => {
+                    if index == before_whitespace {
+                        return false;
+                    }
+                    let Some(next) = scan_html_attribute(bytes, index) else {
+                        return false;
+                    };
+                    index = next;
+                }
+                None => return false,
+            }
+        }
+    }
+    while matches!(bytes.get(index), Some(b' ' | b'\t')) {
+        index += 1;
+    }
+    if !closing && bytes.get(index) == Some(&b'/') {
+        index += 1;
+    }
+    if bytes.get(index) != Some(&b'>') {
+        return false;
+    }
+    index += 1;
+    bytes[index..]
+        .iter()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
+}
+
+fn scan_html_attribute(bytes: &[u8], start: usize) -> Option<usize> {
+    let first = *bytes.get(start)?;
+    if !(first.is_ascii_alphabetic() || first == b'_' || first == b':') {
+        return None;
+    }
+    let mut index = start + 1;
+    while bytes.get(index).is_some_and(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'.' | b':' | b'-')
+    }) {
+        index += 1;
+    }
+    let after_name = index;
+    while matches!(bytes.get(index), Some(b' ' | b'\t')) {
+        index += 1;
+    }
+    if bytes.get(index) != Some(&b'=') {
+        return Some(after_name);
+    }
+    index += 1;
+    while matches!(bytes.get(index), Some(b' ' | b'\t')) {
+        index += 1;
+    }
+    match *bytes.get(index)? {
+        quote @ (b'"' | b'\'') => {
+            index += 1;
+            while bytes.get(index).is_some_and(|byte| *byte != quote) {
+                index += 1;
+            }
+            bytes.get(index).filter(|byte| **byte == quote)?;
+            Some(index + 1)
+        }
+        b' ' | b'=' | b'>' | b'<' | b'`' | b'\n' | b'\r' => None,
+        _ => {
+            while bytes.get(index).is_some_and(|byte| {
+                !matches!(
+                    *byte,
+                    b'\'' | b'"' | b' ' | b'=' | b'>' | b'<' | b'`' | b'\n' | b'\r'
+                )
+            }) {
+                index += 1;
+            }
+            Some(index)
+        }
+    }
 }
 
 fn has_indented_code_prefix(line: &str) -> bool {
@@ -3008,6 +3114,32 @@ mod tests {
             "- outer\n\n  Term\n  : def\n\n  - inner\n\nAfter",
             "- outer\n\n  Term\n  : def\n\n  1. inner\n\nAfter",
             "1. outer\n\n   Term\n   : def\n\n   1. inner\n\nAfter",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_complete_tag_html_blocks_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "<custom-tag>\n```\n```\n- item\n\nAfter",
+            "<span>\n```\n```\n- item\n\nAfter",
+            "<a href=\"x\">\n```\n```\n- item\n\nAfter",
+            "<a title=\"a > b\">\n# heading\n- item\n\nAfter",
+            "</custom-tag>\n```\n```\n- item\n\nAfter",
+            "<custom-tag />\n**bold**\n\nAfter",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
