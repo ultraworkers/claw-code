@@ -1174,7 +1174,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
 ///
 /// This function returns the position of the last safe boundary found.
 fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
-    let mut open_fence: Option<FenceMarker> = None;
+    let mut open_fences: Vec<FenceMarker> = Vec::new();
     let mut last_boundary = None;
     let mut at_block_start = true;
     let mut in_indented_code = false;
@@ -1191,11 +1191,17 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
-        if let Some(opener) = open_fence {
-            if line_closes_fence(line_without_newline, opener) {
-                open_fence = None;
-                last_boundary = Some(offset + line.len());
-                at_block_start = true;
+        if let Some(top) = open_fences.last().copied() {
+            if let Some(fence) = parse_fence_opener(line_without_newline) {
+                if fence.has_info || !line_closes_fence(line_without_newline, top) {
+                    open_fences.push(fence);
+                } else {
+                    open_fences.pop();
+                    if open_fences.is_empty() {
+                        last_boundary = Some(offset + line.len());
+                        at_block_start = true;
+                    }
+                }
             }
             continue;
         }
@@ -1209,7 +1215,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         }
 
         if let Some(opener) = parse_fence_opener(line_without_newline) {
-            open_fence = Some(opener);
+            open_fences.push(opener);
             in_indented_code = false;
             at_block_start = false;
             continue;
@@ -1275,6 +1281,7 @@ fn has_indented_code_prefix(line: &str) -> bool {
 struct FenceMarker {
     character: char,
     length: usize,
+    has_info: bool,
 }
 
 fn parse_fence_opener(line: &str) -> Option<FenceMarker> {
@@ -1295,7 +1302,11 @@ fn parse_fence_opener(line: &str) -> Option<FenceMarker> {
     if character == '`' && info_string.contains('`') {
         return None;
     }
-    Some(FenceMarker { character, length })
+    Some(FenceMarker {
+        character,
+        length,
+        has_info: !info_string.trim().is_empty(),
+    })
 }
 
 fn line_closes_fence(line: &str, opener: FenceMarker) -> bool {
@@ -2361,5 +2372,46 @@ mod tests {
         let markdown = "```markdown\n```rust\n```py\nx\n```\n```\n```";
         let output = strip_ansi(&renderer.render_markdown(markdown));
         assert_eq!(output, "╭─ markdown\n````rust\n```py\nx\n```\n````\n╰─");
+    }
+
+    #[test]
+    fn streamed_nested_fences_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "```markdown\n```rust\nfn x() {}\n```\n```\n\nAfter";
+        let expected = renderer.render_markdown(markdown);
+
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in [
+            "```markdown\n",
+            "```rust\n",
+            "fn x() {}\n",
+            "```\n",
+            "```\n\n",
+            "After",
+        ] {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(output, expected);
+
+        let nested = "```markdown\n```rust\n```py\nx\n```\n```\n```";
+        let expected = renderer.render_markdown(nested);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for ch in nested.chars() {
+            let chunk = ch.to_string();
+            if let Some(rendered) = state.push(&renderer, &chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(output, expected);
     }
 }
