@@ -419,8 +419,14 @@ impl TerminalRenderer {
                 state.heading_level = Some(level as u8);
                 self.write_quote_markers(output, state.quote);
             }
+            Event::Start(Tag::DefinitionList) => {
+                Self::ensure_newlines(output, 1);
+            }
             Event::End(TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition) => {
                 Self::ensure_newlines(output, 1);
+            }
+            Event::End(TagEnd::DefinitionList) => {
+                Self::ensure_newlines(output, 2);
             }
             Event::End(TagEnd::Paragraph) => {
                 // Tight items omit paragraph events. A paragraph in a deeper
@@ -2505,5 +2511,45 @@ mod tests {
                 "markdown: {markdown:?}"
             );
         }
+    }
+
+    #[test]
+    fn definition_lists_end_with_block_separator() {
+        let renderer = TerminalRenderer::new();
+        for (source, expected) in [
+            ("Term\n: definition\n\nNext", "Term\ndefinition\n\nNext"),
+            ("Term\n: def\n\n- item", "Term\ndef\n\n• item"),
+            ("Term\n: def\n\n> quote", "Term\ndef\n\n│ quote"),
+            ("Term\n: def1\n: def2\n\nNext", "Term\ndef1\ndef2\n\nNext"),
+            (
+                "Term 1\n: def1\n\nTerm 2\n: def2\n\nNext",
+                "Term 1\ndef1\nTerm 2\ndef2\n\nNext",
+            ),
+        ] {
+            assert_eq!(
+                strip_ansi(&renderer.render_markdown(source)),
+                expected,
+                "source: {source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn streamed_definition_lists_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "Before\n\nTerm\n: definition\n\nAfter";
+        let expected = renderer.render_markdown(markdown);
+
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in ["Before\n\n", "Term\n", ": definition\n\n", "After"] {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(output, expected);
     }
 }
