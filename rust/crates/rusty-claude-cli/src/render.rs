@@ -1182,6 +1182,9 @@ fn normalize_nested_fences(markdown: &str) -> String {
 fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut open_fences: Vec<FenceMarker> = Vec::new();
     let mut last_boundary = None;
+    let mut deferred_boundary = None;
+    // (marker indent, content indent) for each open list level.
+    let mut list_stack: Vec<(usize, usize)> = Vec::new();
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
@@ -1204,7 +1207,11 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 } else {
                     open_fences.pop();
                     if open_fences.is_empty() {
-                        last_boundary = Some(offset + line.len());
+                        if list_stack.is_empty() {
+                            last_boundary = Some(offset + line.len());
+                        } else {
+                            deferred_boundary = Some(offset + line.len());
+                        }
                         at_block_start = true;
                     }
                 }
@@ -1220,6 +1227,60 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             continue;
         }
 
+        if line_without_newline.trim().is_empty() {
+            // Blank lines inside an indented code block belong to that block;
+            // splitting there would render one block as two framed blocks.
+            // Blank lines inside a list keep its nesting context open; wait for
+            // the next non-blank line before accepting the boundary.
+            if !in_indented_code {
+                if list_stack.is_empty() {
+                    last_boundary = Some(offset + line.len());
+                } else {
+                    deferred_boundary = Some(offset + line.len());
+                }
+            }
+            at_block_start = true;
+            continue;
+        }
+
+        if let Some((marker_indent, content_indent)) =
+            list_item_content_indent(line_without_newline)
+        {
+            while list_stack
+                .last()
+                .is_some_and(|&(marker, _)| marker > marker_indent)
+            {
+                list_stack.pop();
+            }
+            if let Some(top) = list_stack
+                .last_mut()
+                .filter(|(marker, _)| *marker == marker_indent)
+            {
+                top.1 = content_indent;
+            } else {
+                list_stack.push((marker_indent, content_indent));
+            }
+            deferred_boundary = None;
+        } else if !list_stack.is_empty() {
+            let indent = line_without_newline
+                .chars()
+                .take_while(|c| *c == ' ')
+                .count();
+            while list_stack
+                .last()
+                .is_some_and(|&(_, content)| content > indent)
+            {
+                list_stack.pop();
+            }
+            if list_stack.is_empty() {
+                if let Some(boundary) = deferred_boundary.take() {
+                    last_boundary = Some(boundary);
+                }
+            } else {
+                deferred_boundary = None;
+            }
+        }
+
         if let Some(opener) = parse_fence_opener(line_without_newline) {
             open_fences.push(opener);
             in_indented_code = false;
@@ -1231,16 +1292,6 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             html_block = Some(kind);
             in_indented_code = false;
             at_block_start = false;
-            continue;
-        }
-
-        if line_without_newline.trim().is_empty() {
-            // Blank lines inside an indented code block belong to that block;
-            // splitting there would render one block as two framed blocks.
-            if !in_indented_code {
-                last_boundary = Some(offset + line.len());
-            }
-            at_block_start = true;
             continue;
         }
 
@@ -1342,6 +1393,46 @@ fn has_indented_code_prefix(line: &str) -> bool {
         }
     }
     false
+}
+
+/// Returns `(marker indent, content indent)` when `line` starts a list item.
+fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
+    let indent = line.chars().take_while(|c| *c == ' ').count();
+    let rest = &line[indent..];
+    let bytes = rest.as_bytes();
+    let marker_len = match bytes.first()? {
+        b'-' | b'+' | b'*' => {
+            if bytes.len() > 1 && !matches!(bytes[1], b' ' | b'\t') {
+                return None;
+            }
+            1
+        }
+        b'0'..=b'9' => {
+            let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 9 {
+                return None;
+            }
+            let delimiter = *bytes.get(digits)?;
+            if !matches!(delimiter, b'.' | b')') {
+                return None;
+            }
+            if bytes
+                .get(digits + 1)
+                .is_some_and(|b| !matches!(b, b' ' | b'\t'))
+            {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let after = &rest[marker_len..];
+    let spacing = if after.starts_with('\t') {
+        4
+    } else {
+        after.chars().take_while(|c| *c == ' ').count().clamp(1, 4)
+    };
+    Some((indent, indent + marker_len + spacing))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2551,5 +2642,32 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn streamed_nested_lists_match_one_shot_across_blank_line() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- parent\n  - child\n\n  - sibling",
+            "- parent\n\n  - child",
+            "1. parent\n   1. child\n\n   2. sibling",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(
+                strip_ansi(&output),
+                strip_ansi(&expected),
+                "markdown: {markdown:?}"
+            );
+        }
     }
 }
