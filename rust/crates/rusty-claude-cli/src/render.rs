@@ -1,12 +1,16 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt::Write as FmtWrite;
 use std::io::{self, Write};
+use std::rc::Rc;
 
 use crossterm::cursor::{MoveToColumn, RestorePosition, SavePosition};
 use crossterm::style::{Color, Print, ResetColor, SetForegroundColor, StyledContent, Stylize};
 use crossterm::terminal::{Clear, ClearType};
 use crossterm::{execute, queue};
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    Alignment, BrokenLink, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd,
+};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
@@ -320,7 +324,7 @@ impl TerminalRenderer {
         reference_definitions: &str,
         new_reference_definitions: &mut String,
         definition_continuation: bool,
-    ) -> (String, bool, bool, String) {
+    ) -> (String, bool, bool, String, Vec<String>) {
         let normalized = normalize_nested_fences(markdown);
         let prefixed =
             definition_continuation.then(|| format!("{STREAM_DEFINITION_TERM}\n\n{normalized}"));
@@ -354,7 +358,7 @@ impl TerminalRenderer {
         normalized: &str,
         reference_prefix_len: usize,
         new_reference_definitions: &mut String,
-    ) -> (String, bool, bool, String) {
+    ) -> (String, bool, bool, String, Vec<String>) {
         let mut output = String::new();
         let mut state = RenderState::default();
         let mut code_language = String::new();
@@ -363,7 +367,23 @@ impl TerminalRenderer {
 
         // Preserve literal ASCII punctuation in prose, including CLI flags.
         let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
-        let parser = Parser::new_ext(normalized, options);
+        let unresolved_labels = Rc::new(RefCell::new(Vec::new()));
+        let callback_labels = Rc::clone(&unresolved_labels);
+        let parser = Parser::new_with_broken_link_callback(
+            normalized,
+            options,
+            Some(move |link: BrokenLink<'_>| {
+                if matches!(
+                    link.link_type,
+                    LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                ) {
+                    callback_labels
+                        .borrow_mut()
+                        .push(link.reference.into_string());
+                }
+                None
+            }),
+        );
         let mut definition_spans = parser
             .reference_definitions()
             .iter()
@@ -428,11 +448,13 @@ impl TerminalRenderer {
             .chars()
             .take_while(|ch| !matches!(ch, '\n' | '\r'))
             .collect();
+        let unresolved_reference_labels = unresolved_labels.borrow().clone();
         (
             output[..trimmed_len].to_string(),
             last_block_was_paragraph,
             saw_events,
             trailing_whitespace,
+            unresolved_reference_labels,
         )
     }
 
@@ -1045,6 +1067,7 @@ impl TerminalRenderer {
 }
 
 const STREAM_DEFINITION_TERM: &str = "stream-definition-term";
+const MAX_DEFERRED_BYTES: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MarkdownStreamState {
@@ -1058,9 +1081,36 @@ pub struct MarkdownStreamState {
     // trims it.
     pending_spaces: String,
     last_block_was_paragraph: bool,
+    // An unresolved reference link may be resolved by a definition in a later
+    // chunk. Hold the chunk briefly, then release it if no definition arrives.
+    deferred: bool,
+    deferred_labels: Vec<String>,
 }
 
 impl MarkdownStreamState {
+    fn matching_definition_boundary(&self, markdown: &str) -> Option<usize> {
+        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+        let parser = Parser::new_ext(markdown, options);
+        let definitions = parser.reference_definitions();
+        let mut boundary: Option<usize> = None;
+        for label in &self.deferred_labels {
+            let Some(definition) = definitions.get(label) else {
+                continue;
+            };
+            let span_end = definition.span.end.min(markdown.len());
+            let line_end = if markdown[..span_end].ends_with('\n') {
+                span_end
+            } else {
+                let Some(offset) = markdown[span_end..].find('\n') else {
+                    continue;
+                };
+                span_end + offset + 1
+            };
+            boundary = Some(boundary.map_or(line_end, |current| current.max(line_end)));
+        }
+        boundary
+    }
+
     fn starts_definition_continuation(&self, markdown: &str) -> bool {
         self.last_block_was_paragraph
             && markdown
@@ -1072,19 +1122,41 @@ impl MarkdownStreamState {
     #[must_use]
     pub fn push(&mut self, renderer: &TerminalRenderer, delta: &str) -> Option<String> {
         self.pending.push_str(delta);
-        let split = find_stream_safe_boundary(&self.pending)?;
+        let mut forced_release = false;
+        let mut deferred_split = None;
+        if self.deferred {
+            let safe_boundary = find_stream_safe_boundary(&self.pending);
+            if let Some(boundary) = self.matching_definition_boundary(&self.pending) {
+                deferred_split = Some(boundary.max(safe_boundary.unwrap_or(0)));
+            } else if (!delta.trim().is_empty() && safe_boundary.is_some())
+                || self.pending.len() >= MAX_DEFERRED_BYTES
+            {
+                forced_release = true;
+            } else {
+                return None;
+            }
+            self.deferred = false;
+            self.deferred_labels.clear();
+        }
+        let split = deferred_split.or_else(|| find_stream_safe_boundary(&self.pending))?;
         let ready = self.pending[..split].to_string();
         self.pending.drain(..split);
 
         let definition_continuation = self.starts_definition_continuation(&ready);
         let mut new_definitions = String::new();
-        let (mut rendered, ends_with_paragraph, saw_events, trailing_spaces) = renderer
-            .render_stream_chunk(
+        let (mut rendered, ends_with_paragraph, saw_events, trailing_spaces, unresolved_references) =
+            renderer.render_stream_chunk(
                 &ready,
                 &self.reference_definitions,
                 &mut new_definitions,
                 definition_continuation,
             );
+        if !forced_release && !unresolved_references.is_empty() {
+            self.pending.insert_str(0, &ready);
+            self.deferred = true;
+            self.deferred_labels = unresolved_references;
+            return None;
+        }
         self.reference_definitions.push_str(&new_definitions);
         if rendered.is_empty() {
             // Hidden blocks (comments, empty blockquotes) still end the
@@ -1120,6 +1192,8 @@ impl MarkdownStreamState {
 
     #[must_use]
     pub fn flush(&mut self, renderer: &TerminalRenderer) -> Option<String> {
+        self.deferred = false;
+        self.deferred_labels.clear();
         if self.pending.trim().is_empty() {
             self.pending.clear();
             self.pending_spaces.clear();
@@ -1128,12 +1202,13 @@ impl MarkdownStreamState {
             let pending = std::mem::take(&mut self.pending);
             let definition_continuation = self.starts_definition_continuation(&pending);
             let mut new_definitions = String::new();
-            let (mut rendered, ends_with_paragraph, saw_events, _) = renderer.render_stream_chunk(
-                &pending,
-                &self.reference_definitions,
-                &mut new_definitions,
-                definition_continuation,
-            );
+            let (mut rendered, ends_with_paragraph, saw_events, _, _) = renderer
+                .render_stream_chunk(
+                    &pending,
+                    &self.reference_definitions,
+                    &mut new_definitions,
+                    definition_continuation,
+                );
             self.reference_definitions.push_str(&new_definitions);
 
             let deferred_spaces = std::mem::take(&mut self.pending_spaces);
@@ -3970,6 +4045,68 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_link_reference_definitions_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "See [ref].\n\n[ref]: https://example.com\n",
+            "See [ref].\n\n[ref]: https://example.com\n\nSee [ref].\n",
+            "Before.\n\nSee [ref].\n\n[ref]: https://example.com\n\nAfter [ref].\n",
+            "- item\n\nList item [ref].\n\n[ref]: https://example.com\n",
+            "> quote\n\nQuoted [ref].\n\n[ref]: https://example.com\n",
+            "See [the docs][ref].\n\n[ref]: https://example.com\n",
+            "![alt][ref]\n\n[ref]: https://example.com/image.png\n",
+            "See [ref][] and [ref].\n\n[ref]: https://example.com \"Guide\"\n",
+            "[ref]: https://example.com\n\nSee [ref].\n\n[ref]: https://other.example\n",
+            "```\ncode [ref]\n```\n\nSee [ref].\n\n[ref]: https://example.com\n",
+            "Use [missing] here.\n\nAfter\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_incremental_output_resumes_after_unresolved_brackets() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "Use a[0] as an index.\n\nNext paragraph.\n\nFinal paragraph.\n",
+            "Status: [WIP]\n\nNext paragraph.\n\nFinal paragraph.\n",
+            "Items [1] and [2].\n\nNext paragraph.\n\nFinal paragraph.\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            let mut emitted_before_flush = false;
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    if !rendered.is_empty() {
+                        emitted_before_flush = true;
+                    }
+                    output.push_str(&rendered);
+                }
+            }
+            assert!(
+                emitted_before_flush,
+                "streaming stalled until flush for markdown: {markdown:?}"
+            );
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
         }
     }
 }
