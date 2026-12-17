@@ -1740,6 +1740,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                     }
                 }
                 definition_content_indent = None;
+                at_block_start = true;
             }
         }
 
@@ -4736,6 +4737,29 @@ mod tests {
             "| a |\n|---|\n2. a\n\n2. a\n",
             "| a |\n|---|\n| b |\n2. a\n\n    code\n",
             "| a | b |\n|---|---|\n10. a\n\n    code\nnext\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_ordered_list_after_definition_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "Title\n: def\n2. b\nb\n\n10. a\n",
+            "===\n    more\n  : def\n2. b\n\n10. a\n",
+            "Title\n: def\n2. b\nb\n\n10. a\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
