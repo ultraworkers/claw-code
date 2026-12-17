@@ -2171,6 +2171,7 @@ fn starts_non_definition_block(line: &str) -> bool {
         || rest.starts_with('>')
         || is_atx_heading(line)
         || is_thematic_break(line)
+        || HtmlBlockKind::opens_on(line, false).is_some()
 }
 
 fn is_atx_heading(line: &str) -> bool {
@@ -4228,6 +4229,28 @@ mod tests {
             "1. ```\nx\n   ```\ny\n",
             "- ```\n[^1]\n  ```\n$$\na\n</custom>\n",
             "- [ ] task\n***\n  ```\ncode\n# heading\n\nmore\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_html_blocks_end_list_containers() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- item\n<!-- note -->\n  ```\nfirst\n\nsecond\n  ```\n",
+            "- item\n<!--\nnote\n-->\n  ```\nfirst\n\nsecond\n  ```\n",
         ] {
             let expected = renderer.render_markdown(markdown);
             let mut state = MarkdownStreamState::default();
