@@ -1569,6 +1569,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut html_block: Option<HtmlBlockKind> = None;
     let mut html_block_container_indent: Option<usize> = None;
     let mut metadata_open: Option<char> = None;
+    let mut quote_block: Option<QuoteBlockState> = None;
     // Metadata blocks end with a single newline in the one-shot renderer, so
     // keep the following block in the same chunk instead of inserting a
     // blank-line separator between them.
@@ -1677,6 +1678,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         }
 
         if is_markdown_blank(line_without_newline) {
+            quote_block = None;
             // Blank lines inside an indented code block belong to that block;
             // splitting there would render one block as two framed blocks.
             // Blank lines inside a list keep its nesting context open; wait for
@@ -1827,10 +1829,43 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             in_indented_code = true;
         }
         let setext_underline = !at_block_start && is_setext_underline(line_without_newline);
-        let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
-        let blockquote_line = indent <= 3 && line_without_newline[indent_bytes..].starts_with('>');
-        at_block_start = (blockquote_line
-            && !blockquote_line_continues_paragraph(line_without_newline))
+        let (quote_depth, quote_rest) = strip_blockquote_markers(line_without_newline, usize::MAX);
+        let mut in_quote_block = false;
+        if let Some(block) = quote_block.take() {
+            let depth = block.depth();
+            if quote_depth >= depth {
+                let (_, rest_at_depth) = strip_blockquote_markers(line_without_newline, depth);
+                in_quote_block = true;
+                let closed = match block {
+                    QuoteBlockState::Fence { opener, .. } => {
+                        line_closes_fence(rest_at_depth, opener)
+                    }
+                    QuoteBlockState::Html { kind, .. } => kind.closes_on(rest_at_depth),
+                };
+                if !closed {
+                    quote_block = Some(block);
+                }
+            }
+        }
+        if !in_quote_block && quote_depth > 0 {
+            if let Some(opener) = parse_fence_opener(quote_rest) {
+                quote_block = Some(QuoteBlockState::Fence {
+                    opener,
+                    depth: quote_depth,
+                });
+                in_quote_block = true;
+            } else if let Some(kind) = HtmlBlockKind::opens_on(quote_rest, at_block_start) {
+                in_quote_block = true;
+                if !kind.closes_on(quote_rest) {
+                    quote_block = Some(QuoteBlockState::Html {
+                        kind,
+                        depth: quote_depth,
+                    });
+                }
+            }
+        }
+        at_block_start = in_quote_block
+            || (quote_depth > 0 && !blockquote_line_continues_paragraph(line_without_newline))
             || is_atx_heading(line_without_newline)
             || is_thematic_break(line_without_newline)
             || setext_underline
@@ -1840,11 +1875,12 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     last_boundary
 }
 
-/// Returns whether a blockquote line ends in paragraph content, so an
-/// unquoted following line can be a lazy continuation rather than a new block.
-fn blockquote_line_continues_paragraph(line: &str) -> bool {
+/// Strips up to `max_depth` leading blockquote markers and returns the number
+/// of markers stripped along with the remaining content.
+fn strip_blockquote_markers(line: &str, max_depth: usize) -> (usize, &str) {
     let mut rest = line;
-    loop {
+    let mut depth = 0;
+    while depth < max_depth {
         let (indent_bytes, indent) = leading_whitespace(rest, 0);
         if indent <= 3 && rest[indent_bytes..].starts_with('>') {
             let after = &rest[indent_bytes + 1..];
@@ -1852,9 +1888,20 @@ fn blockquote_line_continues_paragraph(line: &str) -> bool {
                 .strip_prefix(' ')
                 .or_else(|| after.strip_prefix('\t'))
                 .unwrap_or(after);
+            depth += 1;
         } else {
             break;
         }
+    }
+    (depth, rest)
+}
+
+/// Returns whether a blockquote line ends in paragraph content, so an
+/// unquoted following line can be a lazy continuation rather than a new block.
+fn blockquote_line_continues_paragraph(line: &str) -> bool {
+    let (depth, rest) = strip_blockquote_markers(line, usize::MAX);
+    if depth == 0 {
+        return false;
     }
     if is_markdown_blank(rest) || leading_whitespace(rest, 0).1 >= 4 {
         return false;
@@ -1864,6 +1911,20 @@ fn blockquote_line_continues_paragraph(line: &str) -> bool {
         || is_setext_underline(rest)
         || parse_fence_opener(rest).is_some()
         || HtmlBlockKind::opens_on(rest, true).is_some())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuoteBlockState {
+    Fence { opener: FenceMarker, depth: usize },
+    Html { kind: HtmlBlockKind, depth: usize },
+}
+
+impl QuoteBlockState {
+    fn depth(self) -> usize {
+        match self {
+            Self::Fence { depth, .. } | Self::Html { depth, .. } => depth,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4379,6 +4440,37 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_code_stays_intact_after_blockquote_blocks() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "> </pre>\n> > code\n    code\n\n    more\n",
+            "> <div>\n> code\n    code\n\n    more\n",
+            "> <custom>\n> code\n    code\n\n    more\n",
+            "> ```\n> code\n    code\n\n    more\n",
+            "> ~~~\n> code\n    code\n\n    more\n",
+            "> <!-- x\n> y\n    code\n\n    more\n",
+            "> <!-- x\n> -->\n    code\n\n    more\n",
+            "> <?p\n> y\n    code\n\n    more\n",
+            "> <script>\n> x\n    code\n\n    more\n",
+            "> > ```\n> > code\n    code\n\n    more\n",
+            "> > </pre>\n> > code\n    code\n\n    more\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 
