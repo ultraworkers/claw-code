@@ -387,6 +387,10 @@ impl TerminalRenderer {
         let mut definition_spans = parser
             .reference_definitions()
             .iter()
+            // Footnote definitions can appear in the reference definition
+            // table when indented under another definition. Re-emitting their
+            // spans at column zero would parse them as visible footnotes.
+            .filter(|(label, _)| !label.starts_with('^'))
             .map(|(_, definition)| definition.span.clone())
             .filter(|span| span.start >= reference_prefix_len)
             .collect::<Vec<_>>();
@@ -4732,6 +4736,29 @@ mod tests {
             "| a |\n|---|\n2. a\n\n2. a\n",
             "| a |\n|---|\n| b |\n2. a\n\n    code\n",
             "| a | b |\n|---|---|\n10. a\n\n    code\nnext\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_footnote_definition_does_not_leak_across_chunks() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "[ref]: https://example.com\n    [^1]: note\n\nb\n",
+            "[ref]: https://example.com\n    [^1]: note\n\nb\n\nMore [ref].\n",
+            "Before.\n\n[ref]: https://example.com\n    [^1]: note\n\nAfter.\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
