@@ -1597,9 +1597,11 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         if let Some(top) = open_fences.last().copied() {
             let container_ended = !is_markdown_blank(line_without_newline)
                 && line_indent < top.base_indent
-                && list_stack
+                && (list_stack
                     .iter()
-                    .any(|&(_, content_indent)| content_indent > line_indent);
+                    .any(|&(_, content_indent)| content_indent > line_indent)
+                    || definition_content_indent
+                        .is_some_and(|content_indent| content_indent > line_indent));
             if container_ended {
                 // A non-blank line indented less than the list ends the
                 // container and the fence nested inside it. Let the line fall
@@ -4329,6 +4331,25 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_definition_list_fence_ends_with_definition_container() {
+        let renderer = TerminalRenderer::new();
+        for markdown in ["Term\n: def\n  ```\n***\n  ```\n---\n"] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 }
