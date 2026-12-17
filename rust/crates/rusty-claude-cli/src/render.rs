@@ -1360,6 +1360,35 @@ fn normalize_nested_fences(markdown: &str) -> String {
     out
 }
 
+/// Returns the metadata block delimiter (`-` or `+`) when `line` is a
+/// metadata block opener: exactly three delimiter characters followed only
+/// by whitespace.
+fn metadata_block_opener(line: &str) -> Option<char> {
+    let marker = line.chars().next()?;
+    if marker != '-' && marker != '+' {
+        return None;
+    }
+    let rest = &line[1..];
+    let repeats = rest.bytes().take_while(|b| *b == marker as u8).count();
+    if 1 + repeats != 3 {
+        return None;
+    }
+    rest[repeats..]
+        .chars()
+        .all(|c| c.is_ascii_whitespace())
+        .then_some(marker)
+}
+
+/// Returns whether `line` closes a metadata block opened with `marker`.
+fn is_metadata_block_closing(line: &str, marker: char) -> bool {
+    let trimmed = line.trim_end_matches(' ');
+    match marker {
+        '-' => trimmed == "---" || trimmed == "...",
+        '+' => trimmed == "+++",
+        _ => false,
+    }
+}
+
 /// Find a safe boundary for streaming markdown rendering.
 /// Safe boundaries are:
 /// - After a closing fence line (when fence is closed)
@@ -1376,18 +1405,37 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
+    let mut metadata_open: Option<char> = None;
+    // Metadata blocks end with a single newline in the one-shot renderer, so
+    // keep the following block in the same chunk instead of inserting a
+    // blank-line separator between them.
+    let mut hold_after_metadata = false;
 
-    for (offset, line) in markdown.split_inclusive('\n').scan(0usize, |cursor, line| {
-        let start = *cursor;
-        *cursor += line.len();
-        Some((start, line))
-    }) {
+    let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
+    let mut offset = 0usize;
+    for (index, line) in lines.iter().copied().enumerate() {
+        let line_end = offset + line.len();
+        offset = line_end;
         // A partial line can still grow into indented code or fence content.
         let Some(content) = line.strip_suffix('\n') else {
             break;
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        if let Some(marker) = metadata_open {
+            if is_metadata_block_closing(line_without_newline, marker) {
+                metadata_open = None;
+                hold_after_metadata = true;
+                at_block_start = true;
+            }
+            continue;
+        }
+        if hold_after_metadata {
+            if line_without_newline.trim().is_empty() {
+                continue;
+            }
+            hold_after_metadata = false;
+        }
         if let Some(top) = open_fences.last().copied() {
             if let Some(fence) = parse_fence_opener_at(line_without_newline, top.base_indent) {
                 if fence.has_info || !line_closes_fence(line_without_newline, top) {
@@ -1396,9 +1444,9 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                     open_fences.pop();
                     if open_fences.is_empty() {
                         if list_stack.is_empty() && definition_content_indent.is_none() {
-                            last_boundary = Some(offset + line.len());
+                            last_boundary = Some(line_end);
                         } else {
-                            deferred_boundary = Some(offset + line.len());
+                            deferred_boundary = Some(line_end);
                         }
                         at_block_start = true;
                     }
@@ -1427,9 +1475,9 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             // the next non-blank line before accepting the boundary.
             if !in_indented_code {
                 if list_stack.is_empty() && definition_content_indent.is_none() {
-                    last_boundary = Some(offset + line.len());
+                    last_boundary = Some(line_end);
                 } else {
-                    deferred_boundary = Some(offset + line.len());
+                    deferred_boundary = Some(line_end);
                 }
             }
             at_block_start = true;
@@ -1500,6 +1548,25 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                     }
                 } else {
                     deferred_boundary = None;
+                }
+            }
+        }
+
+        if at_block_start && list_stack.is_empty() && definition_content_indent.is_none() {
+            let (_, indent) = leading_whitespace(line_without_newline, 0);
+            if indent == 0 {
+                if let Some(marker) = metadata_block_opener(line_without_newline) {
+                    let next_line = lines.get(index + 1).and_then(|next| {
+                        next.strip_suffix('\n')
+                            .map(|content| content.trim_end_matches('\r'))
+                    });
+                    if next_line.is_some_and(|next| {
+                        !next.trim().is_empty() && !is_metadata_block_closing(next, marker)
+                    }) {
+                        metadata_open = Some(marker);
+                        at_block_start = false;
+                        continue;
+                    }
                 }
             }
         }
@@ -3688,6 +3755,32 @@ mod tests {
             "> # heading\n<custom>\n```text\nfirst\n\nsecond\n```\n",
             "> ---\n<custom>\n```text\nfirst\n\nsecond\n```\n",
             ">\n<custom>\n```text\nfirst\n\nsecond\n```\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_metadata_blocks_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "---\ntitle: x\n\nfoo: bar\n---\n\nbody\n",
+            "---\ntitle: x\n---\n\nbody\n",
+            "---\ntitle: x\n...\n\nbody\n",
+            "before\n\n---\ntitle: x\n\nfoo: bar\n---\n\nafter\n",
+            "+++\ntitle = \"x\"\n\nfoo = \"y\"\n+++\n\nbody\n",
+            "---\ntitle: x\n\nfoo: bar\n---\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
