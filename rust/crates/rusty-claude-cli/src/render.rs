@@ -1561,7 +1561,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
-    let mut html_block_list_indent: Option<usize> = None;
+    let mut html_block_container_indent: Option<usize> = None;
     let mut metadata_open: Option<char> = None;
     // Metadata blocks end with a single newline in the one-shot renderer, so
     // keep the following block in the same chunk instead of inserting a
@@ -1652,14 +1652,14 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         }
 
         if let Some(kind) = html_block {
-            let container_ended = html_block_list_indent.is_some_and(|container_indent| {
+            let container_ended = html_block_container_indent.is_some_and(|container_indent| {
                 !is_markdown_blank(line_without_newline) && line_indent < container_indent
             });
             if !container_ended && !kind.closes_on(line_without_newline) {
                 continue;
             }
             html_block = None;
-            html_block_list_indent = None;
+            html_block_container_indent = None;
             if container_ended {
                 at_block_start = true;
             } else if !is_markdown_blank(line_without_newline) {
@@ -1806,11 +1806,12 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 at_block_start = true;
             } else {
                 html_block = Some(kind);
-                html_block_list_indent = list_stack
+                html_block_container_indent = list_stack
                     .iter()
-                    .rev()
                     .map(|&(_, content)| content)
-                    .find(|&content| line_indent >= content);
+                    .chain(definition_content_indent)
+                    .filter(|&content| line_indent >= content)
+                    .max();
                 at_block_start = false;
             }
             continue;
@@ -4350,6 +4351,28 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_html_blocks_in_definition_lists_end_with_container() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "Term\n: text\n  <div>\n  x\n```\ncode\n\n- item\n",
+            "Term\n: <div>\n  x\n  </div>\n1. one\n\n2. two\n1. one\n2. two\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
         }
     }
 }
