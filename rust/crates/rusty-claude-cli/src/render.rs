@@ -1106,7 +1106,13 @@ impl MarkdownStreamState {
                 };
                 span_end + offset + 1
             };
-            boundary = Some(boundary.map_or(line_end, |current| current.max(line_end)));
+            // A definition can share a paragraph block with the following
+            // lines, so splitting right after it can reparse indented
+            // continuation lines as code blocks. Only end the chunk at a
+            // safe boundary in the remaining text.
+            let block_end = find_stream_safe_boundary(&markdown[line_end..])
+                .map_or(markdown.len(), |offset| line_end + offset);
+            boundary = Some(boundary.map_or(block_end, |current| current.max(block_end)));
         }
         boundary
     }
@@ -4373,6 +4379,31 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_link_reference_definition_continuations_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "See [ref].\n\n[ref]: https://example.com\n    code\n",
+            "See [ref].\n\n[ref]: https://example.com\n    code\n\n    more\n",
+            "See [ref].\n\n[ref]: https://example.com\n    code\nmore\n\nAfter\n",
+            "See [ref].\n\n[ref]: https://example.com\n\tcode\n",
+            "See [ref].\n\n[ref]: https://example.com\n    code\n---\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 }
