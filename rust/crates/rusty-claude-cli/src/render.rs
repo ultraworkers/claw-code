@@ -443,7 +443,7 @@ impl TerminalRenderer {
             );
         }
 
-        let trimmed_len = output.trim_end().len();
+        let trimmed_len = output.trim_end_matches(is_markdown_whitespace).len();
         let trailing_whitespace = output[trimmed_len..]
             .chars()
             .take_while(|ch| !matches!(ch, '\n' | '\r'))
@@ -1128,7 +1128,7 @@ impl MarkdownStreamState {
             let safe_boundary = find_stream_safe_boundary(&self.pending);
             if let Some(boundary) = self.matching_definition_boundary(&self.pending) {
                 deferred_split = Some(boundary.max(safe_boundary.unwrap_or(0)));
-            } else if (!delta.trim().is_empty() && safe_boundary.is_some())
+            } else if (!delta.chars().all(is_markdown_whitespace) && safe_boundary.is_some())
                 || self.pending.len() >= MAX_DEFERRED_BYTES
             {
                 forced_release = true;
@@ -1194,7 +1194,7 @@ impl MarkdownStreamState {
     pub fn flush(&mut self, renderer: &TerminalRenderer) -> Option<String> {
         self.deferred = false;
         self.deferred_labels.clear();
-        if self.pending.trim().is_empty() {
+        if self.pending.chars().all(is_markdown_whitespace) {
             self.pending.clear();
             self.pending_spaces.clear();
             None
@@ -1325,7 +1325,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
             continue;
         }
 
-        if trimmed.trim().is_empty() {
+        if is_markdown_blank(trimmed) {
             if !list_stack.is_empty() || definition_content_indent.is_some() {
                 deferred = true;
             }
@@ -1550,7 +1550,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             continue;
         }
         if hold_after_metadata {
-            if line_without_newline.trim().is_empty() {
+            if is_markdown_blank(line_without_newline) {
                 continue;
             }
             hold_after_metadata = false;
@@ -1576,7 +1576,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
 
         if let Some(kind) = html_block {
             let container_ended = html_block_list_indent.is_some_and(|container_indent| {
-                !line_without_newline.trim().is_empty() && line_indent < container_indent
+                !is_markdown_blank(line_without_newline) && line_indent < container_indent
             });
             if !container_ended && !kind.closes_on(line_without_newline) {
                 continue;
@@ -1585,7 +1585,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             html_block_list_indent = None;
             if container_ended {
                 at_block_start = true;
-            } else if !line_without_newline.trim().is_empty() {
+            } else if !is_markdown_blank(line_without_newline) {
                 at_block_start = true;
                 continue;
             }
@@ -1593,7 +1593,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             // the blank-line boundary logic can record a safe split point.
         }
 
-        if line_without_newline.trim().is_empty() {
+        if is_markdown_blank(line_without_newline) {
             // Blank lines inside an indented code block belong to that block;
             // splitting there would render one block as two framed blocks.
             // Blank lines inside a list keep its nesting context open; wait for
@@ -1686,7 +1686,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                             .map(|content| content.trim_end_matches('\r'))
                     });
                     if next_line.is_some_and(|next| {
-                        !next.trim().is_empty() && !is_metadata_block_closing(next, marker)
+                        !is_markdown_blank(next) && !is_metadata_block_closing(next, marker)
                     }) {
                         metadata_open = Some(marker);
                         at_block_start = false;
@@ -1772,7 +1772,7 @@ fn blockquote_line_continues_paragraph(line: &str) -> bool {
             break;
         }
     }
-    if rest.trim().is_empty() || leading_whitespace(rest, 0).1 >= 4 {
+    if is_markdown_blank(rest) || leading_whitespace(rest, 0).1 >= 4 {
         return false;
     }
     !(is_atx_heading(rest)
@@ -1930,7 +1930,7 @@ impl HtmlBlockKind {
             Self::ProcessingInstruction => line.contains("?>"),
             Self::Declaration => line.contains('>'),
             Self::Cdata => line.contains("]]>"),
-            Self::BlockTag => line.trim().is_empty(),
+            Self::BlockTag => is_markdown_blank(line),
         }
     }
 }
@@ -1952,7 +1952,7 @@ fn is_empty_footnote_definition(line: &str) -> bool {
     if label.is_empty() || !label.chars().any(|ch| !ch.is_whitespace()) || label.contains(']') {
         return false;
     }
-    after_colon.trim().is_empty()
+    is_markdown_blank(after_colon)
 }
 
 /// Returns whether `line` is a single complete HTML open or closing tag.
@@ -2060,6 +2060,20 @@ fn scan_html_attribute(bytes: &[u8], start: usize) -> Option<usize> {
 
 fn has_indented_code_prefix(line: &str) -> bool {
     leading_whitespace(line, 0).1 >= 4
+}
+
+/// Returns whether `ch` is Markdown whitespace.
+///
+/// `CommonMark` only treats ASCII spaces, tabs, and line endings as
+/// whitespace; Unicode whitespace such as a non-breaking space is prose
+/// content.
+fn is_markdown_whitespace(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r')
+}
+
+/// Returns whether `input` consists solely of Markdown whitespace.
+fn is_markdown_blank(input: &str) -> bool {
+    input.chars().all(is_markdown_whitespace)
 }
 
 /// Returns `(bytes consumed, columns spanned)` for leading spaces and tabs.
@@ -2253,7 +2267,7 @@ fn parse_fence_opener_at(line: &str, base_indent: usize) -> Option<FenceMarker> 
     Some(FenceMarker {
         character,
         length,
-        has_info: !info_string.trim().is_empty(),
+        has_info: !is_markdown_blank(info_string),
         base_indent,
     })
 }
@@ -4063,6 +4077,34 @@ mod tests {
             "[ref]: https://example.com\n\nSee [ref].\n\n[ref]: https://other.example\n",
             "```\ncode [ref]\n```\n\nSee [ref].\n\n[ref]: https://example.com\n",
             "Use [missing] here.\n\nAfter\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_non_ascii_whitespace_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "a\n\u{00A0}\nb\n",
+            "a\n\u{2003}\nb\n",
+            "a\n\u{3000}\nb\n",
+            "a\n\u{00A0}\n- b\n",
+            "a\n\n\u{00A0}\n\nb\n",
+            "# h\n\u{00A0}\n    code\n\n    more\n",
+            "> a\n\u{00A0}\n    code\n\n    more\n",
+            "\u{00A0}\n\nAfter\n",
         ] {
             let expected = renderer.render_markdown(markdown);
             let mut state = MarkdownStreamState::default();
