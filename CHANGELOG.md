@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.105] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown no longer treats a following `: def` line as a definition-list continuation after hidden blocks like HTML comments or empty blockquotes (#3664)
+
 ## [0.1.104] - 2026-12-17
 
 ### Fixed
