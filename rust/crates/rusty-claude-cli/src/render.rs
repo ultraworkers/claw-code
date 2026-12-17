@@ -320,7 +320,7 @@ impl TerminalRenderer {
         reference_definitions: &str,
         new_reference_definitions: &mut String,
         definition_continuation: bool,
-    ) -> (String, bool) {
+    ) -> (String, bool, bool) {
         let normalized = normalize_nested_fences(markdown);
         let prefixed =
             definition_continuation.then(|| format!("{STREAM_DEFINITION_TERM}\n\n{normalized}"));
@@ -354,7 +354,7 @@ impl TerminalRenderer {
         normalized: &str,
         reference_prefix_len: usize,
         new_reference_definitions: &mut String,
-    ) -> (String, bool) {
+    ) -> (String, bool, bool) {
         let mut output = String::new();
         let mut state = RenderState::default();
         let mut code_language = String::new();
@@ -382,7 +382,9 @@ impl TerminalRenderer {
         let mut events = parser.peekable();
         let mut tag_depth = 0usize;
         let mut last_block_was_paragraph = false;
+        let mut saw_events = false;
         while let Some(event) = events.next() {
+            saw_events = true;
             let event = match event {
                 Event::Html(html) => {
                     // pulldown-cmark emits multiline HTML blocks line-by-line;
@@ -421,7 +423,11 @@ impl TerminalRenderer {
             );
         }
 
-        (output.trim_end().to_string(), last_block_was_paragraph)
+        (
+            output.trim_end().to_string(),
+            last_block_was_paragraph,
+            saw_events,
+        )
     }
 
     /// Ensures the output ends with at least `required` newlines.
@@ -1054,15 +1060,20 @@ impl MarkdownStreamState {
 
         let definition_continuation = self.starts_definition_continuation(&ready);
         let mut new_definitions = String::new();
-        let (mut rendered, ends_with_paragraph) = renderer.render_stream_chunk(
+        let (mut rendered, ends_with_paragraph, saw_events) = renderer.render_stream_chunk(
             &ready,
             &self.reference_definitions,
             &mut new_definitions,
             definition_continuation,
         );
         self.reference_definitions.push_str(&new_definitions);
-
         if rendered.is_empty() {
+            // Hidden blocks (comments, empty blockquotes) still end the
+            // previous paragraph; blank lines and reference definitions emit
+            // no events and keep loose definition-list continuations open.
+            if saw_events {
+                self.last_block_was_paragraph = ends_with_paragraph;
+            }
             return Some(rendered);
         }
         if !definition_continuation && self.needs_separator {
@@ -1083,7 +1094,7 @@ impl MarkdownStreamState {
             let pending = std::mem::take(&mut self.pending);
             let definition_continuation = self.starts_definition_continuation(&pending);
             let mut new_definitions = String::new();
-            let (mut rendered, ends_with_paragraph) = renderer.render_stream_chunk(
+            let (mut rendered, ends_with_paragraph, saw_events) = renderer.render_stream_chunk(
                 &pending,
                 &self.reference_definitions,
                 &mut new_definitions,
@@ -1095,7 +1106,9 @@ impl MarkdownStreamState {
                 rendered.insert_str(0, "\n\n");
             }
             self.needs_separator = false;
-            self.last_block_was_paragraph = ends_with_paragraph;
+            if saw_events || !rendered.is_empty() {
+                self.last_block_was_paragraph = ends_with_paragraph;
+            }
             Some(rendered)
         }
     }
@@ -3587,6 +3600,40 @@ mod tests {
             "  - ```\n    code\n    ```\n\n```\ncode\n```\n",
             "- ```rust\n  fn main() {}\n  ```\n\n```\ncode\n```\n",
             "- ```\n  code\n```\n\nafter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_empty_blocks_do_not_extend_definition_lists() {
+        let renderer = TerminalRenderer::new();
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("a\n\n<!-- c -->\n\n: def\n")),
+            "a\n\n: def"
+        );
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown("a\n\n> \n\n: def\n")),
+            "a\n\n: def"
+        );
+        for markdown in [
+            "a\n\n<!-- c -->\n\n: def\n",
+            "a\n\n<!-- c -->\n\n: def\n\nAfter\n",
+            "a\n\n> \n\n: def\n",
+            "Term\n\n<!-- c -->\n\n: def\n",
+            "a\n\n<!--\nhidden\n\nstill hidden\n-->\n\n: def\n",
+            "Term\n: def\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
