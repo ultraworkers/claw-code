@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.109] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown display-math blocks (`$$`) no longer keep extra spacing from delimiter newlines and match one-shot rendering (#3672)
+
 ## [0.1.108] - 2026-12-17
 
 ### Fixed
