@@ -1409,7 +1409,8 @@ fn normalize_nested_fences(markdown: &str) -> String {
             deferred = false;
         } else if !list_stack.is_empty() {
             let indent = leading_whitespace(trimmed, 0).1;
-            let lazy_continuation = !deferred && !starts_non_definition_block(trimmed);
+            let lazy_continuation =
+                !deferred && !starts_non_definition_block_after_paragraph(trimmed);
             if !lazy_continuation {
                 while list_stack
                     .last()
@@ -1721,7 +1722,8 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
         }
 
-        let list_item = list_item_content(line_without_newline);
+        let list_item = list_item_content(line_without_newline)
+            .filter(|_| at_block_start || list_item_interrupts_paragraph(line_without_newline));
         if let Some((marker_indent, content_indent, _)) = list_item {
             while list_stack
                 .last()
@@ -1744,8 +1746,8 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             // continuation of the open list item's paragraph, keeping the
             // list (and ordered-list numbering) alive across a later blank
             // line.
-            let lazy_continuation =
-                deferred_boundary.is_none() && !starts_non_definition_block(line_without_newline);
+            let lazy_continuation = deferred_boundary.is_none()
+                && !starts_non_definition_block_after_paragraph(line_without_newline);
             if !lazy_continuation {
                 while list_stack
                     .last()
@@ -2312,12 +2314,22 @@ fn definition_item_content_indent(line: &str) -> Option<(usize, usize)> {
 
 /// Returns whether `line` starts a block that ends an open definition list.
 fn starts_non_definition_block(line: &str) -> bool {
+    starts_non_definition_block_with_list_item(line, list_item_content_indent(line).is_some())
+}
+
+/// Variant of [`starts_non_definition_block`] for an open paragraph, where a
+/// list item must satisfy `CommonMark`'s paragraph-interruption rules.
+fn starts_non_definition_block_after_paragraph(line: &str) -> bool {
+    starts_non_definition_block_with_list_item(line, list_item_interrupts_paragraph(line))
+}
+
+fn starts_non_definition_block_with_list_item(line: &str, list_item_starts: bool) -> bool {
     let (indent_bytes, indent) = leading_whitespace(line, 0);
     if indent > 3 {
         return false;
     }
     let rest = &line[indent_bytes..];
-    list_item_content_indent(line).is_some()
+    list_item_starts
         || parse_fence_opener(line).is_some()
         || rest.starts_with('>')
         || is_atx_heading(line)
@@ -2369,6 +2381,32 @@ fn is_setext_underline(line: &str) -> bool {
         return false;
     };
     matches!(marker, '=' | '-') && rest.chars().all(|ch| ch == marker)
+}
+
+/// Returns whether `line` can start a list that interrupts an open paragraph.
+/// `CommonMark` allows only non-blank items to interrupt a paragraph, and an
+/// ordered list must start at 1.
+fn list_item_interrupts_paragraph(line: &str) -> bool {
+    let Some((_, _, content)) = list_item_content(line) else {
+        return false;
+    };
+    if is_markdown_blank(content) {
+        return false;
+    }
+    let (indent_bytes, _) = leading_whitespace(line, 0);
+    let rest = &line[indent_bytes..];
+    let bytes = rest.as_bytes();
+    if bytes.first().is_some_and(|byte| byte.is_ascii_digit()) {
+        let digits = bytes
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        rest[..digits]
+            .parse::<u32>()
+            .is_ok_and(|number| number == 1)
+    } else {
+        true
+    }
 }
 
 /// Returns `(marker indent, content indent)` when `line` starts a list item.
@@ -4579,6 +4617,31 @@ mod tests {
             "> ```\n> code\n> ```\t\n\nAfter\n",
             "Term\n: ```\n  code\n  ```\t\n\nAfter\n",
             "```\ncode\n```   \n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_list_items_that_cannot_interrupt_paragraphs_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "Intro\n2. second\n   ```\ncode\n\nafter\n",
+            "Intro\n-\n   ```\ncode\n\nafter\n",
+            "Intro\n2. second\n\n   ```\ncode\n\nafter\n",
+            "Intro\n2. second\n   ```\ncode\n```\nafter\n",
+            "  - nested\n2. two\n\n    code\n]]>\n?>\n   cont\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
