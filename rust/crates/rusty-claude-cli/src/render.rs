@@ -1548,13 +1548,40 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         let setext_underline = !at_block_start && is_setext_underline(line_without_newline);
         let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
         let blockquote_line = indent <= 3 && line_without_newline[indent_bytes..].starts_with('>');
-        at_block_start = blockquote_line
+        at_block_start = (blockquote_line
+            && !blockquote_line_continues_paragraph(line_without_newline))
             || is_atx_heading(line_without_newline)
             || is_thematic_break(line_without_newline)
             || setext_underline;
     }
 
     last_boundary
+}
+
+/// Returns whether a blockquote line ends in paragraph content, so an
+/// unquoted following line can be a lazy continuation rather than a new block.
+fn blockquote_line_continues_paragraph(line: &str) -> bool {
+    let mut rest = line;
+    loop {
+        let (indent_bytes, indent) = leading_whitespace(rest, 0);
+        if indent <= 3 && rest[indent_bytes..].starts_with('>') {
+            let after = &rest[indent_bytes + 1..];
+            rest = after
+                .strip_prefix(' ')
+                .or_else(|| after.strip_prefix('\t'))
+                .unwrap_or(after);
+        } else {
+            break;
+        }
+    }
+    if rest.trim().is_empty() || leading_whitespace(rest, 0).1 >= 4 {
+        return false;
+    }
+    !(is_atx_heading(rest)
+        || is_thematic_break(rest)
+        || is_setext_underline(rest)
+        || parse_fence_opener(rest).is_some()
+        || HtmlBlockKind::opens_on(rest, true).is_some())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3634,6 +3661,33 @@ mod tests {
             "Term\n\n<!-- c -->\n\n: def\n",
             "a\n\n<!--\nhidden\n\nstill hidden\n-->\n\n: def\n",
             "Term\n: def\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_blockquote_lazy_continuations_do_not_start_html_blocks() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "> quote\n<custom>\n```text\nfirst\n\nsecond\n```\n",
+            "> quote\n</pre>\n```text\nfirst\n\nsecond\n```\n",
+            "> - item\n<custom>\n```text\nfirst\n\nsecond\n```\n",
+            "> > nested\n<custom>\n```text\nfirst\n\nsecond\n```\n",
+            "> # heading\n<custom>\n```text\nfirst\n\nsecond\n```\n",
+            "> ---\n<custom>\n```text\nfirst\n\nsecond\n```\n",
+            ">\n<custom>\n```text\nfirst\n\nsecond\n```\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
