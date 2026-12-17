@@ -1570,6 +1570,9 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut html_block_container_indent: Option<usize> = None;
     let mut metadata_open: Option<char> = None;
     let mut quote_block: Option<QuoteBlockState> = None;
+    // GFM tables inside blockquotes are blocks of their own, so an unquoted
+    // line after a table row cannot be a lazy paragraph continuation.
+    let mut quote_table_depth: Option<usize> = None;
     // Metadata blocks end with a single newline in the one-shot renderer, so
     // keep the following block in the same chunk instead of inserting a
     // blank-line separator between them.
@@ -1864,7 +1867,28 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 }
             }
         }
+        if let Some(depth) = quote_table_depth {
+            if quote_depth < depth || (quote_depth > 0 && is_markdown_blank(quote_rest)) {
+                quote_table_depth = None;
+            }
+        }
+        if !in_quote_block && quote_depth > 0 && is_table_delimiter_line(quote_rest) {
+            let previous_quote_is_header = index
+                .checked_sub(1)
+                .and_then(|previous| lines.get(previous))
+                .and_then(|line| line.strip_suffix('\n'))
+                .is_some_and(|line| {
+                    let line = line.trim_end_matches('\r');
+                    let (previous_depth, _) = strip_blockquote_markers(line, usize::MAX);
+                    previous_depth == quote_depth && blockquote_line_continues_paragraph(line)
+                });
+            if previous_quote_is_header {
+                quote_table_depth = Some(quote_depth);
+            }
+        }
+        let in_quote_table = quote_table_depth.is_some_and(|depth| quote_depth >= depth);
         at_block_start = in_quote_block
+            || in_quote_table
             || (quote_depth > 0 && !blockquote_line_continues_paragraph(line_without_newline))
             || is_atx_heading(line_without_newline)
             || is_thematic_break(line_without_newline)
@@ -1894,6 +1918,24 @@ fn strip_blockquote_markers(line: &str, max_depth: usize) -> (usize, &str) {
         }
     }
     (depth, rest)
+}
+
+/// Returns whether `line` is a GFM table delimiter row such as `|---|:---:|`.
+fn is_table_delimiter_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') {
+        return false;
+    }
+    let content = trimmed.trim_matches('|').trim();
+    if content.is_empty() {
+        return false;
+    }
+    content.split('|').all(|cell| {
+        let cell = cell.trim();
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        !cell.is_empty() && cell.chars().all(|ch| ch == '-')
+    })
 }
 
 /// Returns whether a blockquote line ends in paragraph content, so an
@@ -4483,6 +4525,30 @@ mod tests {
             "See [ref].\n\n[ref]: https://example.com\n    code\nmore\n\nAfter\n",
             "See [ref].\n\n[ref]: https://example.com\n\tcode\n",
             "See [ref].\n\n[ref]: https://example.com\n    code\n---\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_blockquote_table_followed_by_indented_code_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "> | a |\n> |---|\n> | b |\n    code\n\n    more\n",
+            "> > | a |\n> > |---|\n> > | b |\n    code\n\n    more\n",
+            "> | a | b |\n> |:---|---:|\n> | 1 | 2 |\n    code\n\n    more\n",
+            "> | a |\n> |---|\n> b\n    code\n\n    more\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
