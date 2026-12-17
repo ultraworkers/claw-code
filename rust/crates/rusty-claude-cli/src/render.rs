@@ -1308,7 +1308,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
     struct FenceLine {
         char: char,
         len: usize,
-        has_info: bool,
+        closes_fence: bool,
         offset: usize,
         base_indent: usize,
     }
@@ -1326,7 +1326,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
         FenceLine {
             char: marker.character,
             len: marker.length,
-            has_info: marker.has_info,
+            closes_fence: marker.closes_fence,
             offset,
             base_indent,
         }
@@ -1353,7 +1353,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
                 let offset = leading_whitespace(trimmed, 0).0;
                 let fl = fence_from_marker(marker, offset, base_indent);
                 let closes_top = stack.last().is_some_and(|top| {
-                    !fl.has_info && top.fence.char == fl.char && fl.len >= top.fence.len
+                    fl.closes_fence && top.fence.char == fl.char && fl.len >= top.fence.len
                 });
                 fence_info[i] = Some(fl.clone());
                 if closes_top {
@@ -2430,6 +2430,7 @@ struct FenceMarker {
     character: char,
     length: usize,
     has_info: bool,
+    closes_fence: bool,
     base_indent: usize,
 }
 
@@ -2459,13 +2460,15 @@ fn parse_fence_opener_at(line: &str, base_indent: usize) -> Option<FenceMarker> 
         character,
         length,
         has_info: !is_markdown_blank(info_string),
+        // pulldown-cmark only accepts ASCII spaces after a closing fence.
+        closes_fence: info_string.chars().all(|ch| ch == ' '),
         base_indent,
     })
 }
 
 fn line_closes_fence(line: &str, opener: FenceMarker) -> bool {
     parse_fence_opener_at(line, opener.base_indent).is_some_and(|fence| {
-        fence.character == opener.character && fence.length >= opener.length && !fence.has_info
+        fence.character == opener.character && fence.length >= opener.length && fence.closes_fence
     })
 }
 
@@ -4549,6 +4552,33 @@ mod tests {
             "> > | a |\n> > |---|\n> > | b |\n    code\n\n    more\n",
             "> | a | b |\n> |:---|---:|\n> | 1 | 2 |\n    code\n\n    more\n",
             "> | a |\n> |---|\n> b\n    code\n\n    more\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_closing_fence_with_trailing_tab_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "```\ncode\n```\t\nnext\n",
+            "~~~rust\ncode\n~~~\t \nnext\n",
+            "```\ncode\n```\t\n\n- item\n",
+            "- item\n\n  ```\n  code\n  ```\t\n\nAfter\n",
+            "> ```\n> code\n> ```\t\n\nAfter\n",
+            "Term\n: ```\n  code\n  ```\t\n\nAfter\n",
+            "```\ncode\n```   \n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
