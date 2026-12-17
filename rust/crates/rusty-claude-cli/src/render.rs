@@ -1556,22 +1556,58 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             hold_after_metadata = false;
         }
         if let Some(top) = open_fences.last().copied() {
-            if let Some(fence) = parse_fence_opener_at(line_without_newline, top.base_indent) {
-                if fence.has_info || !line_closes_fence(line_without_newline, top) {
-                    open_fences.push(fence);
-                } else {
+            let container_ended = !is_markdown_blank(line_without_newline)
+                && line_indent < top.base_indent
+                && list_stack
+                    .iter()
+                    .any(|&(_, content_indent)| content_indent > line_indent);
+            if container_ended {
+                // A non-blank line indented less than the list ends the
+                // container and the fence nested inside it. Let the line fall
+                // through so a fence opener at top level is not mistaken for a
+                // closing fence.
+                while open_fences
+                    .last()
+                    .is_some_and(|fence| fence.base_indent > line_indent)
+                {
                     open_fences.pop();
-                    if open_fences.is_empty() {
-                        if list_stack.is_empty() && definition_content_indent.is_none() {
-                            last_boundary = Some(line_end);
-                        } else {
-                            deferred_boundary = Some(line_end);
-                        }
-                        at_block_start = true;
+                }
+                while list_stack
+                    .last()
+                    .is_some_and(|&(_, content_indent)| content_indent > line_indent)
+                {
+                    list_stack.pop();
+                }
+                if definition_content_indent
+                    .is_some_and(|content_indent| content_indent > line_indent)
+                {
+                    definition_content_indent = None;
+                }
+                if list_stack.is_empty() && definition_content_indent.is_none() {
+                    if let Some(boundary) = deferred_boundary.take() {
+                        last_boundary = Some(boundary);
                     }
                 }
+                at_block_start = true;
+                in_indented_code = false;
+            } else {
+                if let Some(fence) = parse_fence_opener_at(line_without_newline, top.base_indent) {
+                    if fence.has_info || !line_closes_fence(line_without_newline, top) {
+                        open_fences.push(fence);
+                    } else {
+                        open_fences.pop();
+                        if open_fences.is_empty() {
+                            if list_stack.is_empty() && definition_content_indent.is_none() {
+                                last_boundary = Some(line_end);
+                            } else {
+                                deferred_boundary = Some(line_end);
+                            }
+                            at_block_start = true;
+                        }
+                    }
+                }
+                continue;
             }
-            continue;
         }
 
         if let Some(kind) = html_block {
@@ -2134,6 +2170,7 @@ fn starts_non_definition_block(line: &str) -> bool {
         || parse_fence_opener(line).is_some()
         || rest.starts_with('>')
         || is_atx_heading(line)
+        || is_thematic_break(line)
 }
 
 fn is_atx_heading(line: &str) -> bool {
@@ -4175,6 +4212,31 @@ mod tests {
                 emitted_before_flush,
                 "streaming stalled until flush for markdown: {markdown:?}"
             );
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_list_fences_end_when_list_container_ends() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- ```\nfoo\n  ```\na\n",
+            "- ```\nfoo\n  ```\na\n\nb\n",
+            "1. ```\nx\n   ```\ny\n",
+            "- ```\n[^1]\n  ```\n$$\na\n</custom>\n",
+            "- [ ] task\n***\n  ```\ncode\n# heading\n\nmore\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
             if let Some(rendered) = state.flush(&renderer) {
                 output.push_str(&rendered);
             }
