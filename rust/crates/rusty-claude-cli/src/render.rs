@@ -1923,8 +1923,10 @@ impl HtmlBlockKind {
     fn closes_on(self, line: &str) -> bool {
         match self {
             Self::RawText(tag) => {
+                // pulldown-cmark matches raw HTML end tags case-sensitively
+                // against the lowercase closing tag.
                 let closing = format!("</{tag}>");
-                line.to_ascii_lowercase().contains(closing.as_str())
+                line.contains(closing.as_str())
             }
             Self::Comment => line.contains("-->"),
             Self::ProcessingInstruction => line.contains("?>"),
@@ -4118,6 +4120,34 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_raw_html_end_tags_match_one_shot_case_sensitivity() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "<script>\na\n</SCRIPT>\n\n**bold**\n\n</script>\nAfter\n",
+            "<pre>\na\n</PRE>\n\n**bold**\n\n</pre>\nAfter\n",
+            "<style>\na\n</Style>\n\n**bold**\n\n</style>\nAfter\n",
+            "<textarea>\na\n</TEXTAREA>\n\n**bold**\n\n</textarea>\nAfter\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+            assert!(
+                strip_ansi(&output).contains("**bold**"),
+                "markdown: {markdown:?}"
+            );
         }
     }
 
