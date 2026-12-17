@@ -1119,6 +1119,37 @@ impl MarkdownStreamState {
                 .is_some_and(|line| definition_item_content_indent(line).is_some())
     }
 
+    fn ends_with_deferred_definition_opener(&self, markdown: &str) -> bool {
+        let Some(last_line) = markdown
+            .strip_suffix('\n')
+            .and_then(|trimmed| trimmed.rsplit('\n').next())
+        else {
+            return false;
+        };
+        let last_line = last_line.trim_end_matches('\r');
+        let (indent_bytes, indent) = leading_whitespace(last_line, 0);
+        if indent > 3 {
+            return false;
+        }
+        let rest = &last_line[indent_bytes..];
+        let Some(after_open) = rest.strip_prefix('[') else {
+            return false;
+        };
+        let Some((label, after_close)) = after_open.rsplit_once("]:") else {
+            return false;
+        };
+        if label.is_empty() || !is_markdown_blank(after_close) {
+            return false;
+        }
+        let synthetic = format!("[{label}]: x\n");
+        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+        let parser = Parser::new_ext(&synthetic, options);
+        let definitions = parser.reference_definitions();
+        self.deferred_labels
+            .iter()
+            .any(|deferred| definitions.get(deferred).is_some())
+    }
+
     #[must_use]
     pub fn push(&mut self, renderer: &TerminalRenderer, delta: &str) -> Option<String> {
         self.pending.push_str(delta);
@@ -1127,9 +1158,17 @@ impl MarkdownStreamState {
         if self.deferred {
             let safe_boundary = find_stream_safe_boundary(&self.pending);
             if let Some(boundary) = self.matching_definition_boundary(&self.pending) {
-                deferred_split = Some(boundary.max(safe_boundary.unwrap_or(0)));
-            } else if (!delta.chars().all(is_markdown_whitespace) && safe_boundary.is_some())
-                || self.pending.len() >= MAX_DEFERRED_BYTES
+                if boundary < self.pending.len() || self.pending.len() >= MAX_DEFERRED_BYTES {
+                    deferred_split = Some(boundary.max(safe_boundary.unwrap_or(0)));
+                } else {
+                    // A definition at the tail of the pending buffer may still
+                    // receive a title continuation on the next line.
+                    return None;
+                }
+            } else if self.pending.len() >= MAX_DEFERRED_BYTES
+                || (!self.ends_with_deferred_definition_opener(&self.pending)
+                    && !delta.chars().all(is_markdown_whitespace)
+                    && safe_boundary.is_some())
             {
                 forced_release = true;
             } else {
@@ -4251,6 +4290,32 @@ mod tests {
         for markdown in [
             "- item\n<!-- note -->\n  ```\nfirst\n\nsecond\n  ```\n",
             "- item\n<!--\nnote\n-->\n  ```\nfirst\n\nsecond\n  ```\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_multiline_link_reference_definitions_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "See [ref].\n\n[ref]:\n  https://example.com\n",
+            "See [docs][ref].\n\n[ref]:\n  https://example.com\n",
+            "See [docs][ref].\n\n[ref]:\n  https://example.com\n  \"Title\"\n\nAfter\n",
+            "See [ref].\n\n[ref]: https://example.com\n  \"Title\"\n",
+            "See [ref].\n\n[ref]:\n  https://example.com\nAfter\n",
+            "See [REF].\n\n[ref]:\n  https://example.com\n",
         ] {
             let expected = renderer.render_markdown(markdown);
             let mut state = MarkdownStreamState::default();
