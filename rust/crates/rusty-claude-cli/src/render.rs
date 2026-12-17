@@ -320,7 +320,7 @@ impl TerminalRenderer {
         reference_definitions: &str,
         new_reference_definitions: &mut String,
         definition_continuation: bool,
-    ) -> (String, bool, bool) {
+    ) -> (String, bool, bool, String) {
         let normalized = normalize_nested_fences(markdown);
         let prefixed =
             definition_continuation.then(|| format!("{STREAM_DEFINITION_TERM}\n\n{normalized}"));
@@ -354,7 +354,7 @@ impl TerminalRenderer {
         normalized: &str,
         reference_prefix_len: usize,
         new_reference_definitions: &mut String,
-    ) -> (String, bool, bool) {
+    ) -> (String, bool, bool, String) {
         let mut output = String::new();
         let mut state = RenderState::default();
         let mut code_language = String::new();
@@ -423,10 +423,16 @@ impl TerminalRenderer {
             );
         }
 
+        let trimmed_len = output.trim_end().len();
+        let trailing_whitespace = output[trimmed_len..]
+            .chars()
+            .take_while(|ch| !matches!(ch, '\n' | '\r'))
+            .collect();
         (
-            output.trim_end().to_string(),
+            output[..trimmed_len].to_string(),
             last_block_was_paragraph,
             saw_events,
+            trailing_whitespace,
         )
     }
 
@@ -1047,6 +1053,10 @@ pub struct MarkdownStreamState {
     // Rendering trims trailing whitespace. Restore the blank line only when
     // another block arrives, not at the end of the response.
     needs_separator: bool,
+    // Trailing horizontal whitespace of the last rendered chunk is also
+    // deferred until a following block arrives; at EOF one-shot rendering
+    // trims it.
+    pending_spaces: String,
     last_block_was_paragraph: bool,
 }
 
@@ -1068,12 +1078,13 @@ impl MarkdownStreamState {
 
         let definition_continuation = self.starts_definition_continuation(&ready);
         let mut new_definitions = String::new();
-        let (mut rendered, ends_with_paragraph, saw_events) = renderer.render_stream_chunk(
-            &ready,
-            &self.reference_definitions,
-            &mut new_definitions,
-            definition_continuation,
-        );
+        let (mut rendered, ends_with_paragraph, saw_events, trailing_spaces) = renderer
+            .render_stream_chunk(
+                &ready,
+                &self.reference_definitions,
+                &mut new_definitions,
+                definition_continuation,
+            );
         self.reference_definitions.push_str(&new_definitions);
         if rendered.is_empty() {
             // Hidden blocks (comments, empty blockquotes) still end the
@@ -1082,12 +1093,26 @@ impl MarkdownStreamState {
             if saw_events {
                 self.last_block_was_paragraph = ends_with_paragraph;
             }
+            if !trailing_spaces.is_empty() {
+                self.pending_spaces.push_str(&trailing_spaces);
+                self.needs_separator = true;
+            }
             return Some(rendered);
         }
-        if !definition_continuation && self.needs_separator {
-            rendered.insert_str(0, "\n\n");
+        let deferred_spaces = std::mem::take(&mut self.pending_spaces);
+        if self.needs_separator {
+            if definition_continuation {
+                rendered.insert_str(0, &deferred_spaces);
+            } else {
+                let mut prefix = String::with_capacity(deferred_spaces.len() + 2);
+                prefix.push_str(&deferred_spaces);
+                prefix.push_str("\n\n");
+                rendered.insert_str(0, &prefix);
+            }
+        } else if !deferred_spaces.is_empty() {
+            rendered.insert_str(0, &deferred_spaces);
         }
-
+        self.pending_spaces = trailing_spaces;
         self.needs_separator = !rendered.ends_with('\n');
         self.last_block_was_paragraph = ends_with_paragraph;
         Some(rendered)
@@ -1097,12 +1122,13 @@ impl MarkdownStreamState {
     pub fn flush(&mut self, renderer: &TerminalRenderer) -> Option<String> {
         if self.pending.trim().is_empty() {
             self.pending.clear();
+            self.pending_spaces.clear();
             None
         } else {
             let pending = std::mem::take(&mut self.pending);
             let definition_continuation = self.starts_definition_continuation(&pending);
             let mut new_definitions = String::new();
-            let (mut rendered, ends_with_paragraph, saw_events) = renderer.render_stream_chunk(
+            let (mut rendered, ends_with_paragraph, saw_events, _) = renderer.render_stream_chunk(
                 &pending,
                 &self.reference_definitions,
                 &mut new_definitions,
@@ -1110,8 +1136,16 @@ impl MarkdownStreamState {
             );
             self.reference_definitions.push_str(&new_definitions);
 
-            if !definition_continuation && self.needs_separator && !rendered.is_empty() {
-                rendered.insert_str(0, "\n\n");
+            let deferred_spaces = std::mem::take(&mut self.pending_spaces);
+            if !rendered.is_empty() {
+                if !definition_continuation && self.needs_separator {
+                    let mut prefix = String::with_capacity(deferred_spaces.len() + 2);
+                    prefix.push_str(&deferred_spaces);
+                    prefix.push_str("\n\n");
+                    rendered.insert_str(0, &prefix);
+                } else if !deferred_spaces.is_empty() {
+                    rendered.insert_str(0, &deferred_spaces);
+                }
             }
             self.needs_separator = false;
             if saw_events || !rendered.is_empty() {
@@ -3897,6 +3931,32 @@ mod tests {
             "> quote\n[^1]:\n    cont\n\n    more\n",
             "[^1]: \n    cont\n\n    more\n",
             "[^1]:\n    cont\n\n    - item\n\n    more\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_chunks_preserve_trailing_whitespace_before_following_blocks() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "  <!-- c -->\n\n> lazy continuation\n",
+            "<div>\n> \n\nafter\n",
+            "a $$\na $$\n\nafter\n",
+            "$$\na $$\n\nafter\n",
+            "</div>\nline  \n\nafter\n",
+            "<div>\n> \n\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
