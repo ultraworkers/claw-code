@@ -1640,7 +1640,8 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             && !blockquote_line_continues_paragraph(line_without_newline))
             || is_atx_heading(line_without_newline)
             || is_thematic_break(line_without_newline)
-            || setext_underline;
+            || setext_underline
+            || is_empty_footnote_definition(line_without_newline);
     }
 
     last_boundary
@@ -1823,6 +1824,26 @@ impl HtmlBlockKind {
             Self::BlockTag => line.trim().is_empty(),
         }
     }
+}
+
+/// Returns whether `line` is a footnote definition opener with no inline
+/// content, so the following indented lines start a new block.
+fn is_empty_footnote_definition(line: &str) -> bool {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent_bytes..];
+    let Some(after_open) = rest.strip_prefix("[^") else {
+        return false;
+    };
+    let Some((label, after_colon)) = after_open.split_once("]:") else {
+        return false;
+    };
+    if label.is_empty() || !label.chars().any(|ch| !ch.is_whitespace()) || label.contains(']') {
+        return false;
+    }
+    after_colon.trim().is_empty()
 }
 
 /// Returns whether `line` is a single complete HTML open or closing tag.
@@ -3851,6 +3872,31 @@ mod tests {
             "> $$\na\n$$\n\nb\n",
             "$$\r\na\r\n$$\r\n\r\nb\r\n",
             "$$\n  the x\n$$\n\nb\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_empty_footnote_definition_indented_code_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "[^1]:\n    cont\n\n    more\n",
+            "para\n[^1]:\n    cont\n\n    more\n",
+            "> quote\n[^1]:\n    cont\n\n    more\n",
+            "[^1]: \n    cont\n\n    more\n",
+            "[^1]:\n    cont\n\n    - item\n\n    more\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
