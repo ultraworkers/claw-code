@@ -1574,6 +1574,9 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     // GFM tables inside blockquotes are blocks of their own, so an unquoted
     // line after a table row cannot be a lazy paragraph continuation.
     let mut quote_table_depth: Option<usize> = None;
+    // GFM tables at the top level end a paragraph: an ordered list item that
+    // cannot interrupt a paragraph can still start after a table.
+    let mut top_level_table = false;
     // Metadata blocks end with a single newline in the one-shot renderer, so
     // keep the following block in the same chunk instead of inserting a
     // blank-line separator between them.
@@ -1679,6 +1682,20 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
             // Block-tag HTML blocks end before a blank line; fall through so
             // the blank-line boundary logic can record a safe split point.
+        }
+
+        if top_level_table {
+            if is_markdown_blank(line_without_newline)
+                || starts_non_definition_block(line_without_newline)
+            {
+                top_level_table = false;
+            } else {
+                // Table rows are literal table content until a blank line or
+                // another block starts. Keep the following line at a block
+                // start so list items are recognized after the table ends.
+                at_block_start = true;
+                continue;
+            }
         }
 
         if is_markdown_blank(line_without_newline) {
@@ -1888,9 +1905,29 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 quote_table_depth = Some(quote_depth);
             }
         }
+        if !in_quote_block && quote_depth == 0 && is_table_delimiter_line(quote_rest) {
+            let delimiter_cells = table_delimiter_cell_count(quote_rest);
+            let previous_is_header = index
+                .checked_sub(1)
+                .and_then(|previous| lines.get(previous))
+                .and_then(|line| line.strip_suffix('\n'))
+                .is_some_and(|line| {
+                    let line = line.trim_end_matches('\r');
+                    let (previous_depth, previous_rest) =
+                        strip_blockquote_markers(line, usize::MAX);
+                    previous_depth == 0
+                        && delimiter_cells.is_some_and(|cells| {
+                            table_header_cell_count(previous_rest) == Some(cells)
+                        })
+                });
+            if previous_is_header && list_stack.is_empty() && definition_content_indent.is_none() {
+                top_level_table = true;
+            }
+        }
         let in_quote_table = quote_table_depth.is_some_and(|depth| quote_depth >= depth);
         at_block_start = in_quote_block
             || in_quote_table
+            || top_level_table
             || (quote_depth > 0 && !blockquote_line_continues_paragraph(line_without_newline))
             || is_atx_heading(line_without_newline)
             || is_thematic_break(line_without_newline)
@@ -1922,22 +1959,50 @@ fn strip_blockquote_markers(line: &str, max_depth: usize) -> (usize, &str) {
     (depth, rest)
 }
 
-/// Returns whether `line` is a GFM table delimiter row such as `|---|:---:|`.
-fn is_table_delimiter_line(line: &str) -> bool {
+/// Returns the cell count when `line` is a GFM table delimiter row such as
+/// `|---|:---:|`.
+fn table_delimiter_cell_count(line: &str) -> Option<usize> {
     let trimmed = line.trim();
     if !trimmed.contains('|') {
-        return false;
+        return None;
     }
     let content = trimmed.trim_matches('|').trim();
     if content.is_empty() {
-        return false;
+        return None;
     }
-    content.split('|').all(|cell| {
-        let cell = cell.trim();
-        let cell = cell.strip_prefix(':').unwrap_or(cell);
-        let cell = cell.strip_suffix(':').unwrap_or(cell);
-        !cell.is_empty() && cell.chars().all(|ch| ch == '-')
-    })
+    let cells = content.split('|').collect::<Vec<_>>();
+    cells
+        .iter()
+        .all(|cell| {
+            let cell = cell.trim();
+            let cell = cell.strip_prefix(':').unwrap_or(cell);
+            let cell = cell.strip_suffix(':').unwrap_or(cell);
+            !cell.is_empty() && cell.chars().all(|ch| ch == '-')
+        })
+        .then_some(cells.len())
+}
+
+/// Returns whether `line` is a GFM table delimiter row.
+fn is_table_delimiter_line(line: &str) -> bool {
+    table_delimiter_cell_count(line).is_some()
+}
+
+/// Returns the cell count when `line` can be a GFM table header row.
+fn table_header_cell_count(line: &str) -> Option<usize> {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent_bytes..];
+    if !rest.contains('|')
+        || is_markdown_blank(rest)
+        || starts_non_definition_block(line)
+        || definition_item_content(line).is_some()
+        || is_setext_underline(line)
+    {
+        return None;
+    }
+    Some(rest.trim().trim_matches('|').split('|').count())
 }
 
 /// Returns whether a blockquote line ends in paragraph content, so an
@@ -4642,6 +4707,31 @@ mod tests {
             "Intro\n2. second\n\n   ```\ncode\n\nafter\n",
             "Intro\n2. second\n   ```\ncode\n```\nafter\n",
             "  - nested\n2. two\n\n    code\n]]>\n?>\n   cont\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_table_followed_by_ordered_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "| a | b |\n|---|---|\n10. a\n\n    code\r\n[l](u)\n",
+            "| a |\n|---|\n2. a\n\n    code\n",
+            "| a |\n|---|\n2. a\n\n2. a\n",
+            "| a |\n|---|\n| b |\n2. a\n\n    code\n",
+            "| a | b |\n|---|---|\n10. a\n\n    code\nnext\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
