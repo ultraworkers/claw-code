@@ -622,8 +622,16 @@ impl TerminalRenderer {
                     self.append_inline_literal(&visible, state, output);
                 }
             }
-            Event::InlineMath(text) | Event::DisplayMath(text) => {
+            Event::InlineMath(text) => {
                 self.append_inline_literal(text.as_ref(), state, output);
+            }
+            Event::DisplayMath(text) => {
+                // Block math delimited on its own lines carries the delimiter
+                // newlines in its text; they are not paragraph content.
+                let text = text.as_ref().trim_matches(['\n', '\r']);
+                if !text.is_empty() {
+                    self.append_inline_literal(text, state, output);
+                }
             }
             Event::FootnoteReference(reference) => {
                 let marker = format!("[{reference}]");
@@ -3817,6 +3825,32 @@ mod tests {
             "- a\n\n  <div>\n  </div>\n<!--\n\nhidden\n-->\n",
             "- a\n\n  <div>\n  x\n  </div>\n<!--\n\nhidden\n-->\n\nAfter\n",
             "- a\n\n  <div>\n  </div>\n<pre>\n**bold**\n\n*italic*\n</pre>\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_display_math_blocks_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "$$\na\n$$\n\nb\n",
+            "$$\na + b\nc\n$$\n\nAfter\n",
+            "$$\na\n$$\n\n# heading\n",
+            "> $$\na\n$$\n\nb\n",
+            "$$\r\na\r\n$$\r\n\r\nb\r\n",
+            "$$\n  the x\n$$\n\nb\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
