@@ -1405,6 +1405,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
+    let mut html_block_list_indent: Option<usize> = None;
     let mut metadata_open: Option<char> = None;
     // Metadata blocks end with a single newline in the one-shot renderer, so
     // keep the following block in the same chunk instead of inserting a
@@ -1422,6 +1423,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        let (_, line_indent) = leading_whitespace(line_without_newline, 0);
         if let Some(marker) = metadata_open {
             if is_metadata_block_closing(line_without_newline, marker) {
                 metadata_open = None;
@@ -1456,11 +1458,17 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         }
 
         if let Some(kind) = html_block {
-            if !kind.closes_on(line_without_newline) {
+            let container_ended = html_block_list_indent.is_some_and(|container_indent| {
+                !line_without_newline.trim().is_empty() && line_indent < container_indent
+            });
+            if !container_ended && !kind.closes_on(line_without_newline) {
                 continue;
             }
             html_block = None;
-            if !line_without_newline.trim().is_empty() {
+            html_block_list_indent = None;
+            if container_ended {
+                at_block_start = true;
+            } else if !line_without_newline.trim().is_empty() {
                 at_block_start = true;
                 continue;
             }
@@ -1604,6 +1612,11 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
                 at_block_start = true;
             } else {
                 html_block = Some(kind);
+                html_block_list_indent = list_stack
+                    .iter()
+                    .rev()
+                    .map(|&(_, content)| content)
+                    .find(|&content| line_indent >= content);
                 at_block_start = false;
             }
             continue;
@@ -3781,6 +3794,29 @@ mod tests {
             "before\n\n---\ntitle: x\n\nfoo: bar\n---\n\nafter\n",
             "+++\ntitle = \"x\"\n\nfoo = \"y\"\n+++\n\nbody\n",
             "---\ntitle: x\n\nfoo: bar\n---\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_html_blocks_end_with_list_containers() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "- a\n\n  <div>\n  </div>\n<!--\n\nhidden\n-->\n",
+            "- a\n\n  <div>\n  x\n  </div>\n<!--\n\nhidden\n-->\n\nAfter\n",
+            "- a\n\n  <div>\n  </div>\n<pre>\n**bold**\n\n*italic*\n</pre>\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
