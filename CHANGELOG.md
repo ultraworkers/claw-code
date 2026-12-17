@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.108] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown HTML blocks opened inside a list item now close when the list container ends, so following top-level HTML blocks render whole (#3670)
+
 ## [0.1.107] - 2026-12-17
 
 ### Fixed
