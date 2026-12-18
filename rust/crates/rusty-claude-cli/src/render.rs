@@ -1089,6 +1089,10 @@ pub struct MarkdownStreamState {
     // chunk. Hold the chunk briefly, then release it if no definition arrives.
     deferred: bool,
     deferred_labels: Vec<String>,
+    // Length of `pending` when resolution was deferred. A forced release waits
+    // until a complete block after this prefix arrives so a definition in the
+    // following block still resolves the reference.
+    deferred_len: usize,
 }
 
 impl MarkdownStreamState {
@@ -1179,7 +1183,7 @@ impl MarkdownStreamState {
             } else if self.pending.len() >= MAX_DEFERRED_BYTES
                 || (!self.ends_with_deferred_definition_opener(&self.pending)
                     && !is_only_blank_or_thematic_break(delta)
-                    && safe_boundary.is_some())
+                    && safe_boundary.is_some_and(|boundary| boundary > self.deferred_len))
             {
                 forced_release = true;
             } else {
@@ -1187,6 +1191,7 @@ impl MarkdownStreamState {
             }
             self.deferred = false;
             self.deferred_labels.clear();
+            self.deferred_len = 0;
         }
         let split = deferred_split.or_else(|| {
             find_stream_safe_boundary_with_term(
@@ -1210,6 +1215,7 @@ impl MarkdownStreamState {
             self.pending.insert_str(0, &ready);
             self.deferred = true;
             self.deferred_labels = unresolved_references;
+            self.deferred_len = self.pending.len();
             return None;
         }
         self.reference_definitions.push_str(&new_definitions);
@@ -1249,6 +1255,7 @@ impl MarkdownStreamState {
     pub fn flush(&mut self, renderer: &TerminalRenderer) -> Option<String> {
         self.deferred = false;
         self.deferred_labels.clear();
+        self.deferred_len = 0;
         if self.pending.chars().all(is_markdown_whitespace) {
             self.pending.clear();
             self.pending_spaces.clear();
@@ -5013,6 +5020,35 @@ mod tests {
             "> q\n---\n  deeper\n---\n   \n> cont\n",
             "> q\n---\n        deeper\n---\n   \nonce\n",
             "---\n        deeper\n---\n   \n> cont\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_reference_with_indented_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "[ref]\n\n  cont\n   \n[ref]: /url \"t\"\n",
+            "[ref]\n\n  cont\n   \n[ref]: /url\n",
+            "[ref]\n\n  cont\n[ref]: /url \"t\"\n",
+            "[ref]\n\ncont\n   \n[ref]: /url \"t\"\n",
+            "[ref]\n\n  cont\n\n[ref]: /url \"t\"\n",
+            "[ref]\n\n cont\n   \n[ref]: /url \"t\"\n",
+            "See [ref].\n\n  cont\n   \n[ref]: /url \"t\"\n",
+            "[ref]\n\n  cont\n   \n[ref]: /url \"t\"\nAfter\n",
+            "[ref]\n\n  cont\n   \n[ref]: /url \"t\"\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
