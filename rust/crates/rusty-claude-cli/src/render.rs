@@ -1125,7 +1125,7 @@ impl MarkdownStreamState {
                 continue;
             };
             let span_end = definition.span.end.min(markdown.len());
-            let line_end = if markdown[..span_end].ends_with('\n') {
+            let line_end = if markdown[..span_end].ends_with('\n') || span_end == markdown.len() {
                 span_end
             } else {
                 let Some(offset) = markdown[span_end..].find('\n') else {
@@ -1152,27 +1152,17 @@ impl MarkdownStreamState {
                 .is_some_and(|line| definition_item_content_indent(line).is_some())
     }
 
-    fn ends_with_deferred_definition_opener(&self, markdown: &str) -> bool {
-        let Some(last_line) = markdown
-            .strip_suffix('\n')
-            .and_then(|trimmed| trimmed.rsplit('\n').next())
-        else {
-            return false;
-        };
-        let last_line = last_line.trim_end_matches('\r');
-        let (indent_bytes, indent) = leading_whitespace(last_line, 0);
+    fn matching_deferred_definition_line<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let line = line.trim_end_matches('\r');
+        let (indent_bytes, indent) = leading_whitespace(line, 0);
         if indent > 3 {
-            return false;
+            return None;
         }
-        let rest = &last_line[indent_bytes..];
-        let Some(after_open) = rest.strip_prefix('[') else {
-            return false;
-        };
-        let Some((label, after_close)) = after_open.rsplit_once("]:") else {
-            return false;
-        };
-        if label.is_empty() || !is_markdown_blank(after_close) {
-            return false;
+        let rest = &line[indent_bytes..];
+        let after_open = rest.strip_prefix('[')?;
+        let (label, after_close) = after_open.rsplit_once("]:")?;
+        if label.is_empty() {
+            return None;
         }
         let synthetic = format!("[{label}]: x\n");
         let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
@@ -1181,6 +1171,24 @@ impl MarkdownStreamState {
         self.deferred_labels
             .iter()
             .any(|deferred| definitions.get(deferred).is_some())
+            .then_some(after_close)
+    }
+
+    fn ends_with_deferred_definition_opener(&self, markdown: &str) -> bool {
+        let Some(last_line) = markdown
+            .strip_suffix('\n')
+            .and_then(|trimmed| trimmed.rsplit('\n').next())
+        else {
+            return false;
+        };
+        self.matching_deferred_definition_line(last_line)
+            .is_some_and(is_markdown_blank)
+    }
+
+    fn contains_deferred_definition_line(&self, markdown: &str) -> bool {
+        markdown
+            .lines()
+            .any(|line| self.matching_deferred_definition_line(line).is_some())
     }
 
     #[must_use]
@@ -1201,10 +1209,11 @@ impl MarkdownStreamState {
                 }
             } else if self.pending.len() >= MAX_DEFERRED_BYTES
                 || (!self.ends_with_deferred_definition_opener(&self.pending)
+                    && !self.contains_deferred_definition_line(&self.pending)
                     && !is_only_blank_or_thematic_break(delta)
                     && safe_boundary.is_some_and(|boundary| {
                         boundary > self.deferred_len
-                            && !is_only_blank_thematic_break_or_fence_blocks(
+                            && !is_only_blank_thematic_break_fence_or_empty_quote_blocks(
                                 &self.pending[self.deferred_len..boundary],
                             )
                     }))
@@ -2664,7 +2673,10 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
     })
 }
 
-fn is_only_blank_thematic_break_or_fence_blocks(content: &str) -> bool {
+/// Returns whether `content` contains only blocks that should not force a
+/// deferred forward reference to be released: blank lines, thematic breaks,
+/// closed fence blocks, and empty blockquotes.
+fn is_only_blank_thematic_break_fence_or_empty_quote_blocks(content: &str) -> bool {
     let mut open_fence: Option<FenceMarker> = None;
     for line in content.split_inclusive('\n') {
         let line = line
@@ -2678,6 +2690,10 @@ fn is_only_blank_thematic_break_or_fence_blocks(content: &str) -> bool {
             continue;
         }
         if is_markdown_blank(line) || is_thematic_break(line) {
+            continue;
+        }
+        let (quote_depth, quote_rest) = strip_blockquote_markers(line, usize::MAX);
+        if quote_depth > 0 && is_markdown_blank(quote_rest) {
             continue;
         }
         if let Some(fence) = parse_fence_opener(line) {
@@ -5559,6 +5575,54 @@ mod tests {
             "  [ref]: /url\n<span>\n<script>\n \n: \n",
             "  [ref]:\n  /url\n</script>\n<script>\n \n: \n",
             "  [ref]: /url\n\n</script>\n<script>\n \n: \n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_reference_after_indented_code_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "code\n[ref](/url): /url\n\n│ [ref](/url)"
+        );
+        for markdown in [
+            reproducer,
+            "  code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url",
+            "  code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\nAfter\n",
+            "  code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n\nAfter\n",
+            "code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n",
+            "   code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n",
+            "    code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n  [ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n   [ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n    [ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n>\n\n> [ref]\n\n[ref]: /url\n",
+            "  code\n[ref]: /url\n  \n>\n\n> [ref]\n\n   [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n>\n\n> [ref]\n\n  [ref]: /url\r\n",
+            "  code\n[ref]: /url\n\t\n>\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n>x\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n> x\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n- \n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n# h\n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n\n> [ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n>\n\n[ref]\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n>\n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n\n  [ref]: /url\n",
+            "  code\n[ref]: /url\n  \n>\n\n> [ref]\n[ref]: /url\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
