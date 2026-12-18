@@ -2730,6 +2730,10 @@ fn list_item_content_indent(line: &str) -> Option<(usize, usize)> {
 
 /// Returns `(marker indent, content indent, item content)` for a list item.
 fn list_item_content(line: &str) -> Option<(usize, usize, &str)> {
+    // `CommonMark` gives thematic breaks precedence over list items.
+    if is_thematic_break(line) {
+        return None;
+    }
     let (indent_bytes, indent) = leading_whitespace(line, 0);
     let rest = &line[indent_bytes..];
     let bytes = rest.as_bytes();
@@ -5393,6 +5397,39 @@ mod tests {
             "1. nested\n2) two\n\n```\n: \n",
             "   1. nested\n2) two\n   \n   ```\n: \n```\n",
             "   1. nested\n2) two\n   \n   ```text\n: \n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_fence_after_thematic_break_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "- - -\n   ```\n> para\n\n[ref]\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "---\n\n╭─ code\n> para\n\n[ref]\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "- - -\n   ```\n> para\n\n[ref]",
+            "***\n   ```\n> para\n\n[ref]\n",
+            "___\n   ```\n> para\n\n[ref]\n",
+            "- - -\n```\n> para\n\n[ref]\n",
+            "- - -\n   ~~~\n> para\n\n[ref]\n",
+            "- - -\n   ```\n> para\n\n[ref]\n```\n",
+            "- - -\n   ```\n> para\n\n[ref]\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
