@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.131] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now matches one-shot rendering when a metadata block followed a blockquote paragraph, keeping the separator newline correct instead of adding an extra blank line (#3717)
+
 ## [0.1.130] - 2026-12-18
 
 ### Fixed
