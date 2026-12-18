@@ -1464,7 +1464,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
         if let Some((marker_indent, content_indent, _)) = list_item {
             while list_stack
                 .last()
-                .is_some_and(|&(marker, _)| marker > marker_indent)
+                .is_some_and(|&(_, content_indent)| content_indent > marker_indent)
             {
                 list_stack.pop();
             }
@@ -1909,7 +1909,7 @@ fn find_stream_safe_boundary_with_term(
             }
             while list_stack
                 .last()
-                .is_some_and(|&(marker, _)| marker > marker_indent)
+                .is_some_and(|&(_, content_indent)| content_indent > marker_indent)
             {
                 list_stack.pop();
             }
@@ -5700,6 +5700,42 @@ mod tests {
             "a\n: def\n  : more\n  ```\n  ````\n> | a | b |\n",
             "a\n: def\n  : more\n  ```\n````\n> | a | b |\n````\n",
             "a\n: def\n  : more\n  ```\n````\n> x\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_nested_list_fence_with_tab_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "2) two\n  - nested\n   ```\n: \n \na\tb\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "2. two\n\n• nested\n\n╭─ code\n: \n\na\tb\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "2) two\n  - nested\n   ```\n: \n \na b\n",
+            "2. two\n  - nested\n   ```\n: \n \na\tb\n",
+            "1. two\n  - nested\n   ```\n: \n \na\tb\n",
+            "2) two\n  - nested\n   ```\ncode\n\nafter\n",
+            "2) two\n  - nested\n   ```\ncode\n \nafter\n",
+            "2) two\n  - nested\n   ```\n: \na\tb\n",
+            "2) two\n  - nested\n   ```\ncode\n```\nafter\n",
+            "2) two\n  - nested\n   ~~~\n: \n \na\tb\n",
+            "- two\n  - nested\n   ```\n: \n \na\tb\n",
+            "2) two\n  - nested\n    ```\n: \n \na\tb\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
