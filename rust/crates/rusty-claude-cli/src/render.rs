@@ -4791,27 +4791,55 @@ mod tests {
             "Use a[0] as an index.\n\nNext paragraph.\n\nFinal paragraph.\n",
             "Status: [WIP]\n\nNext paragraph.\n\nFinal paragraph.\n",
             "Items [1] and [2].\n\nNext paragraph.\n\nFinal paragraph.\n",
+            "Intro.\n\nUse a[0] here.\n\nNext paragraph.\n\nFinal paragraph.\n",
         ] {
             let expected = renderer.render_markdown(markdown);
             let mut state = MarkdownStreamState::default();
             let mut output = String::new();
-            let mut emitted_before_flush = false;
-            for chunk in markdown.split_inclusive('\n') {
+            // The trailing blank line closes the final paragraph at a stream
+            // safe boundary before the caller flushes the stream.
+            let streamed = format!("{markdown}\n");
+            for chunk in streamed.split_inclusive('\n') {
                 if let Some(rendered) = state.push(&renderer, chunk) {
-                    if !rendered.is_empty() {
-                        emitted_before_flush = true;
-                    }
                     output.push_str(&rendered);
                 }
             }
-            assert!(
-                emitted_before_flush,
-                "streaming stalled until flush for markdown: {markdown:?}"
-            );
+            for paragraph in ["Next paragraph.", "Final paragraph."] {
+                assert!(
+                    output.contains(paragraph),
+                    "streaming stalled on {paragraph:?} until flush for markdown: {markdown:?}"
+                );
+            }
             if let Some(rendered) = state.flush(&renderer) {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_reference_in_blockquote_before_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        // Variants where the definition arrives while the deferral is still
+        // pending resolve before safe-boundary release. Variants with an
+        // intervening list/blockquote block trigger release first and keep
+        // main's streamed behavior.
+        for markdown in [
+            "> [ref]\n\npara\n\n[ref]: /url\n",
+            "> [ref]\n\npara\n\n[ref]: /url \"t\"\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
     }
 
