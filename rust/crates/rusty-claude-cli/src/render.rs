@@ -1672,7 +1672,7 @@ fn find_stream_safe_boundary_with_term(
     let mut deferred_boundary = None;
     // (marker indent, content indent) for each open list level.
     let mut list_stack: Vec<(usize, usize)> = Vec::new();
-    let mut definition_content_indent: Option<usize> = None;
+    let mut definition_stack: Vec<usize> = Vec::new();
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
@@ -1737,8 +1737,9 @@ fn find_stream_safe_boundary_with_term(
                 && (list_stack
                     .iter()
                     .any(|&(_, content_indent)| content_indent > line_indent)
-                    || definition_content_indent
-                        .is_some_and(|content_indent| content_indent > line_indent));
+                    || definition_stack
+                        .last()
+                        .is_some_and(|&content_indent| content_indent > line_indent));
             if container_ended {
                 // A non-blank line indented less than the list ends the
                 // container and the fence nested inside it. Let the line fall
@@ -1756,12 +1757,13 @@ fn find_stream_safe_boundary_with_term(
                 {
                     list_stack.pop();
                 }
-                if definition_content_indent
-                    .is_some_and(|content_indent| content_indent > line_indent)
+                while definition_stack
+                    .last()
+                    .is_some_and(|&content_indent| content_indent > line_indent)
                 {
-                    definition_content_indent = None;
+                    definition_stack.pop();
                 }
-                if list_stack.is_empty() && definition_content_indent.is_none() {
+                if list_stack.is_empty() && definition_stack.is_empty() {
                     if let Some(boundary) = deferred_boundary.take() {
                         last_boundary = Some(boundary);
                     }
@@ -1775,7 +1777,7 @@ fn find_stream_safe_boundary_with_term(
                     } else {
                         open_fences.pop();
                         if open_fences.is_empty() {
-                            if list_stack.is_empty() && definition_content_indent.is_none() {
+                            if list_stack.is_empty() && definition_stack.is_empty() {
                                 last_boundary = Some(line_end);
                             } else {
                                 deferred_boundary = Some(line_end);
@@ -1836,7 +1838,7 @@ fn find_stream_safe_boundary_with_term(
             // consumed differently by the parser, which emits a leading break
             // instead of treating it as an ordinary block boundary.
             if !in_indented_code && line_indent < 4 {
-                if list_stack.is_empty() && definition_content_indent.is_none() {
+                if list_stack.is_empty() && definition_stack.is_empty() {
                     last_boundary = Some(line_end);
                 } else {
                     deferred_boundary = Some(line_end);
@@ -1854,24 +1856,37 @@ fn find_stream_safe_boundary_with_term(
 
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
-                definition_content_indent.is_some()
+                !definition_stack.is_empty()
                     || paragraph_term_indent
                         .is_some_and(|term_indent| *marker_indent >= term_indent)
             });
-        if let Some((_, content_indent, _)) = definition_item {
-            definition_content_indent = Some(content_indent);
+        if let Some((marker_indent, content_indent, _)) = definition_item {
+            while definition_stack
+                .last()
+                .is_some_and(|&content_indent| content_indent > marker_indent)
+            {
+                definition_stack.pop();
+            }
+            definition_stack.push(content_indent);
             deferred_boundary = None;
-        } else if let Some(content_indent) = definition_content_indent {
+        } else if let Some(content_indent) = definition_stack.last().copied() {
             let indent = leading_whitespace(line_without_newline, 0).1;
             if indent >= content_indent {
                 deferred_boundary = None;
             } else if starts_non_definition_block(line_without_newline) {
-                if list_stack.is_empty() {
+                while definition_stack
+                    .last()
+                    .is_some_and(|&content_indent| content_indent > indent)
+                {
+                    definition_stack.pop();
+                }
+                if definition_stack.is_empty() && list_stack.is_empty() {
                     if let Some(boundary) = deferred_boundary.take() {
                         last_boundary = Some(boundary);
                     }
+                } else if !definition_stack.is_empty() {
+                    deferred_boundary = None;
                 }
-                definition_content_indent = None;
                 at_block_start = true;
             }
         }
@@ -1925,7 +1940,7 @@ fn find_stream_safe_boundary_with_term(
                 }
                 if list_stack.is_empty() {
                     at_block_start = true;
-                    if definition_content_indent.is_none() {
+                    if definition_stack.is_empty() {
                         if let Some(boundary) = deferred_boundary.take() {
                             last_boundary = Some(boundary);
                         }
@@ -1941,7 +1956,7 @@ fn find_stream_safe_boundary_with_term(
         // possible lazy continuation lines.
         if (at_block_start || quote_paragraph_open)
             && list_stack.is_empty()
-            && definition_content_indent.is_none()
+            && definition_stack.is_empty()
         {
             let (_, indent) = leading_whitespace(line_without_newline, 0);
             if indent == 0 {
@@ -1977,7 +1992,7 @@ fn find_stream_safe_boundary_with_term(
                 .last()
                 .map(|&(_, content)| content)
                 .into_iter()
-                .chain(definition_content_indent)
+                .chain(definition_stack.last().copied())
                 .max()
                 .unwrap_or(0);
             parse_fence_opener_at(line_without_newline, base_indent)
@@ -2001,7 +2016,7 @@ fn find_stream_safe_boundary_with_term(
                 html_block_container_indent = list_stack
                     .iter()
                     .map(|&(_, content)| content)
-                    .chain(definition_content_indent)
+                    .chain(definition_stack.last().copied())
                     .filter(|&content| line_indent >= content)
                     .max();
                 at_block_start = false;
@@ -2010,7 +2025,7 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
-        if indented && at_block_start && definition_content_indent.is_none() {
+        if indented && at_block_start && definition_stack.is_empty() {
             in_indented_code = true;
         }
         let setext_underline = !at_block_start && is_setext_underline(line_without_newline);
@@ -2083,7 +2098,7 @@ fn find_stream_safe_boundary_with_term(
                             table_header_cell_count(previous_rest) == Some(cells)
                         })
                 });
-            if previous_is_header && list_stack.is_empty() && definition_content_indent.is_none() {
+            if previous_is_header && list_stack.is_empty() && definition_stack.is_empty() {
                 top_level_table = true;
             }
         }
@@ -5653,6 +5668,38 @@ mod tests {
             "  code\n[ref]: /url\n  \n>\n\n  [ref]: /url\n",
             "  code\n[ref]: /url\n  \n\n  [ref]: /url\n",
             "  code\n[ref]: /url\n  \n>\n\n> [ref]\n[ref]: /url\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_nested_definition_fence_before_outer_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "a\n: def\n  : more\n  ```\n````\n> | a | b |\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "a\ndef\nmore\n\n╭─ code\n╰─\n\n╭─ code\n> | a | b |\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "a\n: def\n  ```\n````\n> | a | b |\n",
+            "a\n: def\n  : more\n  ~~~\n~~~~\n> | a | b |\n",
+            "a\n: def\n  : more\n    : nested\n    ```\n````\n> | a | b |\n",
+            "a\n: def\n  : more\n  ```\n  ````\n> | a | b |\n",
+            "a\n: def\n  : more\n  ```\n````\n> | a | b |\n````\n",
+            "a\n: def\n  : more\n  ```\n````\n> x\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
