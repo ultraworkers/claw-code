@@ -324,7 +324,16 @@ impl TerminalRenderer {
         reference_definitions: &str,
         new_reference_definitions: &mut String,
         definition_continuation: bool,
-    ) -> (String, bool, bool, String, usize, String, Vec<String>) {
+    ) -> (
+        String,
+        bool,
+        bool,
+        String,
+        usize,
+        String,
+        Vec<String>,
+        Option<usize>,
+    ) {
         let normalized = normalize_nested_fences(markdown);
         let prefixed =
             definition_continuation.then(|| format!("{STREAM_DEFINITION_TERM}\n\n{normalized}"));
@@ -347,7 +356,9 @@ impl TerminalRenderer {
         };
         if definition_continuation {
             if let Some(stripped) = rendered.0.strip_prefix(STREAM_DEFINITION_TERM) {
+                let removed = rendered.0.len() - stripped.len();
                 rendered.0 = stripped.to_string();
+                rendered.7 = rendered.7.map(|position| position.saturating_sub(removed));
             }
         }
         rendered
@@ -358,7 +369,16 @@ impl TerminalRenderer {
         normalized: &str,
         reference_prefix_len: usize,
         new_reference_definitions: &mut String,
-    ) -> (String, bool, bool, String, usize, String, Vec<String>) {
+    ) -> (
+        String,
+        bool,
+        bool,
+        String,
+        usize,
+        String,
+        Vec<String>,
+        Option<usize>,
+    ) {
         let mut output = String::new();
         let mut state = RenderState::default();
         let mut code_language = String::new();
@@ -368,7 +388,9 @@ impl TerminalRenderer {
         // Preserve literal ASCII punctuation in prose, including CLI flags.
         let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
         let unresolved_labels = Rc::new(RefCell::new(Vec::new()));
+        let unresolved_spans = Rc::new(RefCell::new(Vec::new()));
         let callback_labels = Rc::clone(&unresolved_labels);
+        let callback_spans = Rc::clone(&unresolved_spans);
         let parser = Parser::new_with_broken_link_callback(
             normalized,
             options,
@@ -377,9 +399,11 @@ impl TerminalRenderer {
                     link.link_type,
                     LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
                 ) {
+                    let span = link.span.clone();
                     callback_labels
                         .borrow_mut()
                         .push(link.reference.into_string());
+                    callback_spans.borrow_mut().push(span);
                 }
                 None
             }),
@@ -403,19 +427,28 @@ impl TerminalRenderer {
                 }
             }
         }
-        let mut events = parser.peekable();
+        let mut events = parser.into_offset_iter().peekable();
         let mut tag_depth = 0usize;
         let mut last_block_was_paragraph = false;
         let mut saw_events = false;
-        while let Some(event) = events.next() {
+        let mut prefix_before_unresolved = None;
+        while let Some((event, range)) = events.next() {
             saw_events = true;
+            if prefix_before_unresolved.is_none()
+                && unresolved_spans
+                    .borrow()
+                    .iter()
+                    .any(|span| span.start == range.start)
+            {
+                prefix_before_unresolved = Some(output.len());
+            }
             let event = match event {
                 Event::Html(html) => {
                     // pulldown-cmark emits multiline HTML blocks line-by-line;
                     // coalesce them so comments spanning lines are stripped.
                     let mut combined = String::from(html);
-                    while matches!(events.peek(), Some(Event::Html(_))) {
-                        if let Some(Event::Html(next)) = events.next() {
+                    while matches!(events.peek(), Some((Event::Html(_), _))) {
+                        if let Some((Event::Html(next), _)) = events.next() {
                             combined.push_str(&next);
                         }
                     }
@@ -462,6 +495,8 @@ impl TerminalRenderer {
             String::new()
         };
         let unresolved_reference_labels = unresolved_labels.borrow().clone();
+        let prefix_before_unresolved =
+            prefix_before_unresolved.map(|position| position.min(trimmed_len));
         (
             output[..trimmed_len].to_string(),
             last_block_was_paragraph,
@@ -470,6 +505,7 @@ impl TerminalRenderer {
             trailing_newlines,
             empty_output_whitespace,
             unresolved_reference_labels,
+            prefix_before_unresolved,
         )
     }
 
@@ -1105,13 +1141,13 @@ pub struct MarkdownStreamState {
     pending_leading_whitespace: String,
     last_block_was_paragraph: bool,
     // An unresolved reference link may be resolved by a definition in a later
-    // chunk. Hold the chunk briefly, then release it if no definition arrives.
+    // chunk. Hold the chunk until a definition arrives, the buffer limit is
+    // reached, or the stream is flushed.
     deferred: bool,
     deferred_labels: Vec<String>,
-    // Length of `pending` when resolution was deferred. A forced release waits
-    // until a complete non-blank block after this prefix arrives so a
-    // definition in the following block still resolves the reference.
-    deferred_len: usize,
+    // Bytes of the deferred chunk's rendering already emitted before its
+    // first unresolved reference. Re-rendering the pending chunk skips it.
+    emitted_prefix_len: usize,
 }
 
 impl MarkdownStreamState {
@@ -1152,45 +1188,6 @@ impl MarkdownStreamState {
                 .is_some_and(|line| definition_item_content_indent(line).is_some())
     }
 
-    fn matching_deferred_definition_line<'a>(&self, line: &'a str) -> Option<&'a str> {
-        let line = line.trim_end_matches('\r');
-        let (indent_bytes, indent) = leading_whitespace(line, 0);
-        if indent > 3 {
-            return None;
-        }
-        let rest = &line[indent_bytes..];
-        let after_open = rest.strip_prefix('[')?;
-        let (label, after_close) = after_open.rsplit_once("]:")?;
-        if label.is_empty() {
-            return None;
-        }
-        let synthetic = format!("[{label}]: x\n");
-        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
-        let parser = Parser::new_ext(&synthetic, options);
-        let definitions = parser.reference_definitions();
-        self.deferred_labels
-            .iter()
-            .any(|deferred| definitions.get(deferred).is_some())
-            .then_some(after_close)
-    }
-
-    fn ends_with_deferred_definition_opener(&self, markdown: &str) -> bool {
-        let Some(last_line) = markdown
-            .strip_suffix('\n')
-            .and_then(|trimmed| trimmed.rsplit('\n').next())
-        else {
-            return false;
-        };
-        self.matching_deferred_definition_line(last_line)
-            .is_some_and(is_markdown_blank)
-    }
-
-    fn contains_deferred_definition_line(&self, markdown: &str) -> bool {
-        markdown
-            .lines()
-            .any(|line| self.matching_deferred_definition_line(line).is_some())
-    }
-
     #[must_use]
     pub fn push(&mut self, renderer: &TerminalRenderer, delta: &str) -> Option<String> {
         self.pending.push_str(delta);
@@ -1207,24 +1204,13 @@ impl MarkdownStreamState {
                     // receive a title continuation on the next line.
                     return None;
                 }
-            } else if self.pending.len() >= MAX_DEFERRED_BYTES
-                || (!self.ends_with_deferred_definition_opener(&self.pending)
-                    && !self.contains_deferred_definition_line(&self.pending)
-                    && !is_only_blank_or_thematic_break(delta)
-                    && safe_boundary.is_some_and(|boundary| {
-                        boundary > self.deferred_len
-                            && !is_only_blank_thematic_break_fence_or_empty_quote_blocks(
-                                &self.pending[self.deferred_len..boundary],
-                            )
-                    }))
-            {
+            } else if self.pending.len() >= MAX_DEFERRED_BYTES {
                 forced_release = true;
             } else {
                 return None;
             }
             self.deferred = false;
             self.deferred_labels.clear();
-            self.deferred_len = 0;
         }
         let split = deferred_split.or_else(|| {
             find_stream_safe_boundary_with_term(
@@ -1245,6 +1231,7 @@ impl MarkdownStreamState {
             trailing_newlines,
             empty_output_whitespace,
             unresolved_references,
+            prefix_before_unresolved,
         ) = renderer.render_stream_chunk(
             &ready,
             &self.reference_definitions,
@@ -1255,8 +1242,25 @@ impl MarkdownStreamState {
             self.pending.insert_str(0, &ready);
             self.deferred = true;
             self.deferred_labels = unresolved_references;
-            self.deferred_len = self.pending.len();
+            let can_stream_prefix = !self.needs_separator
+                && self.pending_spaces.is_empty()
+                && self.pending_newlines == 0
+                && self.pending_leading_whitespace.is_empty()
+                && !self.last_block_was_paragraph;
+            if can_stream_prefix {
+                let prefix_len = prefix_before_unresolved.unwrap_or(0).min(rendered.len());
+                if prefix_len > self.emitted_prefix_len {
+                    let emitted = rendered[self.emitted_prefix_len..prefix_len].to_string();
+                    self.emitted_prefix_len = prefix_len;
+                    return Some(emitted);
+                }
+            }
             return None;
+        }
+        if self.emitted_prefix_len > 0 {
+            let skip = self.emitted_prefix_len.min(rendered.len());
+            rendered.drain(..skip);
+            self.emitted_prefix_len = 0;
         }
         self.reference_definitions.push_str(&new_definitions);
         if rendered.is_empty() {
@@ -1302,24 +1306,29 @@ impl MarkdownStreamState {
     pub fn flush(&mut self, renderer: &TerminalRenderer) -> Option<String> {
         self.deferred = false;
         self.deferred_labels.clear();
-        self.deferred_len = 0;
         if self.pending.chars().all(is_markdown_whitespace) {
             self.pending.clear();
             self.pending_spaces.clear();
             self.pending_newlines = 0;
             self.pending_leading_whitespace.clear();
+            self.emitted_prefix_len = 0;
             None
         } else {
             let pending = std::mem::take(&mut self.pending);
             let definition_continuation = self.starts_definition_continuation(&pending);
             let mut new_definitions = String::new();
-            let (mut rendered, ends_with_paragraph, saw_events, _, _, _, _) = renderer
+            let (mut rendered, ends_with_paragraph, saw_events, _, _, _, _, _) = renderer
                 .render_stream_chunk(
                     &pending,
                     &self.reference_definitions,
                     &mut new_definitions,
                     definition_continuation,
                 );
+            if self.emitted_prefix_len > 0 {
+                let skip = self.emitted_prefix_len.min(rendered.len());
+                rendered.drain(..skip);
+                self.emitted_prefix_len = 0;
+            }
             self.reference_definitions.push_str(&new_definitions);
 
             let deferred_leading = std::mem::take(&mut self.pending_leading_whitespace);
@@ -2676,48 +2685,6 @@ fn is_atx_heading(line: &str) -> bool {
             .chars()
             .next()
             .is_none_or(char::is_whitespace)
-}
-
-fn is_only_blank_or_thematic_break(content: &str) -> bool {
-    content.split_inclusive('\n').all(|line| {
-        let line = line
-            .strip_suffix('\n')
-            .unwrap_or(line)
-            .trim_end_matches('\r');
-        is_markdown_blank(line) || is_thematic_break(line)
-    })
-}
-
-/// Returns whether `content` contains only blocks that should not force a
-/// deferred forward reference to be released: blank lines, thematic breaks,
-/// closed fence blocks, and empty blockquotes.
-fn is_only_blank_thematic_break_fence_or_empty_quote_blocks(content: &str) -> bool {
-    let mut open_fence: Option<FenceMarker> = None;
-    for line in content.split_inclusive('\n') {
-        let line = line
-            .strip_suffix('\n')
-            .unwrap_or(line)
-            .trim_end_matches('\r');
-        if let Some(fence) = open_fence {
-            if line_closes_fence(line, fence) {
-                open_fence = None;
-            }
-            continue;
-        }
-        if is_markdown_blank(line) || is_thematic_break(line) {
-            continue;
-        }
-        let (quote_depth, quote_rest) = strip_blockquote_markers(line, usize::MAX);
-        if quote_depth > 0 && is_markdown_blank(quote_rest) {
-            continue;
-        }
-        if let Some(fence) = parse_fence_opener(line) {
-            open_fence = Some(fence);
-            continue;
-        }
-        return false;
-    }
-    open_fence.is_none()
 }
 
 fn is_thematic_break(line: &str) -> bool {
@@ -5736,6 +5703,37 @@ mod tests {
             "2) two\n  - nested\n   ~~~\n: \n \na\tb\n",
             "- two\n  - nested\n   ```\n: \n \na\tb\n",
             "2) two\n  - nested\n    ```\n: \n \na\tb\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_reference_in_blockquote_before_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "> [ref]\n\npara\n   \n> - qitem\n  \n[ref]: /url \"t\"\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "│ [ref](/url)\n\npara\n\n│ • qitem"
+        );
+        for markdown in [
+            reproducer,
+            "> [ref]\n\npara\n   \n> - qitem\n  \n[ref]: /url \"t\"",
+            "> [ref]\n\npara\n\n> - qitem\n\n[ref]: /url\n",
+            "> [ref]\n\npara\n   \n> - qitem\n  \n[ref]: /url \"t\"\nAfter\n",
+            "> [ref]\n\npara\n\n[ref]: /url\n",
+            "> [ref]\n\npara\n\n[ref]: /url \"t\"\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
