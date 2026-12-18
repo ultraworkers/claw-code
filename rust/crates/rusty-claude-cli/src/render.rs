@@ -1864,6 +1864,7 @@ fn find_stream_safe_boundary_with_term(
             // list (and ordered-list numbering) alive across a later blank
             // line.
             let lazy_continuation = deferred_boundary.is_none()
+                && paragraph_term_indent.is_some()
                 && !starts_non_definition_block_after_paragraph(line_without_newline);
             if !lazy_continuation {
                 while list_stack
@@ -5230,6 +5231,40 @@ mod tests {
             ": def\n    [ref]: /url\n \n \n1. \n[ref]: /url \"t\"\n",
             ": def\n    [ref]: /url\n\t\n\t\n- \n[ref]: /url \"t\"\n",
             ": def\n    [ref]: /url\n \n \n- \n[ref]: /url \"t\"\n    code\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_fence_in_list_item_with_unindented_content_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "- \nlabel\n   ```\n</div>\n \n  : more\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• \n\nlabel\n\n╭─ code\n</div>\n\n: more\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "- \nlabel\n   ```\n</div>\n  : more\n",
+            "- \nlabel\n   ```\n</div>\n \n  : more\n```\n",
+            "- \nlabel\n   ```\n</div>\n\n  : more\n",
+            "- \nlabel\n   ```\n</div>\n \n\n  : more\n",
+            "- item\n  ```\n</div>\n \n  : more\n",
+            "- \nlabel\n   ```\n</div>\n \n  after\n",
+            "1. \nlabel\n   ```\n</div>\n \n  : more\n",
+            "- \nlabel\n   ~~~\n</div>\n \n  : more\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
