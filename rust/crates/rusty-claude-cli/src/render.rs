@@ -1833,10 +1833,16 @@ fn find_stream_safe_boundary_with_term(
         }
 
         let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
-        let list_item = list_item_content(line_without_newline).filter(|_| {
+        let open_list_content_indent = list_stack.last().map(|&(_, content)| content);
+        let list_item = list_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
             at_block_start
                 || list_item_interrupts_paragraph(line_without_newline)
                 || (quote_paragraph_open && !line_in_quote)
+                // A marker indented less than the open item's content ends the
+                // container, so it starts a new list even when an ordered list
+                // does not start at 1 and therefore cannot interrupt a paragraph.
+                || open_list_content_indent
+                    .is_some_and(|content_indent| *marker_indent < content_indent)
         });
         if let Some((marker_indent, content_indent, _)) = list_item {
             if !line_in_quote {
@@ -5265,6 +5271,37 @@ mod tests {
             "- \nlabel\n   ```\n</div>\n \n  after\n",
             "1. \nlabel\n   ```\n</div>\n \n  : more\n",
             "- \nlabel\n   ~~~\n</div>\n \n  : more\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_fence_after_ordered_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "   1. nested\n2) two\n   \n   ```\n: \n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. nested\n\n2. two\n\n╭─ code\n╰─\n\n:"
+        );
+        for markdown in [
+            reproducer,
+            "   1. nested\n2) two\n   \n   ```\n",
+            "   1. nested\n2. two\n   \n   ```\n: \n",
+            "1. nested\n2) two\n\n```\n: \n",
+            "   1. nested\n2) two\n   \n   ```\n: \n```\n",
+            "   1. nested\n2) two\n   \n   ```text\n: \n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
