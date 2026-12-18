@@ -594,6 +594,29 @@ curl -sS "https://api.hopscotchlabs.ai/v1/models" \
 
 See the [Hopscotch integration docs](https://docs.hopscotchlabs.ai/integrations/overview) for setup details; keys are created in the [Hopscotch dashboard](https://platform.hopscotchlabs.ai/keys).
 
+## Cheaper Inference
+
+Use the [public catalog](https://api.cheaperinference.com/public/models) to find models that support streaming, tool calls and Chat Completions. This lookup needs no key and runs no inference. The columns are the exact model ID, maximum output tokens and input/output prices in USD per million tokens.
+
+```bash
+curl -fsS --max-time 30 https://api.cheaperinference.com/public/models |
+  jq -r '.models[]
+    | select(.model_type == "text" and .supports_streaming)
+    | select(.features | index("tool-use"))
+    | select(.supported_endpoints | index("/v1/chat/completions"))
+    | [.id, .max_output_tokens, .input_per_million, .output_per_million] | @tsv'
+```
+
+For a live, billable prompt, set `CHEAPER_INFERENCE_API_KEY` to a [Cheaper Inference key](https://platform.cheaperinference.com/dashboard/keys) with inference access. The following settings apply only to this invocation of Claw.
+
+```bash
+OPENAI_BASE_URL="https://api.cheaperinference.com/v1" \
+OPENAI_API_KEY="${CHEAPER_INFERENCE_API_KEY:?Set CHEAPER_INFERENCE_API_KEY first}" \
+  claw --model "local/gpt-5.4-mini" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Claw removes `local/` before sending the request. Keep that prefix when substituting a catalog ID, including IDs containing a slash. The request still goes to the hosted API. Claw defaults to `max_completion_tokens: 64000` for `gpt-5.4-mini`. If you switch models, check the output limit in the catalog.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
