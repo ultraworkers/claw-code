@@ -1585,6 +1585,10 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
     // keep the following block in the same chunk instead of inserting a
     // blank-line separator between them.
     let mut hold_after_metadata = false;
+    // A quoted paragraph can be continued by unquoted lazy lines. A list
+    // marker on such a line ends the blockquote instead, even when an ordered
+    // list starting above 1 could not interrupt a top-level paragraph.
+    let mut quote_paragraph_open = false;
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let mut offset = 0usize;
@@ -1704,6 +1708,7 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
 
         if is_markdown_blank(line_without_newline) {
             quote_block = None;
+            quote_paragraph_open = false;
             // Blank lines inside an indented code block belong to that block;
             // splitting there would render one block as two framed blocks.
             // Blank lines inside a list keep its nesting context open; wait for
@@ -1744,9 +1749,16 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
         }
 
-        let list_item = list_item_content(line_without_newline)
-            .filter(|_| at_block_start || list_item_interrupts_paragraph(line_without_newline));
+        let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
+        let list_item = list_item_content(line_without_newline).filter(|_| {
+            at_block_start
+                || list_item_interrupts_paragraph(line_without_newline)
+                || (quote_paragraph_open && !line_in_quote)
+        });
         if let Some((marker_indent, content_indent, _)) = list_item {
+            if !line_in_quote {
+                quote_paragraph_open = false;
+            }
             while list_stack
                 .last()
                 .is_some_and(|&(marker, _)| marker > marker_indent)
@@ -1831,12 +1843,14 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
         if let Some(opener) = fence_opener {
             open_fences.push(opener);
             in_indented_code = false;
+            quote_paragraph_open = false;
             at_block_start = false;
             continue;
         }
 
         if let Some(kind) = HtmlBlockKind::opens_on(line_without_newline, at_block_start) {
             in_indented_code = false;
+            quote_paragraph_open = false;
             if kind.closes_on(line_without_newline) {
                 at_block_start = true;
             } else {
@@ -1930,6 +1944,10 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             }
         }
         let in_quote_table = quote_table_depth.is_some_and(|depth| quote_depth >= depth);
+        let quote_line_continues = quote_depth > 0
+            && !in_quote_block
+            && !in_quote_table
+            && blockquote_line_continues_paragraph(line_without_newline);
         at_block_start = in_quote_block
             || in_quote_table
             || top_level_table
@@ -1938,6 +1956,11 @@ fn find_stream_safe_boundary(markdown: &str) -> Option<usize> {
             || is_thematic_break(line_without_newline)
             || setext_underline
             || is_empty_footnote_definition(line_without_newline);
+        if quote_depth > 0 {
+            quote_paragraph_open = quote_line_continues;
+        } else if at_block_start {
+            quote_paragraph_open = false;
+        }
     }
 
     last_boundary
@@ -2007,7 +2030,42 @@ fn table_header_cell_count(line: &str) -> Option<usize> {
     {
         return None;
     }
-    Some(rest.trim().trim_matches('|').split('|').count())
+    // Count unescaped pipes the same way pulldown-cmark does: backslash-
+    // escaped pipes and empty cells (for example `|| a |`) must not change
+    // the header cell count.
+    let bytes = rest.as_bytes();
+    let mut pipes = 0usize;
+    let mut last_pipe_ix = 0usize;
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'\\' => {
+                escaped = true;
+                continue;
+            }
+            b'|' if !escaped => {
+                pipes += 1;
+                last_pipe_ix = index;
+            }
+            _ => {}
+        }
+        escaped = false;
+    }
+    let start = bytes
+        .iter()
+        .position(|&byte| !matches!(byte, b' ' | b'\t'))
+        .unwrap_or(bytes.len());
+    if bytes.get(start) == Some(&b'|') {
+        pipes = pipes.saturating_sub(1);
+    }
+    if bytes[last_pipe_ix + 1..]
+        .iter()
+        .all(|&byte| matches!(byte, b' ' | b'\t'))
+    {
+        Some(pipes)
+    } else {
+        Some(pipes + 1)
+    }
 }
 
 /// Returns whether a blockquote line ends in paragraph content, so an
@@ -4783,6 +4841,54 @@ mod tests {
             "[ref]: https://example.com\n    [^1]: note\n\nb\n",
             "[ref]: https://example.com\n    [^1]: note\n\nb\n\nMore [ref].\n",
             "Before.\n\n[ref]: https://example.com\n    [^1]: note\n\nAfter.\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_blockquote_lazy_list_after_quote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "> quote\n2. two\n\n    code\n",
+            "> quote\nlazy\n2. two\n\n    code\n",
+            "> - item\n>   cont\n2. two\n\n    code\n",
+            "> quote\n2. two\n\n    code\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_table_with_escaped_pipe_or_empty_header_cell_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "| a\\|b | c |\n|---|---|\n2. a\n\n    code\n",
+            "| a\\|b | c |\n|---|---|\n2. a\n\n    code\nAfter\n",
+            "|| a |\n|---|---|\n2. a\n\n    code\n",
+            "| | a |\n|---|---|\n2. a\n\n    code\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
