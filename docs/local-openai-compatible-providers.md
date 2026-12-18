@@ -592,7 +592,7 @@ curl -sS "https://api.hopscotchlabs.ai/v1/models" \
   | jq -r '.data[].id'
 ```
 
-See the [Hopscotch integration docs](https://docs.hopscotchlabs.ai/integrations/overview) for setup details; keys are created at [hopscotchlabs.ai/keys](https://platform.hopscotchlabs.ai/keys).
+See the [Hopscotch integration docs](https://docs.hopscotchlabs.ai/integrations/overview) for setup details; keys are created in the [Hopscotch dashboard](https://platform.hopscotchlabs.ai/keys).
 
 ## Local skills install from disk
 
