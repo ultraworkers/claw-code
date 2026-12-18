@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.138] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown no longer treats a [ref]: reference definition as a definition-list term, so a following fenced code block inside a definition list stays intact, matching one-shot rendering (#3731)
+
 ## [0.1.137] - 2026-12-18
 
 ### Fixed
