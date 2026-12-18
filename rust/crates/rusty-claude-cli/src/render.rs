@@ -1204,9 +1204,9 @@ impl MarkdownStreamState {
                     && !is_only_blank_or_thematic_break(delta)
                     && safe_boundary.is_some_and(|boundary| {
                         boundary > self.deferred_len
-                            && !self.pending[self.deferred_len..boundary]
-                                .chars()
-                                .all(is_markdown_whitespace)
+                            && !is_only_blank_thematic_break_or_fence_blocks(
+                                &self.pending[self.deferred_len..boundary],
+                            )
                     }))
             {
                 forced_release = true;
@@ -2662,6 +2662,31 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
             .trim_end_matches('\r');
         is_markdown_blank(line) || is_thematic_break(line)
     })
+}
+
+fn is_only_blank_thematic_break_or_fence_blocks(content: &str) -> bool {
+    let mut open_fence: Option<FenceMarker> = None;
+    for line in content.split_inclusive('\n') {
+        let line = line
+            .strip_suffix('\n')
+            .unwrap_or(line)
+            .trim_end_matches('\r');
+        if let Some(fence) = open_fence {
+            if line_closes_fence(line, fence) {
+                open_fence = None;
+            }
+            continue;
+        }
+        if is_markdown_blank(line) || is_thematic_break(line) {
+            continue;
+        }
+        if let Some(fence) = parse_fence_opener(line) {
+            open_fence = Some(fence);
+            continue;
+        }
+        return false;
+    }
+    open_fence.is_none()
 }
 
 fn is_thematic_break(line: &str) -> bool {
@@ -5464,6 +5489,40 @@ mod tests {
             "- \n<span>\n   ```\n  ```\na\tb\n",
             "- \n</custom>\n   ```\n  ```\na\tb\n",
             "> - \n> </pre>\n>    ```\n>   ```\n> a\tb\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_tilde_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[ref] text\n \n  ~~~\n~~~\n[ref]: /url\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "[ref](/url) text\n\n╭─ code\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "[ref] text\n \n  ```\n```\n[ref]: /url\n",
+            "[ref] text\n\n  ~~~\n~~~\n[ref]: /url\n",
+            "[ref] text\n \n  ~~~\ncode\n~~~\n[ref]: /url\n",
+            "[ref] text\n \n  ~~~rust\ncode\n~~~\n[ref]: /url\n",
+            "[ref] text\n \n  ~~~\n~~~\n\n[ref]: /url\n",
+            "[ref] text\n \n  ~~~\n~~~\n[ref]: /url",
+            "[ref] text\n \n  ~~~\n~~~\nAfter\n\n[ref]: /url\n",
+            "[ref] text\n \n  ~~~\n~~~\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
