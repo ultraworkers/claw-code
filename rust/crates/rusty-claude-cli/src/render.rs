@@ -1703,7 +1703,7 @@ fn find_stream_safe_boundary_with_term(
         let line_without_newline = content.trim_end_matches('\r');
         if line_start < reference_definition_until {
             paragraph_term_indent = None;
-            at_block_start = true;
+            at_block_start = false;
             continue;
         }
         let (_, line_indent) = leading_whitespace(line_without_newline, 0);
@@ -2096,7 +2096,11 @@ fn find_stream_safe_boundary_with_term(
                 reference_definition_until = line_start + consumed;
                 paragraph_term_indent = None;
                 quote_paragraph_open = false;
-                at_block_start = true;
+                // A reference definition acts as paragraph content for lazy
+                // continuations: a following line that cannot interrupt a
+                // paragraph (such as a type-7 HTML block) stays in the
+                // paragraph instead of starting a new block.
+                at_block_start = false;
                 continue;
             }
         }
@@ -5423,6 +5427,42 @@ mod tests {
             "- \n<span>\n   ```\n  ```\na\tb\n",
             "- \n</custom>\n   ```\n  ```\na\tb\n",
             "> - \n> </pre>\n>    ```\n>   ```\n> a\tb\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_type_7_html_block_after_reference_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  [ref]: /url\n</script>\n<script>\n \n: \n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "</script>\n\n<script>\n \n:"
+        );
+        for markdown in [
+            reproducer,
+            "[ref]: /url\n</script>\n<script>\n \n: \n",
+            "  [ref]: /url\n</script>\n<script>\n \n",
+            "  [ref]: /url\n</script>\n<script>\n: \n",
+            "  [ref]: /url\n</pre>\n<pre>\n \n: \n",
+            "  [ref]: /url\n</style>\n<style>\n \n: \n",
+            "  [ref]: /url\n</textarea>\n<textarea>\n \n: \n",
+            "  [ref]: /url\n</custom>\n<script>\n \n: \n",
+            "  [ref]: /url\n<span>\n<script>\n \n: \n",
+            "  [ref]:\n  /url\n</script>\n<script>\n \n: \n",
+            "  [ref]: /url\n\n</script>\n<script>\n \n: \n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
