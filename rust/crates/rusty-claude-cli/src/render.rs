@@ -1915,6 +1915,7 @@ fn find_stream_safe_boundary_with_term(
                     list_stack.pop();
                 }
                 if list_stack.is_empty() {
+                    at_block_start = true;
                     if definition_content_indent.is_none() {
                         if let Some(boundary) = deferred_boundary.take() {
                             last_boundary = Some(boundary);
@@ -5388,6 +5389,40 @@ mod tests {
             "1. nested\n2) two\n\n```\n: \n",
             "   1. nested\n2) two\n   \n   ```\n: \n```\n",
             "   1. nested\n2) two\n   \n   ```text\n: \n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_html_block_after_empty_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "- \n</pre>\n   ```\n  ```\na\tb\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• \n\n</pre>\n   ```\n  ```\na\tb"
+        );
+        for markdown in [
+            reproducer,
+            "- \n</pre>\n   ```\n  ```\n",
+            "- \n</pre>\n   ```\n  ```\na\tb\n\nAfter\n",
+            "- \n</pre>\n```\n```\na\tb\n",
+            "- \n</pre>\n   ~~~\n  ~~~\na\tb\n",
+            "1. \n</pre>\n   ```\n  ```\na\tb\n",
+            "- \n<span>\n   ```\n  ```\na\tb\n",
+            "- \n</custom>\n   ```\n  ```\na\tb\n",
+            "> - \n> </pre>\n>    ```\n>   ```\n> a\tb\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
