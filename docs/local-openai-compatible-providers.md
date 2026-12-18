@@ -569,6 +569,31 @@ OPENAI_BASE_URL=https://api.kunavo.com/v1 OPENAI_API_KEY="$KUNAVO_API_KEY" \
 
 For a model-not-found error, keep `local/` and replace everything after it with an exact ID from the list. Claw's short aliases can expand to a different ID.
 
+## Hopscotch
+
+[Hopscotch](https://hopscotchlabs.ai) is an OpenAI-compatible LLM router: one API key for models from many providers. Set `OPENAI_BASE_URL` to `https://api.hopscotchlabs.ai/v1` and `OPENAI_API_KEY` to your Hopscotch key.
+
+```bash
+export HOPSCOTCH_API_KEY="your-hopscotch-api-key"
+export OPENAI_BASE_URL="https://api.hopscotchlabs.ai/v1"
+export OPENAI_API_KEY="$HOPSCOTCH_API_KEY"
+claw --model "local/z-ai/glm-5.3" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Hopscotch ids are pinned `provider/model` pairs (`z-ai/glm-5.3`, `google-aistudio/gemini-4-neon`, `anthropic/claude-sonnet-5-5`); a bare model name returns `400 model_id_not_pinned`. Put `local/` in front of every id: the hatch selects the OpenAI-compatible transport and is removed, so the pinned id goes out unchanged. Without it, an id that starts with `anthropic/` picks the native Anthropic route and asks for `ANTHROPIC_API_KEY`.
+
+Claw asks for up to 64,000 output tokens on these routes and sends them as `max_tokens`. `z-ai/glm-5.3` allows 128,000 and handles streaming and tool calls.
+
+`GET /v1/models` requires your API key and lists the available ids:
+
+```bash
+curl -sS "https://api.hopscotchlabs.ai/v1/models" \
+  -H "Authorization: Bearer $HOPSCOTCH_API_KEY" \
+  | jq -r '.data[].id'
+```
+
+See the [Hopscotch integration docs](https://docs.hopscotchlabs.ai/integrations/overview) for setup details; keys are created in the [Hopscotch dashboard](https://platform.hopscotchlabs.ai/keys).
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
