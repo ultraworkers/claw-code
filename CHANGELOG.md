@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.146] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now keeps a metadata block attached to the block that follows reference definitions instead of inserting an extra blank line, matching one-shot rendering (#3751)
+
 ## [0.1.145] - 2026-12-18
 
 ### Fixed
