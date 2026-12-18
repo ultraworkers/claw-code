@@ -1830,7 +1830,13 @@ fn find_stream_safe_boundary_with_term(
             }
         }
 
-        if at_block_start && list_stack.is_empty() && definition_content_indent.is_none() {
+        // An unquoted metadata opener after a quoted paragraph starts a new
+        // block, even though the blockquote keeps `at_block_start` false for
+        // possible lazy continuation lines.
+        if (at_block_start || quote_paragraph_open)
+            && list_stack.is_empty()
+            && definition_content_indent.is_none()
+        {
             let (_, indent) = leading_whitespace(line_without_newline, 0);
             if indent == 0 {
                 if let Some(marker) = metadata_block_opener(line_without_newline) {
@@ -4980,6 +4986,33 @@ mod tests {
             "[ref]\n\n***\n   \n[ref]: /url\nAfter\n",
             "[ref]\n\n***\n   \n[ref]: /url\n\nAfter\n",
             "[ref]\n\n***\n   \nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_metadata_block_after_blockquote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        for markdown in [
+            "> |---|---|\n---\n        deeper\n---\n   \n> cont\n",
+            "> |---|---|\n---\n        deeper\n---\n> cont\n",
+            "> |---|---|\n---\n        deeper\n---\n\n> cont\n",
+            "> q\n---\n    deeper\n---\n   \n> cont\n",
+            "> q\n---\n  deeper\n---\n   \n> cont\n",
+            "> q\n---\n        deeper\n---\n   \nonce\n",
+            "---\n        deeper\n---\n   \n> cont\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
