@@ -1109,8 +1109,8 @@ pub struct MarkdownStreamState {
     deferred: bool,
     deferred_labels: Vec<String>,
     // Length of `pending` when resolution was deferred. A forced release waits
-    // until a complete block after this prefix arrives so a definition in the
-    // following block still resolves the reference.
+    // until a complete non-blank block after this prefix arrives so a
+    // definition in the following block still resolves the reference.
     deferred_len: usize,
 }
 
@@ -1202,7 +1202,12 @@ impl MarkdownStreamState {
             } else if self.pending.len() >= MAX_DEFERRED_BYTES
                 || (!self.ends_with_deferred_definition_opener(&self.pending)
                     && !is_only_blank_or_thematic_break(delta)
-                    && safe_boundary.is_some_and(|boundary| boundary > self.deferred_len))
+                    && safe_boundary.is_some_and(|boundary| {
+                        boundary > self.deferred_len
+                            && !self.pending[self.deferred_len..boundary]
+                                .chars()
+                                .all(is_markdown_whitespace)
+                    }))
             {
                 forced_release = true;
             } else {
@@ -5191,6 +5196,40 @@ mod tests {
             "> - \n> [ref]: /url\n\t\n> </p>\n",
             "- \n[ref]: /url\n\t\n- after\n",
             "- \n[ref]: /url\n\t\n    code\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_reference_after_definition_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = ": def\n    [ref]: /url\n \n \n- \n[ref]: /url \"t\"\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            ": def\n[ref](/url): /url\n\n•"
+        );
+        for markdown in [
+            reproducer,
+            ": def\n    [ref]: /url\n \n \n- \n[ref]: /url\n",
+            ": def\n    [ref]: /url\n \n- \n[ref]: /url \"t\"\n",
+            ": def\n    [ref]: /url\n- \n[ref]: /url \"t\"\n",
+            ": def\n    [ref]: /url\n \n \n- \n[ref]: /url \"t\"\nAfter\n",
+            ": def\n    [ref]: /url\n \n \n- \n[ref]: /url \"t\"\n\nAfter\n",
+            ": def\n    [ref]: /url\n \n \n1. \n[ref]: /url \"t\"\n",
+            ": def\n    [ref]: /url\n\t\n\t\n- \n[ref]: /url \"t\"\n",
+            ": def\n    [ref]: /url\n \n \n- \n[ref]: /url \"t\"\n    code\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
