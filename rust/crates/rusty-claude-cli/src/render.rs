@@ -1613,6 +1613,34 @@ fn is_metadata_block_closing(line: &str, marker: char) -> bool {
     }
 }
 
+/// Returns the byte offset just past the line(s) consumed by a link
+/// reference definition starting at the beginning of `markdown`, or `None`.
+fn reference_definition_line_end(markdown: &str) -> Option<usize> {
+    let (indent_bytes, indent) = leading_whitespace(markdown, 0);
+    if indent > 3 || !markdown[indent_bytes..].starts_with('[') {
+        return None;
+    }
+    let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+    let parser = Parser::new_ext(markdown, options);
+    let definitions = parser.reference_definitions();
+    let span_end = definitions
+        .iter()
+        .filter(|(_, definition)| {
+            definition.span.start == indent_bytes
+                && definition.span.end > definition.span.start
+                && definition.span.end <= markdown.len()
+        })
+        .map(|(_, definition)| definition.span.end)
+        .max()?;
+    Some(if markdown[..span_end].ends_with('\n') {
+        span_end
+    } else {
+        markdown[span_end..]
+            .find('\n')
+            .map_or(markdown.len(), |offset| span_end + offset + 1)
+    })
+}
+
 /// Find a safe boundary for streaming markdown rendering.
 /// Safe boundaries are:
 /// - After a closing fence line (when fence is closed)
@@ -1659,18 +1687,25 @@ fn find_stream_safe_boundary_with_term(
     // Content indent of the paragraph that can become a definition-list term.
     // Blank lines keep the tentative term; another block clears it.
     let mut paragraph_term_indent: Option<usize> = initial_term_indent;
+    let mut reference_definition_until = 0usize;
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
         offset = line_end;
+        let line_start = line_end - line.len();
         // A partial line can still grow into indented code or fence content.
         let Some(content) = line.strip_suffix('\n') else {
             break;
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        if line_start < reference_definition_until {
+            paragraph_term_indent = None;
+            at_block_start = true;
+            continue;
+        }
         let (_, line_indent) = leading_whitespace(line_without_newline, 0);
         if let Some(marker) = metadata_open {
             if is_metadata_block_closing(line_without_newline, marker) {
@@ -2047,6 +2082,23 @@ fn find_stream_safe_boundary_with_term(
             && !in_quote_block
             && !in_quote_table
             && blockquote_line_continues_paragraph(line_without_newline);
+        if at_block_start
+            && quote_depth == 0
+            && !in_quote_block
+            && !in_quote_table
+            && !top_level_table
+            && !in_indented_code
+            && list_item.is_none()
+            && definition_item.is_none()
+        {
+            if let Some(consumed) = reference_definition_line_end(&markdown[line_start..]) {
+                reference_definition_until = line_start + consumed;
+                paragraph_term_indent = None;
+                quote_paragraph_open = false;
+                at_block_start = true;
+                continue;
+            }
+        }
         let line_starts_term_paragraph = definition_item.is_none()
             && quote_depth == 0
             && !in_quote_block
@@ -5271,6 +5323,40 @@ mod tests {
             "- \nlabel\n   ```\n</div>\n \n  after\n",
             "1. \nlabel\n   ```\n</div>\n \n  : more\n",
             "- \nlabel\n   ~~~\n</div>\n \n  : more\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_reference_definition_before_definition_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[ref]: /url \"t\"\n: term\n  ~~~\n[ref]: /url\n\n<script>\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            ": term\n\n╭─ code\n[ref]: /url\n\n<script>\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "[ref]: /url \"t\"\n: term\n  ~~~\n[ref]: /url\n\n",
+            "[ref]: /url \"t\"\n: term\n  ~~~\n[ref]: /url\n",
+            "[ref]: /url \"t\"\n: term\n  ~~~\n\n<script>\n",
+            "[ref]: /url \"t\"\n: term\n  ~~~\n<script>\n",
+            ": term\n  ~~~\n[ref]: /url\n\n<script>\n",
+            "[ref]:\n  https://example.com\n: term\n  ~~~\n[ref]: /url\n\n<script>\n",
+            "[ref]: https://example.com\n  \"Title\"\n: term\n  ~~~\n[ref]: /url\n\n<script>\n",
+            "[ref]: /url\n\n: term\n  ~~~\n[ref]: /url\n\n<script>\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
