@@ -1727,6 +1727,14 @@ fn find_stream_safe_boundary_with_term(
         }
         if hold_after_metadata {
             if is_markdown_blank(line_without_newline) {
+                at_block_start = true;
+                continue;
+            }
+            // Reference definitions are hidden and do not add a separator
+            // before the following block, so keep holding the chunk until a
+            // visible block arrives.
+            if let Some(consumed) = reference_definition_line_end(&markdown[line_start..]) {
+                reference_definition_until = line_start + consumed;
                 continue;
             }
             hold_after_metadata = false;
@@ -5764,6 +5772,43 @@ mod tests {
             "2) two\n  - nested\n   ~~~\n: \n \na\tb\n",
             "- two\n  - nested\n   ```\n: \n \na\tb\n",
             "2) two\n  - nested\n    ```\n: \n \na\tb\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_metadata_reference_definition_before_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "---\n[ref]: /url\n---\n[ref]: /url\n\n  : x\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "[ref]: /url\n: x"
+        );
+        for markdown in [
+            reproducer,
+            "---\n[ref]: /url\n---\n\n  : x\n",
+            "---\ntitle: y\n---\n[ref]: /url\n\n  : x\n",
+            "---\ntitle: y\n---\n[ref]: /url\n\nbody\n",
+            "---\ntitle: y\n---\n[a]: /a\n[b]: /b\n\n  : x\n",
+            "---\n[ref]: /url\n---\n[ref]: /url \"t\"\n\n  : x\n",
+            "---\n[ref]: /url\n---\n[ref]: /url\n  \"t\"\n\n  : x\n",
+            "---\n[ref]: /url\n---\n[ref]: /url\n\n  : x\n\nafter\n",
+            "---\n[ref]: /url\n...\n[ref]: /url\n\n  : x\n",
+            "---\r\n[ref]: /url\r\n---\r\n[ref]: /url\r\n\r\n  : x\r\n",
+            "---\ntitle: y\n---\n[ref]: /url\n\n- item\n",
+            "---\ntitle: y\n---\n[ref]: /url\n\n# head\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
