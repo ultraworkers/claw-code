@@ -1148,7 +1148,7 @@ impl MarkdownStreamState {
         self.last_block_was_paragraph
             && markdown
                 .lines()
-                .next()
+                .find(|line| !is_markdown_blank(line))
                 .is_some_and(|line| definition_item_content_indent(line).is_some())
     }
 
@@ -4249,6 +4249,36 @@ mod tests {
                 output.push_str(&rendered);
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_definition_list_after_tab_only_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  code\n\n\t\n  : x\n";
+        assert_eq!(strip_ansi(&renderer.render_markdown(reproducer)), "code\nx");
+        for markdown in [
+            reproducer,
+            "  code\n\n\t\n  : x",
+            "  code\n\n\t\t\n  : x\n",
+            "  code\n\n \t \n  : x\n",
+            "  code\n\n\t\n: x\n",
+            "  code\n\n\t\n   : x\n",
+            "  code\r\n\r\n\t\r\n  : x\r\n",
+            "  code\n\n\t\n    : x\n",
+        ] {
+            let expected = renderer.render_markdown(markdown);
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(output, expected, "markdown: {markdown:?}");
         }
     }
 
