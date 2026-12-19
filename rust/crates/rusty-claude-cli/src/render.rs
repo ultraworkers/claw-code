@@ -1670,8 +1670,8 @@ fn find_stream_safe_boundary_with_term(
     let mut open_fences: Vec<FenceMarker> = Vec::new();
     let mut last_boundary = None;
     let mut deferred_boundary = None;
-    // (marker indent, content indent) for each open list level.
-    let mut list_stack: Vec<(usize, usize)> = Vec::new();
+    // (marker indent, content indent, has_content) for each open list level.
+    let mut list_stack: Vec<(usize, usize, bool)> = Vec::new();
     let mut definition_stack: Vec<usize> = Vec::new();
     let mut at_block_start = true;
     let mut in_indented_code = false;
@@ -1744,7 +1744,7 @@ fn find_stream_safe_boundary_with_term(
                 && line_indent < top.base_indent
                 && (list_stack
                     .iter()
-                    .any(|&(_, content_indent)| content_indent > line_indent)
+                    .any(|&(_, content_indent, _)| content_indent > line_indent)
                     || definition_stack
                         .last()
                         .is_some_and(|&content_indent| content_indent > line_indent));
@@ -1761,7 +1761,7 @@ fn find_stream_safe_boundary_with_term(
                 }
                 while list_stack
                     .last()
-                    .is_some_and(|&(_, content_indent)| content_indent > line_indent)
+                    .is_some_and(|&(_, content_indent, _)| content_indent > line_indent)
                 {
                     list_stack.pop();
                 }
@@ -1838,6 +1838,15 @@ fn find_stream_safe_boundary_with_term(
         if is_markdown_blank(line_without_newline) {
             quote_block = None;
             quote_paragraph_open = false;
+            // An empty list item cannot span a blank line: the parser closes
+            // it (and its list) before any following block unless content
+            // appeared on the item line or on an immediately following line.
+            while list_stack
+                .last()
+                .is_some_and(|&(_, _, has_content)| !has_content)
+            {
+                list_stack.pop();
+            }
             // Blank lines inside an indented code block belong to that block;
             // splitting there would render one block as two framed blocks.
             // Blank lines inside a list keep its nesting context open; wait for
@@ -1900,7 +1909,7 @@ fn find_stream_safe_boundary_with_term(
         }
 
         let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
-        let open_list_content_indent = list_stack.last().map(|&(_, content)| content);
+        let open_list_content_indent = list_stack.last().map(|&(_, content, _)| content);
         let list_item = list_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
             at_block_start
                 || list_item_interrupts_paragraph(line_without_newline)
@@ -1911,23 +1920,30 @@ fn find_stream_safe_boundary_with_term(
                 || open_list_content_indent
                     .is_some_and(|content_indent| *marker_indent < content_indent)
         });
-        if let Some((marker_indent, content_indent, _)) = list_item {
+        if let Some((marker_indent, content_indent, content)) = list_item {
             if !line_in_quote {
                 quote_paragraph_open = false;
             }
             while list_stack
                 .last()
-                .is_some_and(|&(_, content_indent)| content_indent > marker_indent)
+                .is_some_and(|&(_, content_indent, _)| content_indent > marker_indent)
             {
                 list_stack.pop();
             }
+            // Any enclosing list item contains this nested list item.
+            for (_, parent_content_indent, has_content) in &mut list_stack {
+                if *parent_content_indent <= marker_indent {
+                    *has_content = true;
+                }
+            }
             if let Some(top) = list_stack
                 .last_mut()
-                .filter(|(marker, _)| *marker == marker_indent)
+                .filter(|(marker, _, _)| *marker == marker_indent)
             {
                 top.1 = content_indent;
+                top.2 = !content.trim().is_empty();
             } else {
-                list_stack.push((marker_indent, content_indent));
+                list_stack.push((marker_indent, content_indent, !content.trim().is_empty()));
             }
             deferred_boundary = None;
         } else if !list_stack.is_empty() {
@@ -1939,10 +1955,14 @@ fn find_stream_safe_boundary_with_term(
             let lazy_continuation = deferred_boundary.is_none()
                 && paragraph_term_indent.is_some()
                 && !starts_non_definition_block_after_paragraph(line_without_newline);
-            if !lazy_continuation {
+            if lazy_continuation {
+                if let Some(top) = list_stack.last_mut() {
+                    top.2 = true;
+                }
+            } else {
                 while list_stack
                     .last()
-                    .is_some_and(|&(_, content)| content > indent)
+                    .is_some_and(|&(_, content, _)| content > indent)
                 {
                     list_stack.pop();
                 }
@@ -1955,6 +1975,11 @@ fn find_stream_safe_boundary_with_term(
                     }
                 } else {
                     deferred_boundary = None;
+                    for (_, content_indent, has_content) in &mut list_stack {
+                        if *content_indent <= indent {
+                            *has_content = true;
+                        }
+                    }
                 }
             }
         }
@@ -1998,7 +2023,7 @@ fn find_stream_safe_boundary_with_term(
         } else {
             let base_indent = list_stack
                 .last()
-                .map(|&(_, content)| content)
+                .map(|&(_, content, _)| content)
                 .into_iter()
                 .chain(definition_stack.last().copied())
                 .max()
@@ -2023,7 +2048,7 @@ fn find_stream_safe_boundary_with_term(
                 html_block = Some(kind);
                 html_block_container_indent = list_stack
                     .iter()
-                    .map(|&(_, content)| content)
+                    .map(|&(_, content, _)| content)
                     .chain(definition_stack.last().copied())
                     .filter(|&content| line_indent >= content)
                     .max();
@@ -2150,7 +2175,12 @@ fn find_stream_safe_boundary_with_term(
             if let Some((_, content_indent, content)) = list_item {
                 (!content.trim().is_empty()).then_some(content_indent)
             } else {
-                Some(list_stack.last().map(|&(_, content)| content).unwrap_or(0))
+                Some(
+                    list_stack
+                        .last()
+                        .map(|&(_, content, _)| content)
+                        .unwrap_or(0),
+                )
             }
         } else {
             None
@@ -5772,6 +5802,41 @@ mod tests {
             "2) two\n  - nested\n   ~~~\n: \n \na\tb\n",
             "- two\n  - nested\n   ```\n: \n \na\tb\n",
             "2) two\n  - nested\n    ```\n: \n \na\tb\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_empty_list_item_before_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "``` js\n  ```\n- \n   \n  ```\na\n   \ntext\\\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "╭─ js\n╰─\n\n• \n\n╭─ code\na\n \ntext\\\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "- \n   \n  ```\na\n   \ntext\\\n",
+            "- \n\n  ```\na\n   \ntext\\\n",
+            "-\n   \n  ```\na\n   \ntext\\\n",
+            "1. \n   \n  ```\na\n   \ntext\\\n",
+            "- \n   \n  ```\na\n   \ntext\\\nAfter\n",
+            "- \n   \n  ```\na\n   \n  ```\ntext\\\n",
+            "- x\n   \n  ```\na\n   \ntext\\\n",
+            "- \n   \n  foo\n",
+            "- \n  ```\na\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
