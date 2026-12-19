@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.171] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now defers rendering after a quoted metadata opener until a matching closing delimiter arrives (bounded by the deferred-buffer limit), so a quoted thematic break no longer leaks into output (#3804)
+
 ## [0.1.170] - 2026-12-19
 
 ### Fixed
