@@ -1850,6 +1850,10 @@ fn find_stream_safe_boundary_with_term(
     // Blank lines keep the tentative term; another block clears it.
     let mut paragraph_term_indent: Option<usize> = initial_term_indent;
     let mut reference_definition_until = 0usize;
+    // A block-level reference definition ends a block even though it leaves
+    // `at_block_start` false for lazy continuation semantics. The next line
+    // can still be another definition or a block such as a metadata block.
+    let mut after_reference_definition = false;
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let nested_fence_scan = scan_nested_fences(markdown);
@@ -1870,6 +1874,8 @@ fn find_stream_safe_boundary_with_term(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        let was_after_reference_definition = after_reference_definition;
+        after_reference_definition = false;
         let nested_fence_open = nested_fence_scan
             .open_after_line
             .get(index)
@@ -1893,6 +1899,7 @@ fn find_stream_safe_boundary_with_term(
         if line_start < reference_definition_until {
             paragraph_term_indent = None;
             at_block_start = false;
+            after_reference_definition = true;
             continue;
         }
         let (_, line_indent) = leading_whitespace(line_without_newline, 0);
@@ -2256,7 +2263,7 @@ fn find_stream_safe_boundary_with_term(
         // An unquoted metadata opener after a quoted paragraph starts a new
         // block, even though the blockquote keeps `at_block_start` false for
         // possible lazy continuation lines.
-        if (at_block_start || quote_paragraph_open)
+        if (at_block_start || quote_paragraph_open || was_after_reference_definition)
             && list_stack.is_empty()
             && definition_stack.is_empty()
         {
@@ -2409,7 +2416,7 @@ fn find_stream_safe_boundary_with_term(
             && !in_quote_block
             && !in_quote_table
             && blockquote_line_continues_paragraph(line_without_newline);
-        if at_block_start
+        if (at_block_start || was_after_reference_definition)
             && quote_depth == 0
             && !in_quote_block
             && !in_quote_table
@@ -2427,6 +2434,7 @@ fn find_stream_safe_boundary_with_term(
                 // paragraph (such as a type-7 HTML block) stays in the
                 // paragraph instead of starting a new block.
                 at_block_start = false;
+                after_reference_definition = true;
                 continue;
             }
         }
@@ -6780,6 +6788,40 @@ mod tests {
             "expected list item to be emitted before flush; pushed: {:?}",
             strip_ansi(&pushed)
         );
+    }
+
+    #[test]
+    fn streamed_reference_definition_before_metadata_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[ref]: /url\n---\n[ref]: /url\n[^1]:\n<div>\n<div>\n\n---\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "[ref]: /url\n[^1]:\n<div>\n<div>"
+        );
+        for markdown in [
+            reproducer,
+            "[ref]: /url\n---\n[ref]: /url\n[^1]:\n<div>\n<div>\n\n---",
+            "[ref]: /url\n---\n[ref]: /url\n[^1]:\n<div>\n<div>\n\n...",
+            "[ref]: /url\n---\n[ref]: /url\n[^1]:\n<div>\n<div>\n\n---\n\nAfter\n",
+            "[ref]: /url\n---\ntitle: x\n---\n",
+            "[ref]: /url\n[b]: /b\n---\ntitle: x\n---\n",
+            "[ref]: /url\n---\n[ref]: /url\n\n---\n",
+            "[ref]: /url\n---\nbody\n",
+            "[ref]: /url\r\n---\r\n[ref]: /url\r\n[^1]:\r\n<div>\r\n<div>\r\n\r\n---\r\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
     }
 
     #[test]
