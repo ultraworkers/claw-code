@@ -1838,15 +1838,6 @@ fn find_stream_safe_boundary_with_term(
         if is_markdown_blank(line_without_newline) {
             quote_block = None;
             quote_paragraph_open = false;
-            // An empty list item cannot span a blank line: the parser closes
-            // it (and its list) before any following block unless content
-            // appeared on the item line or on an immediately following line.
-            while list_stack
-                .last()
-                .is_some_and(|&(_, _, has_content)| !has_content)
-            {
-                list_stack.pop();
-            }
             // Blank lines inside an indented code block belong to that block;
             // splitting there would render one block as two framed blocks.
             // Blank lines inside a list keep its nesting context open; wait for
@@ -1869,6 +1860,38 @@ fn find_stream_safe_boundary_with_term(
         if in_indented_code && !indented {
             in_indented_code = false;
             at_block_start = true;
+        }
+
+        // An empty list item cannot span a blank line unless the next line
+        // continues the same list. Wait to see that line before deciding so a
+        // following list item keeps the list (and its numbering) open, while
+        // any other block closes the empty item and accepts the blank-line
+        // boundary.
+        if deferred_boundary.is_some()
+            && list_stack
+                .last()
+                .is_some_and(|&(_, _, has_content)| !has_content)
+        {
+            let continues_list =
+                list_item_content(line_without_newline).is_some_and(|(marker_indent, _, _)| {
+                    list_stack
+                        .last()
+                        .is_some_and(|&(top_marker, _, _)| top_marker == marker_indent)
+                });
+            if !continues_list {
+                while list_stack
+                    .last()
+                    .is_some_and(|&(_, _, has_content)| !has_content)
+                {
+                    list_stack.pop();
+                }
+                if list_stack.is_empty() && definition_stack.is_empty() {
+                    if let Some(boundary) = deferred_boundary.take() {
+                        last_boundary = Some(boundary);
+                    }
+                }
+                at_block_start = true;
+            }
         }
 
         let definition_item =
@@ -5837,6 +5860,39 @@ mod tests {
             "- x\n   \n  ```\na\n   \ntext\\\n",
             "- \n   \n  foo\n",
             "- \n  ```\na\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_ordered_list_empty_item_after_whitespace_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "\n1.\n  \n1. one\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n2. one"
+        );
+        for markdown in [
+            reproducer,
+            "1.\n  \n1. one\n",
+            "1. \n  \n1. one\n",
+            "1.\n\n1. one\n",
+            "-\n  \n- one\n",
+            "- \n  \n- one\n",
+            "1.\n  \n  two\n",
+            "1.\n  \n```\na\n```\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
