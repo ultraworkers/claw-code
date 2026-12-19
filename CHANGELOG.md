@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.147] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now closes empty list items on blank lines in stream boundaries so a fenced code block nested in a list item is not closed early, matching one-shot rendering (#3753)
+
 ## [0.1.146] - 2026-12-18
 
 ### Fixed
