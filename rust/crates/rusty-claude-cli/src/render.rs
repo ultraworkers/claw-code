@@ -1619,9 +1619,7 @@ impl NestedFenceState {
                     {
                         self.list_stack.pop();
                     }
-                    if self.list_stack.is_empty() {
-                        self.deferred = false;
-                    }
+                    self.deferred = false;
                 }
             }
 
@@ -2076,7 +2074,14 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
-        let indented = has_indented_code_prefix(line_without_newline);
+        let container_indent = list_stack
+            .last()
+            .map(|&(_, content, _)| content)
+            .into_iter()
+            .chain(definition_stack.last().copied())
+            .max()
+            .unwrap_or(0);
+        let indented = line_indent >= container_indent.saturating_add(4);
         if in_indented_code && !indented {
             in_indented_code = false;
             at_block_start = true;
@@ -2889,10 +2894,6 @@ fn scan_html_attribute(bytes: &[u8], start: usize) -> Option<usize> {
             Some(index)
         }
     }
-}
-
-fn has_indented_code_prefix(line: &str) -> bool {
-    leading_whitespace(line, 0).1 >= 4
 }
 
 /// Returns whether `ch` is Markdown whitespace.
@@ -6779,5 +6780,39 @@ mod tests {
             "expected list item to be emitted before flush; pushed: {:?}",
             strip_ansi(&pushed)
         );
+    }
+
+    #[test]
+    fn streamed_list_indented_paragraph_before_container_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer =
+            "2. item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "2. item\n\ntext\npara\n\n╭─ code\n╰─\n\n╭─ code\n[^note]: **ordered**\n  ```\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "2. item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```",
+            "2. item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n\n",
+            "2. item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\nAfter\n",
+            "1. item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n",
+            "- item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n",
+            "2. item\n\n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n",
+            "2. item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
     }
 }
