@@ -1213,7 +1213,7 @@ impl MarkdownStreamState {
                     && !is_only_blank_or_thematic_break(delta)
                     && safe_boundary.is_some_and(|boundary| {
                         boundary > self.deferred_len
-                            && !is_only_blank_thematic_break_fence_or_empty_quote_blocks(
+                            && !is_only_blank_thematic_break_fence_or_quote_blocks(
                                 &self.pending[self.deferred_len..boundary],
                             )
                     }))
@@ -2830,8 +2830,8 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
 
 /// Returns whether `content` contains only blocks that should not force a
 /// deferred forward reference to be released: blank lines, thematic breaks,
-/// closed fence blocks, and empty blockquotes.
-fn is_only_blank_thematic_break_fence_or_empty_quote_blocks(content: &str) -> bool {
+/// closed fence blocks, and blockquote blocks.
+fn is_only_blank_thematic_break_fence_or_quote_blocks(content: &str) -> bool {
     let mut open_fence: Option<FenceMarker> = None;
     for line in content.split_inclusive('\n') {
         let line = line
@@ -2847,8 +2847,8 @@ fn is_only_blank_thematic_break_fence_or_empty_quote_blocks(content: &str) -> bo
         if is_markdown_blank(line) || is_thematic_break(line) {
             continue;
         }
-        let (quote_depth, quote_rest) = strip_blockquote_markers(line, usize::MAX);
-        if quote_depth > 0 && is_markdown_blank(quote_rest) {
+        let (quote_depth, _) = strip_blockquote_markers(line, usize::MAX);
+        if quote_depth > 0 {
             continue;
         }
         if let Some(fence) = parse_fence_opener(line) {
@@ -4981,6 +4981,62 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_blockquote_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[ref]\n  \n  > q\n``` js\n````\n[ref]: /url \"t\"\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "[ref](/url)\n\n│ q\n\n╭─ js\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "[ref]\n\n> q\n[ref]: /url \"t\"\n",
+            "[ref]\n  \n  > q\n[ref]: /url \"t\"\n",
+            "[ref]\n\n> q\n\n[ref]: /url \"t\"\n",
+            "[ref]\n  \n  > q\n``` js\n````\n[ref]: /url \"t\"\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_blockquote_releases_on_next_paragraph() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[missing]\n\n> q\n\nNext paragraph.\n\nFinal paragraph.\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        let streamed = format!("{markdown}\n");
+        for chunk in streamed.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        let pushed = strip_ansi(&output);
+        for paragraph in ["Next paragraph.", "Final paragraph."] {
+            assert!(
+                pushed.contains(paragraph),
+                "streaming stalled on {paragraph:?} until flush for markdown: {markdown:?}"
+            );
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
     }
 
     #[test]
