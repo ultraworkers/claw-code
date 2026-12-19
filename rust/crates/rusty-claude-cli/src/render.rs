@@ -1730,6 +1730,12 @@ fn find_stream_safe_boundary_with_term(
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let nested_fence_scan = scan_nested_fences(markdown);
+    // A normalization fence opened inside a container or HTML block must not
+    // outlive that container: once the container ends, only fence-like lines
+    // can still extend the normalization pair; ordinary content releases the
+    // hold so a stray fence cannot stall the rest of the stream.
+    let mut nested_fence_container_ended = false;
+    let mut nested_fence_hold_released = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -1746,6 +1752,21 @@ fn find_stream_safe_boundary_with_term(
             .get(index)
             .copied()
             .unwrap_or(false);
+        let nested_fence_line = nested_fence_scan
+            .fence_info
+            .get(index)
+            .is_some_and(Option::is_some);
+        if !nested_fence_open {
+            nested_fence_container_ended = false;
+            nested_fence_hold_released = false;
+        } else if nested_fence_container_ended
+            && !nested_fence_hold_released
+            && !is_markdown_blank(line_without_newline)
+            && !nested_fence_line
+        {
+            nested_fence_hold_released = true;
+        }
+        let mut nested_fence_blocks = nested_fence_open && !nested_fence_hold_released;
         if line_start < reference_definition_until {
             paragraph_term_indent = None;
             at_block_start = false;
@@ -1812,6 +1833,16 @@ fn find_stream_safe_boundary_with_term(
                         last_boundary = Some(boundary);
                     }
                 }
+                if nested_fence_open {
+                    nested_fence_container_ended = true;
+                    if !nested_fence_hold_released
+                        && !is_markdown_blank(line_without_newline)
+                        && !nested_fence_line
+                    {
+                        nested_fence_hold_released = true;
+                    }
+                    nested_fence_blocks = nested_fence_open && !nested_fence_hold_released;
+                }
                 at_block_start = true;
                 in_indented_code = false;
             } else {
@@ -1821,7 +1852,7 @@ fn find_stream_safe_boundary_with_term(
                     } else {
                         open_fences.pop();
                         if open_fences.is_empty() {
-                            if !nested_fence_open {
+                            if !nested_fence_blocks {
                                 if list_stack.is_empty() && definition_stack.is_empty() {
                                     last_boundary = Some(line_end);
                                 } else {
@@ -1847,6 +1878,16 @@ fn find_stream_safe_boundary_with_term(
             }
             html_block = None;
             html_block_container_indent = None;
+            if nested_fence_open {
+                nested_fence_container_ended = true;
+                if !nested_fence_hold_released
+                    && !is_markdown_blank(line_without_newline)
+                    && !nested_fence_line
+                {
+                    nested_fence_hold_released = true;
+                }
+                nested_fence_blocks = nested_fence_open && !nested_fence_hold_released;
+            }
             if container_ended {
                 at_block_start = true;
             } else if !is_markdown_blank(line_without_newline) {
@@ -1883,7 +1924,7 @@ fn find_stream_safe_boundary_with_term(
             // line indented by a full tab stop after a reference definition is
             // consumed differently by the parser, which emits a leading break
             // instead of treating it as an ordinary block boundary.
-            if !in_indented_code && line_indent < 4 && !nested_fence_open {
+            if !in_indented_code && line_indent < 4 && !nested_fence_blocks {
                 if list_stack.is_empty() && definition_stack.is_empty() {
                     last_boundary = Some(line_end);
                 } else {
@@ -6009,6 +6050,45 @@ mod tests {
                     output.push_str(&rendered);
                 }
             }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_stray_nested_fence_in_container_does_not_stall_output() {
+        let renderer = TerminalRenderer::new();
+        // The second repro has no blank line after its final paragraph, so
+        // `Fourth.` is emitted by flush as in main; every paragraph followed by
+        // a block break must already be emitted by push.
+        for (markdown, pushed_paragraphs) in [
+            (
+                "<div>\n```\n</div>\n\nNext paragraph.\n\nThird.\n\nFourth.\n\nFifth.\n",
+                &["Next paragraph.", "Third.", "Fourth."][..],
+            ),
+            (
+                "- ```\n  x\n\nNext paragraph.\n\nThird.\n\nFourth.\n",
+                &["Next paragraph.", "Third."][..],
+            ),
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut pushed = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    pushed.push_str(&rendered);
+                }
+            }
+            let pushed_plain = strip_ansi(&pushed);
+            for paragraph in pushed_paragraphs {
+                assert!(
+                    pushed_plain.contains(paragraph),
+                    "expected {paragraph:?} to be emitted before flush for {markdown:?}; pushed: {pushed_plain:?}"
+                );
+            }
+            let mut output = pushed;
             if let Some(rendered) = state.flush(&renderer) {
                 output.push_str(&rendered);
             }
