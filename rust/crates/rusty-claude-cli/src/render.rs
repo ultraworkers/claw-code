@@ -1213,7 +1213,7 @@ impl MarkdownStreamState {
                     && !is_only_blank_or_thematic_break(delta)
                     && safe_boundary.is_some_and(|boundary| {
                         boundary > self.deferred_len
-                            && !is_only_blank_thematic_break_fence_or_empty_quote_blocks(
+                            && !is_only_blank_thematic_break_fence_or_quote_blocks(
                                 &self.pending[self.deferred_len..boundary],
                             )
                     }))
@@ -2830,10 +2830,14 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
 
 /// Returns whether `content` contains only blocks that should not force a
 /// deferred forward reference to be released: blank lines, thematic breaks,
-/// closed fence blocks, and empty blockquotes.
-fn is_only_blank_thematic_break_fence_or_empty_quote_blocks(content: &str) -> bool {
+/// fence blocks (including an incomplete trailing fence), and blockquotes.
+/// Incomplete trailing lines are ignored until the next chunk completes them.
+fn is_only_blank_thematic_break_fence_or_quote_blocks(content: &str) -> bool {
     let mut open_fence: Option<FenceMarker> = None;
     for line in content.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
         let line = line
             .strip_suffix('\n')
             .unwrap_or(line)
@@ -2847,8 +2851,8 @@ fn is_only_blank_thematic_break_fence_or_empty_quote_blocks(content: &str) -> bo
         if is_markdown_blank(line) || is_thematic_break(line) {
             continue;
         }
-        let (quote_depth, quote_rest) = strip_blockquote_markers(line, usize::MAX);
-        if quote_depth > 0 && is_markdown_blank(quote_rest) {
+        let (quote_depth, _) = strip_blockquote_markers(line, usize::MAX);
+        if quote_depth > 0 {
             continue;
         }
         if let Some(fence) = parse_fence_opener(line) {
@@ -2857,7 +2861,7 @@ fn is_only_blank_thematic_break_fence_or_empty_quote_blocks(content: &str) -> bo
         }
         return false;
     }
-    open_fence.is_none()
+    true
 }
 
 fn is_thematic_break(line: &str) -> bool {
@@ -5752,6 +5756,41 @@ mod tests {
             "[ref] text\n \n  ~~~\n~~~\n[ref]: /url",
             "[ref] text\n \n  ~~~\n~~~\nAfter\n\n[ref]: /url\n",
             "[ref] text\n \n  ~~~\n~~~\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_forward_reference_after_blockquote_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[ref]\n  \n  > q\n``` js\n````\n[ref]: /url \"t\"\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "[ref](/url)\n\n│ q\n\n╭─ js\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "[ref]\n\n> q\n``` js\n````\n[ref]: /url \"t\"\n",
+            "[ref]\n  \n  > q\n\n``` js\n````\n[ref]: /url \"t\"\n",
+            "[ref]\n  \n  > q\n``` js\ncode\n````\n[ref]: /url \"t\"\n",
+            "[ref]\n  \n  > q\n~~~ js\n~~~~\n[ref]: /url\n",
+            "[ref]\n  \n  > q\n``` js\n````\n[ref]: /url \"t\"\nAfter\n",
+            "[ref]\n  \n  > q\n``` js\n````\n\n[ref]: /url \"t\"\n",
+            "[ref]\n  \n  > a\n  > b\n``` js\n````\n[ref]: /url \"t\"\n",
+            "[ref]\n  \n  > q\n``` js\n````\n[ref]: /url \"t\"",
+            "[ref]\r\n  \r\n  > q\r\n``` js\r\n````\r\n[ref]: /url \"t\"\r\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
