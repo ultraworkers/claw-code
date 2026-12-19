@@ -617,6 +617,25 @@ OPENAI_API_KEY="${CHEAPER_INFERENCE_API_KEY:?Set CHEAPER_INFERENCE_API_KEY first
 
 Claw removes `local/` before sending the request. Keep that prefix when substituting a catalog ID, including IDs containing a slash. The request still goes to the hosted API. Claw defaults to `max_completion_tokens: 64000` for `gpt-5.4-mini`. If you switch models, check the output limit in the catalog.
 
+## AtmoRouter
+
+[AtmoRouter](https://atmorouter.dev) is a prepaid, pay-as-you-go OpenAI-compatible gateway at `https://atmorouter.dev/v1` (with an Anthropic Messages endpoint at `https://atmorouter.dev`). Inspect the [public model catalog](https://atmorouter.dev/v1/models) to check exact `prefix/model` IDs, maximum output tokens, and input/output prices in USD per million tokens. This lookup needs no key and runs no inference.
+
+```bash
+curl -fsS --max-time 30 https://atmorouter.dev/v1/models |
+  jq -r '.data[] | [.id, .max_output_tokens, .pricing.input, .pricing.output] | @tsv'
+```
+
+For a live, billable prompt, set `ATMOROUTER_API_KEY` to a key from your AtmoRouter account. The environment overrides below apply only to this invocation of Claw.
+
+```bash
+OPENAI_BASE_URL="https://atmorouter.dev/v1" \
+OPENAI_API_KEY="${ATMOROUTER_API_KEY:?Set ATMOROUTER_API_KEY first}" \
+  claw --model "local/zai/glm-5.4" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Claw removes `local/` before sending the request, so the slash-separated ID (`zai/glm-5.4`) goes out unchanged over the OpenAI-compatible transport while still targeting the remote hosted API. Keep the `local/` prefix when switching to another catalog ID (for example `local/ds/deepseek-v4-pro` or `local/grok/grok-4.7`). `zai/glm-5.4` advertises `max_output_tokens: 131072` in the catalog, above Claw's 64,000 `max_tokens` default; check the catalog's output limit before selecting another model. See the [AtmoRouter quickstart](https://atmorouter.dev/docs/quickstart) and [pricing](https://atmorouter.dev/pricing) for setup and billing details.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
