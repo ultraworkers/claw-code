@@ -1829,9 +1829,10 @@ fn find_stream_safe_boundary_with_term(
                     definition_stack.pop();
                 }
                 if list_stack.is_empty() && definition_stack.is_empty() {
-                    if let Some(boundary) = deferred_boundary.take() {
-                        last_boundary = Some(boundary);
-                    }
+                    // The closed fence belongs with the previous container
+                    // chunk; the current line starts a new top-level block.
+                    deferred_boundary = None;
+                    last_boundary = Some(line_start);
                 }
                 if nested_fence_open {
                     nested_fence_container_ended = true;
@@ -2295,6 +2296,11 @@ fn find_stream_safe_boundary_with_term(
                         .unwrap_or(0),
                 )
             }
+        } else if let Some((_, content_indent, content)) = definition_item {
+            // The content of a definition item is paragraph text, so a
+            // following unindented line can lazily continue it (and keep any
+            // enclosing list container open).
+            (!content.trim().is_empty()).then_some(content_indent)
         } else {
             None
         };
@@ -6192,6 +6198,40 @@ mod tests {
                 );
             }
             let mut output = pushed;
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_definition_list_html_fence_after_container_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "+ plus\n  : more\n</script>\n  \n  ~~~\n1.\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• \nplus\nmore\n</script>\n\n╭─ code\n╰─\n\n1."
+        );
+        for markdown in [
+            reproducer,
+            "+ plus\n  : more\n</script>\n  \n  ~~~\n1.\n\n",
+            "+ plus\n  : more\n</script>\n  \n  ~~~\n- one\n",
+            "+ plus\n  : more\n</script>\n  \n  ~~~\nAfter\n",
+            "- item\n  \n  ~~~\n1.\n",
+            "- item\n\n  ~~~\n1.\n",
+            "- item\n  ~~~\n1.\n",
+            "+ plus\n  : more\n  \n  ~~~\n1.\n",
+            "+ plus\n  : more\n</script>\n  \n  ```\n1.\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
             if let Some(rendered) = state.flush(&renderer) {
                 output.push_str(&rendered);
             }
