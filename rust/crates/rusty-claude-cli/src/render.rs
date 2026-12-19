@@ -326,17 +326,7 @@ impl TerminalRenderer {
         new_reference_definitions: &mut String,
         definition_continuation: bool,
         continue_definition_list: bool,
-    ) -> (
-        String,
-        bool,
-        bool,
-        usize,
-        bool,
-        String,
-        usize,
-        String,
-        Vec<String>,
-    ) {
+    ) -> (String, bool, bool, usize, bool, String, String, Vec<String>) {
         let normalized = normalize_nested_fences_with_state(markdown, nested_fences);
         let separator = if continue_definition_list {
             "\n"
@@ -375,17 +365,7 @@ impl TerminalRenderer {
         normalized: &str,
         reference_prefix_len: usize,
         new_reference_definitions: &mut String,
-    ) -> (
-        String,
-        bool,
-        bool,
-        usize,
-        bool,
-        String,
-        usize,
-        String,
-        Vec<String>,
-    ) {
+    ) -> (String, bool, bool, usize, bool, String, String, Vec<String>) {
         let mut output = String::new();
         let mut state = RenderState::default();
         let mut code_language = String::new();
@@ -492,14 +472,7 @@ impl TerminalRenderer {
         }
 
         let trimmed_len = output.trim_end_matches(is_markdown_whitespace).len();
-        let trailing_whitespace: String = output[trimmed_len..]
-            .chars()
-            .take_while(|ch| !matches!(ch, '\n' | '\r'))
-            .collect();
-        let trailing_newlines = output[trimmed_len..]
-            .chars()
-            .filter(|&ch| ch == '\n')
-            .count();
+        let trailing_whitespace = output[trimmed_len..].to_string();
         let empty_output_whitespace = if trimmed_len == 0 {
             output.clone()
         } else {
@@ -513,7 +486,6 @@ impl TerminalRenderer {
             definition_continuation_newlines,
             saw_events,
             trailing_whitespace,
-            trailing_newlines,
             empty_output_whitespace,
             unresolved_reference_labels,
         )
@@ -1137,14 +1109,11 @@ pub struct MarkdownStreamState {
     // Rendering trims trailing whitespace. Restore the blank line only when
     // another block arrives, not at the end of the response.
     needs_separator: bool,
-    // Trailing horizontal whitespace of the last rendered chunk is also
+    // Trailing markdown whitespace of the last rendered chunk is also
     // deferred until a following block arrives; at EOF one-shot rendering
-    // trims it.
-    pending_spaces: String,
-    // Newlines produced by the parser at the end of the previous chunk are
-    // deferred like trailing spaces so a chunk boundary does not collapse
-    // extra blank lines (for example after an empty paragraph).
-    pending_newlines: usize,
+    // trims it. Keeping the exact whitespace preserves blank lines whose
+    // content is only horizontal whitespace.
+    pending_whitespace: String,
     // Whitespace-only output (for example an empty paragraph left behind by
     // a reference definition) becomes a leading blank line when another block
     // follows, but is trimmed at EOF.
@@ -1167,6 +1136,23 @@ pub struct MarkdownStreamState {
     // definition in the following block still resolves the reference.
     deferred_len: usize,
     nested_fences: NestedFenceState,
+}
+
+fn leading_horizontal_whitespace(whitespace: &str) -> &str {
+    let end = whitespace
+        .char_indices()
+        .find(|&(_, ch)| matches!(ch, '\n' | '\r'))
+        .map_or(whitespace.len(), |(index, _)| index);
+    &whitespace[..end]
+}
+
+fn restore_block_separator_whitespace(whitespace: &str) -> String {
+    let newlines = whitespace.chars().filter(|&ch| ch == '\n').count();
+    let mut restored = whitespace.to_string();
+    for _ in newlines..2 {
+        restored.push('\n');
+    }
+    restored
 }
 
 impl MarkdownStreamState {
@@ -1300,8 +1286,7 @@ impl MarkdownStreamState {
             ends_with_definition_list,
             continuation_newlines,
             saw_events,
-            trailing_spaces,
-            trailing_newlines,
+            trailing_whitespace,
             empty_output_whitespace,
             unresolved_references,
         ) = renderer.render_stream_chunk(
@@ -1334,26 +1319,25 @@ impl MarkdownStreamState {
                     0
                 };
             }
-            if !trailing_spaces.is_empty() {
-                self.pending_spaces.push_str(&trailing_spaces);
-                self.pending_newlines = self.pending_newlines.max(trailing_newlines);
+            let leading_whitespace = leading_horizontal_whitespace(&trailing_whitespace);
+            if !leading_whitespace.is_empty() {
+                self.pending_whitespace.push_str(&trailing_whitespace);
                 self.needs_separator = true;
             }
-            if !empty_output_whitespace.is_empty() && trailing_spaces.is_empty() {
+            if !empty_output_whitespace.is_empty() && leading_whitespace.is_empty() {
                 self.pending_leading_whitespace
                     .push_str(&empty_output_whitespace);
             }
             return Some(rendered);
         }
         let deferred_leading = std::mem::take(&mut self.pending_leading_whitespace);
-        let deferred_spaces = std::mem::take(&mut self.pending_spaces);
-        let deferred_newlines = self.pending_newlines;
+        let deferred_whitespace = std::mem::take(&mut self.pending_whitespace);
         let mut prefix = String::new();
-        if self.needs_separator {
-            prefix.push_str(&deferred_spaces);
-            if !definition_continuation {
-                prefix.push_str(&"\n".repeat(deferred_newlines.max(2)));
-            } else if self.last_block_was_definition_list {
+        if self.needs_separator && !definition_continuation {
+            prefix.push_str(&restore_block_separator_whitespace(&deferred_whitespace));
+        } else {
+            prefix.push_str(leading_horizontal_whitespace(&deferred_whitespace));
+            if self.needs_separator && self.last_block_was_definition_list {
                 let rendered_newlines = rendered.bytes().take_while(|&byte| byte == b'\n').count();
                 prefix.push_str(
                     &"\n".repeat(
@@ -1362,13 +1346,10 @@ impl MarkdownStreamState {
                     ),
                 );
             }
-        } else {
-            prefix.push_str(&deferred_spaces);
         }
         prefix.push_str(&deferred_leading);
         rendered.insert_str(0, &prefix);
-        self.pending_spaces = trailing_spaces;
-        self.pending_newlines = trailing_newlines;
+        self.pending_whitespace = trailing_whitespace;
         self.needs_separator = !rendered.ends_with('\n');
         self.last_block_was_paragraph = ends_with_paragraph;
         self.last_block_was_definition_list = ends_with_definition_list;
@@ -1387,8 +1368,7 @@ impl MarkdownStreamState {
         self.deferred_len = 0;
         if self.pending.chars().all(is_markdown_whitespace) {
             self.pending.clear();
-            self.pending_spaces.clear();
-            self.pending_newlines = 0;
+            self.pending_whitespace.clear();
             self.pending_leading_whitespace.clear();
             None
         } else {
@@ -1405,7 +1385,6 @@ impl MarkdownStreamState {
                 _,
                 _,
                 _,
-                _,
             ) = renderer.render_stream_chunk(
                 &pending,
                 &mut self.nested_fences,
@@ -1417,15 +1396,14 @@ impl MarkdownStreamState {
             self.reference_definitions.push_str(&new_definitions);
 
             let deferred_leading = std::mem::take(&mut self.pending_leading_whitespace);
-            let deferred_spaces = std::mem::take(&mut self.pending_spaces);
-            let deferred_newlines = self.pending_newlines;
+            let deferred_whitespace = std::mem::take(&mut self.pending_whitespace);
             if !rendered.is_empty() {
                 let mut prefix = String::new();
-                if self.needs_separator {
-                    prefix.push_str(&deferred_spaces);
-                    if !definition_continuation {
-                        prefix.push_str(&"\n".repeat(deferred_newlines.max(2)));
-                    } else if self.last_block_was_definition_list {
+                if self.needs_separator && !definition_continuation {
+                    prefix.push_str(&restore_block_separator_whitespace(&deferred_whitespace));
+                } else {
+                    prefix.push_str(leading_horizontal_whitespace(&deferred_whitespace));
+                    if self.needs_separator && self.last_block_was_definition_list {
                         let rendered_newlines =
                             rendered.bytes().take_while(|&byte| byte == b'\n').count();
                         prefix.push_str(
@@ -1435,14 +1413,11 @@ impl MarkdownStreamState {
                             ),
                         );
                     }
-                } else {
-                    prefix.push_str(&deferred_spaces);
                 }
                 prefix.push_str(&deferred_leading);
                 rendered.insert_str(0, &prefix);
             }
             self.needs_separator = false;
-            self.pending_newlines = 0;
             if saw_events || !rendered.is_empty() {
                 self.last_block_was_paragraph = ends_with_paragraph;
                 self.last_block_was_definition_list = ends_with_definition_list;
@@ -6842,6 +6817,40 @@ mod tests {
             "- item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n",
             "2. item\n\n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n",
             "2. item\n  \n    text\npara\n   ```\n  ```\n[^note]: **ordered**\n\t```\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_two_space_line_after_footnote_comment_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[^note]: **ordered**\n  <!-- c -->\n  \n  line  \n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "ordered\n\n  \n\nline"
+        );
+        for markdown in [
+            reproducer,
+            "[^note]: **ordered**\n  <!-- c -->\n  \n  line\n",
+            "[^note]: **ordered**\n  <!-- c -->\n  \n",
+            "[^note]: **ordered**\n  \n  line\n",
+            "[^note]: **ordered**\n  \n\nline\n",
+            "[^note]: **ordered**\n\n  \n\nline\n",
+            "a\n\n  \n\nb\n",
+            "a\n\n  \nb\n",
+            "a\n  \nb\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
