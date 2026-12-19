@@ -2338,7 +2338,7 @@ fn find_stream_safe_boundary_with_term(
             || is_empty_footnote_definition(line_without_newline);
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
-        } else if at_block_start {
+        } else if at_block_start || is_footnote_definition(line_without_newline) {
             quote_paragraph_open = false;
         }
     }
@@ -6395,6 +6395,41 @@ mod tests {
             "2. item\n   ```\n    code\n   ```\n1.\n\t```\ntext\n",
             "2. item\n   ~~~\n    code\n1.\n\t~~~\ntext\n",
             "- item\n   ```\n    code\n- next\n\t```\ntext\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_empty_ordered_list_fence_after_footnote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "> quote\n[^note]: **ordered**\n1. \n   ```\n[^1]:\n---\n\ttab\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "│ quote\n\nordered\n1.\n\n╭─ code\n[^1]:\n---\n tab\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "> quote\n[^note]: **ordered**\n1. \n   ```\n[^1]:\n---\n\ttab",
+            "[^note]: **ordered**\n1. \n   ```\n[^1]:\n---\n\ttab\n",
+            "1. \n   ```\n[^1]:\n---\n\ttab\n",
+            "> quote\n1. \n   ```\n[^1]:\n---\n\ttab\n",
+            "> > quote\n[^note]: **ordered**\n1. \n   ```\n[^1]:\n---\n\ttab\n",
+            "> quote\n[^note]: **ordered**\n2. \n   ```\n[^1]:\n---\n\ttab\n",
+            "> quote\n[^note]: **ordered**\n1. \n   ~~~\n[^1]:\n---\n\ttab\n",
+            "> quote\n[^1]:\n1. \n   ```\n[^1]:\n---\n\ttab\n",
+            "> quote\n[^note]: **ordered**\n1. \n   ```\n[^1]:\n---\n\ttab\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
