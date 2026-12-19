@@ -2109,7 +2109,7 @@ fn find_stream_safe_boundary_with_term(
             // list (and ordered-list numbering) alive across a later blank
             // line.
             let lazy_continuation = deferred_boundary.is_none()
-                && paragraph_term_indent.is_some()
+                && (paragraph_term_indent.is_some() || quote_paragraph_open)
                 && !starts_non_definition_block_after_paragraph(line_without_newline);
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
@@ -6520,6 +6520,46 @@ mod tests {
             "2. item\n- \n   ~~~\n2. item\n   ```\npara\n  ```\n   ~~~\n",
             "1. item\n- \n   ~~~\n1. item\n   ```\ntext\n  ```\n   ~~~\n",
             "1. item\n- \n  ~~~\n1. item\n   ```\npara\n  ```\n  ~~~\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_list_quote_lazy_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "- [ ] task\n  > quote\ntext\n\n  ```\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• [ ] task\n\n│ quote\n│ text\n\n╭─ code\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "- [ ] task\n  > quote\ntext\n\n  ```",
+            "- [ ] task\n  > quote\ntext\n\n  ```\nAfter\n",
+            "- task\n  > quote\ntext\n\n  ```\n",
+            "- [ ] task\n  > quote\ntext\n\n  x\n",
+            "- [ ] task\n  > quote\ntext\n\n",
+            "- [ ] task\n  > quote\ntext\n\n  ```\nline\n",
+            "- [ ] task\n  > quote\ntext\n\n  > more\n",
+            "1. task\n   > quote\ntext\n\n   ```\n",
+            "  - task\n    > quote\ntext\n\n    ```\n",
+            "- task\n  > quote\nlazy\nmore\n\n  ```\n",
+            "- task\n  > > quote\ntext\n\n  ```\n",
+            "- task\n  > quote\ntext\n\n  - nested\n",
+            "- task\n  > quote\ntext\n\nplain\n",
+            "- task\n  > quote\ntext\n\n  ```\n  line\n  ```\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
