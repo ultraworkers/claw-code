@@ -1833,8 +1833,10 @@ fn find_stream_safe_boundary_with_term(
     // matching closing delimiter appears later in the document. Hold safe
     // boundaries after such an opener until a closer arrives or the stream
     // ends, so a quoted thematic break is not rendered before a later
-    // closer can turn it into a metadata delimiter.
-    let mut pending_metadata_openers: Vec<char> = Vec::new();
+    // closer can turn it into a metadata delimiter. Bound the hold like the
+    // link-reference deferral so an unclosed opener cannot buffer the rest
+    // of the stream indefinitely.
+    let mut pending_metadata_openers: Vec<(char, usize)> = Vec::new();
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let nested_fence_scan = scan_nested_fences(markdown);
@@ -1856,8 +1858,10 @@ fn find_stream_safe_boundary_with_term(
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
         pending_metadata_openers
-            .retain(|&marker| !is_metadata_block_closing(line_without_newline, marker));
-        let boundaries_blocked = !pending_metadata_openers.is_empty();
+            .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
+        let boundaries_blocked = pending_metadata_openers
+            .first()
+            .is_some_and(|&(_, start)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
         let was_after_reference_definition = after_reference_definition;
         after_reference_definition = false;
         let nested_fence_open = nested_fence_scan
@@ -2315,7 +2319,7 @@ fn find_stream_safe_boundary_with_term(
                         metadata_open = Some(marker);
                         at_block_start = false;
                     } else {
-                        pending_metadata_openers.push(marker);
+                        pending_metadata_openers.push((marker, line_start));
                     }
                     paragraph_term_indent = None;
                     quote_paragraph_open = false;
@@ -3340,6 +3344,7 @@ fn strip_ansi(input: &str) -> String {
 mod tests {
     use super::{
         find_stream_safe_boundary, strip_ansi, MarkdownStreamState, Spinner, TerminalRenderer,
+        MAX_DEFERRED_BYTES,
     };
 
     #[test]
@@ -7200,5 +7205,32 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_unclosed_quoted_metadata_opener_resumes_after_deferred_limit() {
+        let renderer = TerminalRenderer::new();
+        let mut markdown = String::from("> ---\n]]>\n____\n\n");
+        while markdown.len() <= MAX_DEFERRED_BYTES {
+            markdown.push_str("paragraph text\n\n");
+        }
+        let mut state = MarkdownStreamState::default();
+        let mut streamed = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                streamed.push_str(&rendered);
+            }
+        }
+        assert!(
+            !strip_ansi(&streamed).trim().is_empty(),
+            "unclosed quoted metadata opener must not defer output past {MAX_DEFERRED_BYTES} bytes"
+        );
+        if let Some(rendered) = state.flush(&renderer) {
+            streamed.push_str(&rendered);
+        }
+        assert_eq!(
+            strip_ansi(&streamed),
+            strip_ansi(&renderer.render_markdown(&markdown))
+        );
     }
 }
