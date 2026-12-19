@@ -1829,6 +1829,14 @@ fn find_stream_safe_boundary_with_term(
     // `at_block_start` false for lazy continuation semantics. The next line
     // can still be another definition or a block such as a metadata block.
     let mut after_reference_definition = false;
+    // Metadata block openers inside containers are only recognized when a
+    // matching closing delimiter appears later in the document. Hold safe
+    // boundaries after such an opener until a closer arrives or the stream
+    // ends, so a quoted thematic break is not rendered before a later
+    // closer can turn it into a metadata delimiter. Bound the hold like the
+    // link-reference deferral so an unclosed opener cannot buffer the rest
+    // of the stream indefinitely.
+    let mut pending_metadata_openers: Vec<(char, usize)> = Vec::new();
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let nested_fence_scan = scan_nested_fences(markdown);
@@ -1849,6 +1857,11 @@ fn find_stream_safe_boundary_with_term(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        pending_metadata_openers
+            .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
+        let boundaries_blocked = pending_metadata_openers
+            .first()
+            .is_some_and(|&(_, start)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
         let was_after_reference_definition = after_reference_definition;
         after_reference_definition = false;
         let nested_fence_open = nested_fence_scan
@@ -1949,9 +1962,11 @@ fn find_stream_safe_boundary_with_term(
                     // chunk; the current line starts a new top-level block,
                     // unless it is a sibling item in the same list so ordered
                     // list numbering must stay in the same chunk.
-                    deferred_boundary = None;
-                    if !continues_list_item && !nested_fence_blocks {
-                        last_boundary = Some(line_start);
+                    if !boundaries_blocked {
+                        deferred_boundary = None;
+                        if !continues_list_item && !nested_fence_blocks {
+                            last_boundary = Some(line_start);
+                        }
                     }
                 }
                 if nested_fence_open {
@@ -1973,7 +1988,7 @@ fn find_stream_safe_boundary_with_term(
                     } else {
                         open_fences.pop();
                         if open_fences.is_empty() {
-                            if !nested_fence_blocks {
+                            if !nested_fence_blocks && !boundaries_blocked {
                                 if list_stack.is_empty() && definition_stack.is_empty() {
                                     last_boundary = Some(line_end);
                                 } else {
@@ -2045,7 +2060,7 @@ fn find_stream_safe_boundary_with_term(
             // line indented by a full tab stop after a reference definition is
             // consumed differently by the parser, which emits a leading break
             // instead of treating it as an ordinary block boundary.
-            if !in_indented_code && line_indent < 4 && !nested_fence_blocks {
+            if !in_indented_code && line_indent < 4 && !nested_fence_blocks && !boundaries_blocked {
                 if list_stack.is_empty() && definition_stack.is_empty() {
                     last_boundary = Some(line_end);
                 } else {
@@ -2103,7 +2118,7 @@ fn find_stream_safe_boundary_with_term(
                 {
                     list_stack.pop();
                 }
-                if list_stack.is_empty() && definition_stack.is_empty() {
+                if list_stack.is_empty() && definition_stack.is_empty() && !boundaries_blocked {
                     if let Some(boundary) = deferred_boundary.take() {
                         last_boundary = Some(boundary);
                     }
@@ -2132,7 +2147,9 @@ fn find_stream_safe_boundary_with_term(
             // the container's content indent. A blank-line boundary before it
             // would reparse the code at top level (or inside fewer containers)
             // and keep the container-indent spaces as leading code content.
-            deferred_boundary = None;
+            if !boundaries_blocked {
+                deferred_boundary = None;
+            }
             paragraph_term_indent = None;
             at_block_start = false;
             continue;
@@ -2152,11 +2169,15 @@ fn find_stream_safe_boundary_with_term(
                 definition_stack.pop();
             }
             definition_stack.push(content_indent);
-            deferred_boundary = None;
+            if !boundaries_blocked {
+                deferred_boundary = None;
+            }
         } else if let Some(content_indent) = definition_stack.last().copied() {
             let indent = leading_whitespace(line_without_newline, 0).1;
             if indent >= content_indent {
-                deferred_boundary = None;
+                if !boundaries_blocked {
+                    deferred_boundary = None;
+                }
             } else if starts_non_definition_block(line_without_newline) {
                 while definition_stack
                     .last()
@@ -2165,10 +2186,12 @@ fn find_stream_safe_boundary_with_term(
                     definition_stack.pop();
                 }
                 if definition_stack.is_empty() && list_stack.is_empty() {
-                    if let Some(boundary) = deferred_boundary.take() {
-                        last_boundary = Some(boundary);
+                    if !boundaries_blocked {
+                        if let Some(boundary) = deferred_boundary.take() {
+                            last_boundary = Some(boundary);
+                        }
                     }
-                } else if !definition_stack.is_empty() {
+                } else if !definition_stack.is_empty() && !boundaries_blocked {
                     deferred_boundary = None;
                 }
                 at_block_start = true;
@@ -2213,7 +2236,9 @@ fn find_stream_safe_boundary_with_term(
             } else {
                 list_stack.push((marker_indent, content_indent, !content.trim().is_empty()));
             }
-            deferred_boundary = None;
+            if !boundaries_blocked {
+                deferred_boundary = None;
+            }
         } else if !list_stack.is_empty() {
             let indent = leading_whitespace(line_without_newline, 0).1;
             // A non-blank line that is not a new block can be a lazy
@@ -2239,13 +2264,15 @@ fn find_stream_safe_boundary_with_term(
                 }
                 if list_stack.is_empty() {
                     at_block_start = true;
-                    if definition_stack.is_empty() {
+                    if definition_stack.is_empty() && !boundaries_blocked {
                         if let Some(boundary) = deferred_boundary.take() {
                             last_boundary = Some(boundary);
                         }
                     }
                 } else {
-                    deferred_boundary = None;
+                    if !boundaries_blocked {
+                        deferred_boundary = None;
+                    }
                     for (_, content_indent, has_content) in &mut list_stack {
                         if *content_indent <= indent {
                             *has_content = true;
@@ -2258,25 +2285,45 @@ fn find_stream_safe_boundary_with_term(
         // An unquoted metadata opener after a quoted paragraph starts a new
         // block, even though the blockquote keeps `at_block_start` false for
         // possible lazy continuation lines.
-        if (at_block_start || quote_paragraph_open || was_after_reference_definition)
-            && list_stack.is_empty()
-            && definition_stack.is_empty()
-        {
-            let (_, indent) = leading_whitespace(line_without_newline, 0);
-            if indent == 0 {
-                if let Some(marker) = metadata_block_opener(line_without_newline) {
-                    let next_line = lines.get(index + 1).and_then(|next| {
-                        next.strip_suffix('\n')
-                            .map(|content| content.trim_end_matches('\r'))
+        if list_stack.is_empty() && definition_stack.is_empty() && quote_block.is_none() {
+            let (metadata_quote_depth, metadata_quote_rest) =
+                strip_blockquote_markers(line_without_newline, usize::MAX);
+            let metadata_marker = if metadata_quote_depth == 0 {
+                let (_, indent) = leading_whitespace(line_without_newline, 0);
+                (indent == 0
+                    && (at_block_start || quote_paragraph_open || was_after_reference_definition))
+                    .then(|| metadata_block_opener(line_without_newline))
+                    .flatten()
+            } else {
+                let previous_quote_depth = index
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .and_then(|line| line.strip_suffix('\n'))
+                    .map_or(0, |line| {
+                        strip_blockquote_markers(line.trim_end_matches('\r'), usize::MAX).0
                     });
-                    if next_line.is_some_and(|next| {
-                        !is_markdown_blank(next) && !is_metadata_block_closing(next, marker)
-                    }) {
+                ((at_block_start || metadata_quote_depth > previous_quote_depth)
+                    && leading_whitespace(metadata_quote_rest, 0).1 == 0)
+                    .then(|| metadata_block_opener(metadata_quote_rest))
+                    .flatten()
+            };
+            if let Some(marker) = metadata_marker {
+                let next_line = lines.get(index + 1).and_then(|next| {
+                    next.strip_suffix('\n')
+                        .map(|content| content.trim_end_matches('\r'))
+                });
+                if next_line.is_some_and(|next| {
+                    !is_markdown_blank(next) && !is_metadata_block_closing(next, marker)
+                }) {
+                    if metadata_quote_depth == 0 {
                         metadata_open = Some(marker);
                         at_block_start = false;
-                        paragraph_term_indent = None;
-                        continue;
+                    } else {
+                        pending_metadata_openers.push((marker, line_start));
                     }
+                    paragraph_term_indent = None;
+                    quote_paragraph_open = false;
+                    continue;
                 }
             }
         }
@@ -3297,6 +3344,7 @@ fn strip_ansi(input: &str) -> String {
 mod tests {
     use super::{
         find_stream_safe_boundary, strip_ansi, MarkdownStreamState, Spinner, TerminalRenderer,
+        MAX_DEFERRED_BYTES,
     };
 
     #[test]
@@ -7115,5 +7163,74 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_quoted_metadata_opener_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "> ---\n]]>\n____\n\n- [x] done\n---\n<?php\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "]]>\n\n---\n\n• [x] done\n\n---\n\n<?php"
+        );
+        for markdown in [
+            reproducer,
+            "> ---\n]]>\n____\n\n- [x] done\n---\n<?php",
+            "> ---\n]]>\n____\n\n---\n",
+            "> ---\n]]>\n____\n\n...\n",
+            "> ---\n]]>\n____\n\n+++\n",
+            "> +++\n]]>\n____\n\n+++\n",
+            "> ---  \n]]>\n____\n\n---\n",
+            "> ---\r\n]]>\r\n____\r\n\r\n---\r\n",
+            "  > ---\n]]>\n____\n\n---\n",
+            "> > ---\n]]>\n____\n\n---\n",
+            "> ---\n> x\n\n---\n",
+            "> ---\n> x\n\n...\n",
+            "> ---\n]]>\n\n...\n",
+            "text\n> ---\n]]>\n____\n\n---\n",
+            "| a | b |\n> +++\n]]>\n\n> --- \n    code\n+++\n",
+            "> ---\n]]>\n____\n\n- [x] done\n",
+            "> ---\n---\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_unclosed_quoted_metadata_opener_resumes_after_deferred_limit() {
+        let renderer = TerminalRenderer::new();
+        let mut markdown = String::from("> ---\n]]>\n____\n\n");
+        while markdown.len() <= MAX_DEFERRED_BYTES {
+            markdown.push_str("paragraph text\n\n");
+        }
+        let mut state = MarkdownStreamState::default();
+        let mut streamed = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                streamed.push_str(&rendered);
+            }
+        }
+        assert!(
+            !strip_ansi(&streamed).trim().is_empty(),
+            "unclosed quoted metadata opener must not defer output past {MAX_DEFERRED_BYTES} bytes"
+        );
+        if let Some(rendered) = state.flush(&renderer) {
+            streamed.push_str(&rendered);
+        }
+        assert_eq!(
+            strip_ansi(&streamed),
+            strip_ansi(&renderer.render_markdown(&markdown))
+        );
     }
 }
