@@ -1919,6 +1919,9 @@ fn find_stream_safe_boundary_with_term(
                 reference_definition_until = line_start + consumed;
                 continue;
             }
+            if is_empty_footnote_definition(line_without_newline) {
+                continue;
+            }
             hold_after_metadata = false;
         }
         if let Some(top) = open_fences.last().copied() {
@@ -6720,5 +6723,61 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_metadata_empty_footnote_before_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "---\n- item\n---\n[^1]:\n  \n1. \n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "- item\n1."
+        );
+        for markdown in [
+            reproducer,
+            "---\n- item\n---\n[^1]:\n  \n\n1. \n",
+            "---\n- item\n---\n[^1]:\n\n1. \n",
+            "---\n- item\n---\n[^1]: \n  \n1. \n",
+            "---\n- item\n---\n[^1]:\n  \n- item\n",
+            "---\n- item\n---\n[^1]:\n  \nfoo\n",
+            "---\n- item\n---\n[^1]:\n  \n> quote\n",
+            "---\n- item\n---\n[^1]:\n  \n# head\n",
+            "---\n- item\n---\n[^1]:\n  \n```\nx\n```\n",
+            "---\n- item\n---\n[^1]:\n  \n1. \n\nAfter\n",
+            "---\n- item\n---\n[^1]:\n  \n\nfoo\n",
+            "---\n- item\n---\n[^1]: note\n  \n1. \n",
+            "---\n- item\n---\n[^2]:\n  \n[^1]:\n  \n1. \n",
+            "---\n- item\n---\n[ref]: /url\n  \n1. \n",
+            "---\n- item\n---\n\n1. \n",
+            "---\n- item\n---\n[^1]:\n1. \n",
+            "---\r\n- item\r\n---\r\n[^1]:\r\n  \r\n1. \r\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+
+        let markdown = "---\n- item\n---\n[^1]:\n  \n1. \n\nAfter\n";
+        let mut state = MarkdownStreamState::default();
+        let mut pushed = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                pushed.push_str(&rendered);
+            }
+        }
+        assert!(
+            strip_ansi(&pushed).contains("1."),
+            "expected list item to be emitted before flush; pushed: {:?}",
+            strip_ansi(&pushed)
+        );
     }
 }
