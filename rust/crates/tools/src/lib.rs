@@ -8614,6 +8614,11 @@ mod tests {
 
     #[test]
     fn web_fetch_returns_prompt_aware_summary() {
+        // Building the HTTP client reads process proxy environment variables;
+        // serialize with tests that mutate the process environment.
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.starts_with("GET /page "));
             HttpResponse::html(
@@ -8654,6 +8659,11 @@ mod tests {
 
     #[test]
     fn web_fetch_supports_plain_text_and_rejects_invalid_url() {
+        // Building the HTTP client reads process proxy environment variables;
+        // serialize with tests that mutate the process environment.
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.starts_with("GET /plain "));
             HttpResponse::text(200, "OK", "plain text response")
