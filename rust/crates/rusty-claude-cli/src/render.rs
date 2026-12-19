@@ -1357,51 +1357,48 @@ fn apply_code_block_background(line: &str) -> String {
     format!("\u{1b}[48;5;236m{with_background}\u{1b}[0m{trailing_newline}")
 }
 
-/// Pre-process raw markdown so that fenced code blocks whose body contains
-/// fence markers of equal or greater length are wrapped with a longer fence.
-///
-/// LLMs frequently emit triple-backtick code blocks that contain triple-backtick
-/// examples.  `CommonMark` (and pulldown-cmark) treats the inner marker as the
-/// closing fence, breaking the render.  This function detects the situation and
-/// upgrades the outer fence to use enough backticks (or tildes) that the inner
-/// markers become ordinary content.
-#[allow(
-    clippy::too_many_lines,
-    clippy::items_after_statements,
-    clippy::manual_repeat_n,
-    clippy::manual_str_repeat
-)]
-fn normalize_nested_fences(markdown: &str) -> String {
-    // A fence line is either "labeled" (has an info string ⇒ always an opener)
-    // or "bare" (no info string ⇒ could be opener or closer).
-    #[derive(Debug, Clone)]
-    struct FenceLine {
-        char: char,
-        len: usize,
-        closes_fence: bool,
-        offset: usize,
-        base_indent: usize,
-    }
+// A fence line is either "labeled" (has an info string ⇒ always an opener)
+// or "bare" (no info string ⇒ could be opener or closer).
+#[derive(Debug, Clone)]
+struct FenceLine {
+    char: char,
+    len: usize,
+    closes_fence: bool,
+    offset: usize,
+    base_indent: usize,
+}
 
-    struct StackEntry {
-        line_idx: usize,
-        fence: FenceLine,
-    }
+struct StackEntry {
+    line_idx: usize,
+    fence: FenceLine,
+}
 
-    fn line_without_ending(line: &str) -> &str {
-        line.trim_end_matches('\n').trim_end_matches('\r')
-    }
+struct NestedFenceScan<'a> {
+    lines: Vec<&'a str>,
+    fence_info: Vec<Option<FenceLine>>,
+    // Paired blocks: (opener_line, closer_line) in innermost-first order.
+    pairs: Vec<(usize, usize)>,
+    // Whether the fence stack is non-empty after each line. Streamed chunks
+    // must not split while it is non-empty or a later chunk could miss a
+    // fence rewrite that one-shot normalization applies across the boundary.
+    open_after_line: Vec<bool>,
+}
 
-    fn fence_from_marker(marker: FenceMarker, offset: usize, base_indent: usize) -> FenceLine {
-        FenceLine {
-            char: marker.character,
-            len: marker.length,
-            closes_fence: marker.closes_fence,
-            offset,
-            base_indent,
-        }
-    }
+fn fence_line_without_ending(line: &str) -> &str {
+    line.trim_end_matches('\n').trim_end_matches('\r')
+}
 
+fn fence_from_marker(marker: FenceMarker, offset: usize, base_indent: usize) -> FenceLine {
+    FenceLine {
+        char: marker.character,
+        len: marker.length,
+        closes_fence: marker.closes_fence,
+        offset,
+        base_indent,
+    }
+}
+
+fn scan_nested_fences(markdown: &str) -> NestedFenceScan<'_> {
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     // Handle final line that may lack trailing newline.
     // split_inclusive already keeps the original chunks, including a
@@ -1409,14 +1406,14 @@ fn normalize_nested_fences(markdown: &str) -> String {
 
     let mut fence_info: Vec<Option<FenceLine>> = vec![None; lines.len()];
     let mut stack: Vec<StackEntry> = Vec::new();
-    // Paired blocks: (opener_line, closer_line) in innermost-first order.
     let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut open_after_line = vec![false; lines.len()];
     let mut list_stack: Vec<(usize, usize)> = Vec::new();
     let mut definition_content_indent: Option<usize> = None;
     let mut deferred = false;
 
     for (i, line) in lines.iter().enumerate() {
-        let trimmed = line_without_ending(line);
+        let trimmed = fence_line_without_ending(line);
 
         if let Some(base_indent) = stack.last().map(|top| top.fence.base_indent) {
             if let Some(marker) = parse_fence_opener_at(trimmed, base_indent) {
@@ -1437,6 +1434,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
                     });
                 }
             }
+            open_after_line[i] = !stack.is_empty();
             continue;
         }
 
@@ -1444,6 +1442,7 @@ fn normalize_nested_fences(markdown: &str) -> String {
             if !list_stack.is_empty() || definition_content_indent.is_some() {
                 deferred = true;
             }
+            open_after_line[i] = !stack.is_empty();
             continue;
         }
 
@@ -1526,7 +1525,38 @@ fn normalize_nested_fences(markdown: &str) -> String {
             });
             deferred = false;
         }
+        open_after_line[i] = !stack.is_empty();
     }
+
+    NestedFenceScan {
+        lines,
+        fence_info,
+        pairs,
+        open_after_line,
+    }
+}
+
+/// Pre-process raw markdown so that fenced code blocks whose body contains
+/// fence markers of equal or greater length are wrapped with a longer fence.
+///
+/// LLMs frequently emit triple-backtick code blocks that contain triple-backtick
+/// examples.  `CommonMark` (and pulldown-cmark) treats the inner marker as the
+/// closing fence, breaking the render.  This function detects the situation and
+/// upgrades the outer fence to use enough backticks (or tildes) that the inner
+/// markers become ordinary content.
+#[allow(
+    clippy::too_many_lines,
+    clippy::items_after_statements,
+    clippy::manual_repeat_n,
+    clippy::manual_str_repeat
+)]
+fn normalize_nested_fences(markdown: &str) -> String {
+    let NestedFenceScan {
+        lines,
+        fence_info,
+        pairs,
+        ..
+    } = scan_nested_fences(markdown);
 
     // Determine which lines need rewriting.  A pair needs rewriting when
     // its opener length <= max inner fence length.
@@ -1699,6 +1729,13 @@ fn find_stream_safe_boundary_with_term(
     let mut reference_definition_until = 0usize;
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
+    let nested_fence_scan = scan_nested_fences(markdown);
+    // A normalization fence opened inside a container or HTML block must not
+    // outlive that container: once the container ends, only fence-like lines
+    // can still extend the normalization pair; ordinary content releases the
+    // hold so a stray fence cannot stall the rest of the stream.
+    let mut nested_fence_container_ended = false;
+    let mut nested_fence_hold_released = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -1710,6 +1747,26 @@ fn find_stream_safe_boundary_with_term(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        let nested_fence_open = nested_fence_scan
+            .open_after_line
+            .get(index)
+            .copied()
+            .unwrap_or(false);
+        let nested_fence_line = nested_fence_scan
+            .fence_info
+            .get(index)
+            .is_some_and(Option::is_some);
+        if !nested_fence_open {
+            nested_fence_container_ended = false;
+            nested_fence_hold_released = false;
+        } else if nested_fence_container_ended
+            && !nested_fence_hold_released
+            && !is_markdown_blank(line_without_newline)
+            && !nested_fence_line
+        {
+            nested_fence_hold_released = true;
+        }
+        let mut nested_fence_blocks = nested_fence_open && !nested_fence_hold_released;
         if line_start < reference_definition_until {
             paragraph_term_indent = None;
             at_block_start = false;
@@ -1776,6 +1833,16 @@ fn find_stream_safe_boundary_with_term(
                         last_boundary = Some(boundary);
                     }
                 }
+                if nested_fence_open {
+                    nested_fence_container_ended = true;
+                    if !nested_fence_hold_released
+                        && !is_markdown_blank(line_without_newline)
+                        && !nested_fence_line
+                    {
+                        nested_fence_hold_released = true;
+                    }
+                    nested_fence_blocks = nested_fence_open && !nested_fence_hold_released;
+                }
                 at_block_start = true;
                 in_indented_code = false;
             } else {
@@ -1785,10 +1852,12 @@ fn find_stream_safe_boundary_with_term(
                     } else {
                         open_fences.pop();
                         if open_fences.is_empty() {
-                            if list_stack.is_empty() && definition_stack.is_empty() {
-                                last_boundary = Some(line_end);
-                            } else {
-                                deferred_boundary = Some(line_end);
+                            if !nested_fence_blocks {
+                                if list_stack.is_empty() && definition_stack.is_empty() {
+                                    last_boundary = Some(line_end);
+                                } else {
+                                    deferred_boundary = Some(line_end);
+                                }
                             }
                             at_block_start = true;
                         }
@@ -1809,6 +1878,16 @@ fn find_stream_safe_boundary_with_term(
             }
             html_block = None;
             html_block_container_indent = None;
+            if nested_fence_open {
+                nested_fence_container_ended = true;
+                if !nested_fence_hold_released
+                    && !is_markdown_blank(line_without_newline)
+                    && !nested_fence_line
+                {
+                    nested_fence_hold_released = true;
+                }
+                nested_fence_blocks = nested_fence_open && !nested_fence_hold_released;
+            }
             if container_ended {
                 at_block_start = true;
             } else if !is_markdown_blank(line_without_newline) {
@@ -1845,7 +1924,7 @@ fn find_stream_safe_boundary_with_term(
             // line indented by a full tab stop after a reference definition is
             // consumed differently by the parser, which emits a leading break
             // instead of treating it as an ordinary block boundary.
-            if !in_indented_code && line_indent < 4 {
+            if !in_indented_code && line_indent < 4 && !nested_fence_blocks {
                 if list_stack.is_empty() && definition_stack.is_empty() {
                     last_boundary = Some(line_end);
                 } else {
@@ -5939,6 +6018,77 @@ mod tests {
                     output.push_str(&rendered);
                 }
             }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_html_block_nested_fence_headers_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "</div>\n```rust\n   \n~~~\n~~~\n  ```\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "</div>\n````rust\n\n╭─ code\n╰─\n\n╭─ code\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "```rust\n   \n~~~\n~~~\n  ```\n",
+            "</div>\n```rust\n   \n~~~\n~~~\n  ```\nAfter\n",
+            "<div>\n```rust\n   \n~~~\n~~~\n  ```\n",
+            "</div>\n```rust\n   \n~~~\n~~~\n```\n",
+            "</div>\n```rust\n   \n\n~~~\n~~~\n  ```\n",
+            "</div>\n```rust\n   \n~~~~\n~~~~\n  ```\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_stray_nested_fence_in_container_does_not_stall_output() {
+        let renderer = TerminalRenderer::new();
+        // The second repro has no blank line after its final paragraph, so
+        // `Fourth.` is emitted by flush as in main; every paragraph followed by
+        // a block break must already be emitted by push.
+        for (markdown, pushed_paragraphs) in [
+            (
+                "<div>\n```\n</div>\n\nNext paragraph.\n\nThird.\n\nFourth.\n\nFifth.\n",
+                &["Next paragraph.", "Third.", "Fourth."][..],
+            ),
+            (
+                "- ```\n  x\n\nNext paragraph.\n\nThird.\n\nFourth.\n",
+                &["Next paragraph.", "Third."][..],
+            ),
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut pushed = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    pushed.push_str(&rendered);
+                }
+            }
+            let pushed_plain = strip_ansi(&pushed);
+            for paragraph in pushed_paragraphs {
+                assert!(
+                    pushed_plain.contains(paragraph),
+                    "expected {paragraph:?} to be emitted before flush for {markdown:?}; pushed: {pushed_plain:?}"
+                );
+            }
+            let mut output = pushed;
             if let Some(rendered) = state.flush(&renderer) {
                 output.push_str(&rendered);
             }
