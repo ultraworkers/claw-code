@@ -1982,6 +1982,16 @@ fn find_stream_safe_boundary_with_term(
                     }
                 }
                 at_block_start = true;
+            } else {
+                // An empty item cannot span a blank line, so the following
+                // marker starts a sibling item in the enclosing list rather
+                // than nesting inside the empty item.
+                while list_stack
+                    .last()
+                    .is_some_and(|&(_, _, has_content)| !has_content)
+                {
+                    list_stack.pop();
+                }
             }
         }
 
@@ -6268,6 +6278,40 @@ mod tests {
             "1. item\n[^1]: email@example.com\n   ```\n  ~~~\n",
             "1. item\n[^note]: **ordered**\n   ```\n  ~~~\n",
             "1. item\n[^1]:\n   ```\n  ~~~\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_empty_list_nested_item_before_fence_thematic_break_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer =
+            "- \n\n  - nested\n  ```\n***\n<table>\n[^note]: **ordered**\n- [ ] task\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• \n• nested\n\n╭─ code\n***\n<table>\n[^note]: **ordered**\n- [ ] task\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "- \n\n  - nested\n  ```\n***\n<table>\n[^note]: **ordered**\n- [ ] task",
+            "- \n\n  - nested\n  ```\n***\n",
+            "- \n\n  - nested\n  ```\n***\nAfter\n",
+            "- \n\n  - nested\n  ~~~\n***\n",
+            "- \n\n  - nested\n  ```\n```\nAfter\n",
+            "- \n  \n  - nested\n  ```\n***\n",
+            "1.\n\n  1. nested\n  ```\n***\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
