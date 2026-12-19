@@ -2284,7 +2284,7 @@ fn find_stream_safe_boundary_with_term(
             && !is_atx_heading(line_without_newline)
             && !is_thematic_break(line_without_newline)
             && !setext_underline
-            && !is_empty_footnote_definition(line_without_newline);
+            && !is_footnote_definition(line_without_newline);
         paragraph_term_indent = if line_starts_term_paragraph {
             if let Some((_, content_indent, content)) = list_item {
                 (!content.trim().is_empty()).then_some(content_indent)
@@ -2610,24 +2610,30 @@ impl HtmlBlockKind {
     }
 }
 
+/// Returns the content after a footnote definition opener (`[^label]:`).
+fn footnote_definition_content(line: &str) -> Option<&str> {
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent_bytes..];
+    let after_open = rest.strip_prefix("[^")?;
+    let (label, after_colon) = after_open.split_once("]:")?;
+    if label.is_empty() || !label.chars().any(|ch| !ch.is_whitespace()) || label.contains(']') {
+        return None;
+    }
+    Some(after_colon)
+}
+
+/// Returns whether `line` starts a footnote definition.
+fn is_footnote_definition(line: &str) -> bool {
+    footnote_definition_content(line).is_some()
+}
+
 /// Returns whether `line` is a footnote definition opener with no inline
 /// content, so the following indented lines start a new block.
 fn is_empty_footnote_definition(line: &str) -> bool {
-    let (indent_bytes, indent) = leading_whitespace(line, 0);
-    if indent > 3 {
-        return false;
-    }
-    let rest = &line[indent_bytes..];
-    let Some(after_open) = rest.strip_prefix("[^") else {
-        return false;
-    };
-    let Some((label, after_colon)) = after_open.split_once("]:") else {
-        return false;
-    };
-    if label.is_empty() || !label.chars().any(|ch| !ch.is_whitespace()) || label.contains(']') {
-        return false;
-    }
-    is_markdown_blank(after_colon)
+    footnote_definition_content(line).is_some_and(is_markdown_blank)
 }
 
 /// Returns whether `line` is a single complete HTML open or closing tag.
@@ -2818,6 +2824,7 @@ fn starts_non_definition_block_with_list_item(line: &str, list_item_starts: bool
         || rest.starts_with('>')
         || is_atx_heading(line)
         || is_thematic_break(line)
+        || is_footnote_definition(line)
         || HtmlBlockKind::opens_on(line, false).is_some()
 }
 
@@ -6223,6 +6230,44 @@ mod tests {
             "- item\n  ~~~\n1.\n",
             "+ plus\n  : more\n  \n  ~~~\n1.\n",
             "+ plus\n  : more\n</script>\n  \n  ```\n1.\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_footnote_definition_before_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1. item\n[^1]: note\n   ```\n  ~~~\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. item\n\nnote\n\n╭─ code\n~~~\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "1. item\n[^1]: note\n   ```\n  ~~~",
+            "1. item\n[^1]: note\n   ```\n  x\n",
+            "1. item\n[^1]: note\n   ````\n  ~~~\n",
+            "1. item\n[^1]: note\n   ```\n  ~~~\n\nAfter\n",
+            "1. item\n[^1]: note\n\n   ```\n  ~~~\n",
+            "1. item\n[^1]: note\n```\n  ~~~\n",
+            "1. item\n[^1]: note\n    ```\n  ~~~\n",
+            "- item\n[^1]: note\n   ```\n  ~~~\n",
+            "para\n[^1]: note\n   ```\n  ~~~\n",
+            "1. item\n[^1]: email@example.com\n   ```\n  ~~~\n",
+            "1. item\n[^note]: **ordered**\n   ```\n  ~~~\n",
+            "1. item\n[^1]:\n   ```\n  ~~~\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
