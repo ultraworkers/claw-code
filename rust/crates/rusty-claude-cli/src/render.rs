@@ -2122,6 +2122,17 @@ fn find_stream_safe_boundary_with_term(
             }
         }
 
+        // Indented code lines are literal content: do not let block
+        // constructs inside them (such as `- item`) open lists or other
+        // containers that would change the container indent and end the
+        // code block at the next blank line.
+        if indented && (in_indented_code || (at_block_start && definition_stack.is_empty())) {
+            in_indented_code = true;
+            paragraph_term_indent = None;
+            at_block_start = false;
+            continue;
+        }
+
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
                 !definition_stack.is_empty()
@@ -2309,9 +2320,6 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
-        if indented && at_block_start && definition_stack.is_empty() {
-            in_indented_code = true;
-        }
         let setext_underline = !at_block_start
             && line_indent >= container_indent
             && is_setext_underline(line_without_newline);
@@ -6918,5 +6926,38 @@ mod tests {
             "expected closed fence to be emitted before flush; pushed: {:?}",
             strip_ansi(&pushed)
         );
+    }
+
+    #[test]
+    fn streamed_indented_code_with_list_like_content_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "____\n\t```\n\t- item\n    text\n\n\ttab\n    ```\n   ~~~\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "---\n\n╭─ text\n```\n- item\ntext\n\ntab\n```\n╰─\n\n╭─ code\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "____\n\t```\n\t- item\n    text\n\n\ttab\n    ```\n   ~~~",
+            "____\n\t```\n\t- item\n    text\n\n\ttab\n    ```\n",
+            "____\n\t```\n\t- item\n    text\n\n\ttab\n",
+            "____\n\t- item\n    text\n\n\ttab\n    ```\n   ~~~\n",
+            "____\n\t1. item\n    text\n\n\ttab\n    ```\n   ~~~\n",
+            "____\n\t+ item\n    text\n\n\ttab\n    ```\n   ~~~\n",
+            "----\n\t* item\n    text\n\n\ttab\n\t~~~\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
     }
 }
