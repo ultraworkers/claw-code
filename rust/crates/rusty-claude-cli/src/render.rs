@@ -1842,7 +1842,7 @@ fn find_stream_safe_boundary_with_term(
                     // unless it is a sibling item in the same list so ordered
                     // list numbering must stay in the same chunk.
                     deferred_boundary = None;
-                    if !continues_list_item {
+                    if !continues_list_item && !nested_fence_blocks {
                         last_boundary = Some(line_start);
                     }
                 }
@@ -6430,6 +6430,38 @@ mod tests {
             "> quote\n[^note]: **ordered**\n1. \n   ~~~\n[^1]:\n---\n\ttab\n",
             "> quote\n[^1]:\n1. \n   ```\n[^1]:\n---\n\ttab\n",
             "> quote\n[^note]: **ordered**\n1. \n   ```\n[^1]:\n---\n\ttab\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_list_fence_after_paragraph_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer =
+            "para\n- [ ] task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "para\n\n• [ ] task\n\n╭─ code\n~~~\n╰─\n\nordered\n\n╭─ code\n2. item\n ````\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "para\n- [ ] task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```",
+            "para\n- [ ] task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\n\n",
+            "para\n- [ ] task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\nAfter\n",
+            "para\n- task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\n",
+            "para\n- [ ] task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
