@@ -2312,7 +2312,9 @@ fn find_stream_safe_boundary_with_term(
         if indented && at_block_start && definition_stack.is_empty() {
             in_indented_code = true;
         }
-        let setext_underline = !at_block_start && is_setext_underline(line_without_newline);
+        let setext_underline = !at_block_start
+            && line_indent >= container_indent
+            && is_setext_underline(line_without_newline);
         let (quote_depth, quote_rest) = strip_blockquote_markers(line_without_newline, usize::MAX);
         let mut in_quote_block = false;
         if let Some(block) = quote_block.take() {
@@ -6865,5 +6867,56 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_lazy_setext_underline_keeps_list_comment_indent_hidden() {
+        let renderer = TerminalRenderer::new();
+        let reproducer =
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• [x] done\n=======\ntext\ncode\n\n╭─ rust\n  <!-- c -->\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->",
+            "- item\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n",
+            "1. done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n",
+            "- [x] done\n=======\ntext\n\n  <!-- c -->\n```rust\n  <!-- c -->\n",
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n\nAfter\n",
+            "- [x] done\n=======\ntext\n    code\n\n    <!-- c -->\n~~~rust\n  <!-- c -->\n",
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n~~~\n\nAfter\n",
+            "- [x] done\r\n=======\r\ntext\r\n    code\r\n\r\n  <!-- c -->\r\n~~~rust\r\n  <!-- c -->\r\n",
+            "- item\n  ======\n\nafter\n",
+            "term\n: def\n=======\ntext\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+
+        let markdown = "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n~~~\n\nAfter\n";
+        let mut state = MarkdownStreamState::default();
+        let mut pushed = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                pushed.push_str(&rendered);
+            }
+        }
+        assert!(
+            strip_ansi(&pushed).contains("rust"),
+            "expected closed fence to be emitted before flush; pushed: {:?}",
+            strip_ansi(&pushed)
+        );
     }
 }
