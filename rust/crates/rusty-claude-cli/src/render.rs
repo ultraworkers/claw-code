@@ -2306,7 +2306,9 @@ fn find_stream_safe_boundary_with_term(
             && !is_atx_heading(line_without_newline)
             && !is_thematic_break(line_without_newline)
             && !setext_underline
-            && !is_footnote_definition(line_without_newline);
+            // A non-empty footnote definition contains paragraph text that can
+            // act as a definition-list term for a following `: definition`.
+            && !is_empty_footnote_definition(line_without_newline);
         paragraph_term_indent = if line_starts_term_paragraph {
             if let Some((_, content_indent, content)) = list_item {
                 (!content.trim().is_empty()).then_some(content_indent)
@@ -6324,6 +6326,41 @@ mod tests {
             "- \n\n  - nested\n  ```\n```\nAfter\n",
             "- \n  \n  - nested\n  ```\n***\n",
             "1.\n\n  1. nested\n  ```\n***\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_footnote_definition_indented_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[^1]: email@example.com\n  : more\n\n\ttab\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "email@example.com\nmore\n\ntab"
+        );
+        for markdown in [
+            reproducer,
+            "[^1]: email@example.com\n  : more\n\n    tab\n",
+            "[^1]: email@example.com\n  : more\n\n\ttab",
+            "[^1]: email@example.com\n  : more\n\n\ttab\n\nAfter\n",
+            "[^1]: email@example.com\n  : more\n\n\ttab\n  : more\n",
+            "[^1]: email@example.com\n  : more\n\n\tcode\n    more\n",
+            "[^1]: email@example.com\r\n  : more\r\n\r\n\ttab\r\n",
+            "Term\n  : more\n\n\ttab\n",
+            "[^1]:\n  : more\n\n\ttab\n",
+            "[^1]: email@example.com\n: more\n\n\ttab\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
