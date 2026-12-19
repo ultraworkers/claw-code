@@ -1955,7 +1955,18 @@ fn find_stream_safe_boundary_with_term(
                 list_item_content(line_without_newline).is_some_and(|(marker_indent, _, _)| {
                     list_stack
                         .last()
-                        .is_some_and(|&(top_marker, _, _)| top_marker == marker_indent)
+                        .is_some_and(|&(top_marker, top_content_indent, _)| {
+                            let container_indent = list_stack
+                                .len()
+                                .checked_sub(2)
+                                .and_then(|index| list_stack.get(index))
+                                .map_or(0, |&(_, content_indent, _)| content_indent);
+                            let same_level =
+                                (container_indent..=container_indent + 3).contains(&marker_indent);
+                            same_level
+                                || top_marker == marker_indent
+                                || marker_indent >= top_content_indent
+                        })
                 });
             if !continues_list {
                 while list_stack
@@ -6025,6 +6036,59 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_indented_list_item_after_empty_item_whitespace_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1.\n   \n   1. nested\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n2. nested"
+        );
+        for markdown in [
+            reproducer,
+            "1.\n\n   1. nested\n",
+            "1. \n   \n   1. nested\n",
+            "1.\n   \n   1. nested\nAfter\n",
+            "1.\n   \n   1. nested\n\nAfter\n",
+            "1.\n   \n   1. nested\n   \n   2. second\n",
+            "1.\n   \n   2. nested\n",
+            "1.\n   \n 1. one\n",
+            "1.\n   \n  1. near\n",
+            " 1.\n   \n1. outer\n",
+            " 1.\n   \n  1. two\n",
+            "-\n  \n - one\n",
+            "- \n  \n   - nested\n",
+            "1.\n   1. \n      \n1. outer\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+
+        let markdown = "1.\n   \n   1. nested\n\nAfter\n";
+        let mut state = MarkdownStreamState::default();
+        let mut pushed = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                pushed.push_str(&rendered);
+            }
+        }
+        assert!(
+            strip_ansi(&pushed).contains("nested"),
+            "expected nested item to be emitted before flush; pushed: {:?}",
+            strip_ansi(&pushed)
+        );
     }
 
     #[test]
