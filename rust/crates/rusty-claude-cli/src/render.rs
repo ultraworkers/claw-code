@@ -1810,6 +1810,14 @@ fn find_stream_safe_boundary_with_term(
                 // container and the fence nested inside it. Let the line fall
                 // through so a fence opener at top level is not mistaken for a
                 // closing fence.
+                let continues_list_item =
+                    list_item_content(line_without_newline).is_some_and(|(marker_indent, _, _)| {
+                        list_stack
+                            .iter()
+                            .any(|&(open_marker_indent, content_indent, _)| {
+                                content_indent > line_indent && open_marker_indent == marker_indent
+                            })
+                    });
                 while open_fences
                     .last()
                     .is_some_and(|fence| fence.base_indent > line_indent)
@@ -1830,9 +1838,13 @@ fn find_stream_safe_boundary_with_term(
                 }
                 if list_stack.is_empty() && definition_stack.is_empty() {
                     // The closed fence belongs with the previous container
-                    // chunk; the current line starts a new top-level block.
+                    // chunk; the current line starts a new top-level block,
+                    // unless it is a sibling item in the same list so ordered
+                    // list numbering must stay in the same chunk.
                     deferred_boundary = None;
-                    last_boundary = Some(line_start);
+                    if !continues_list_item {
+                        last_boundary = Some(line_start);
+                    }
                 }
                 if nested_fence_open {
                     nested_fence_container_ended = true;
@@ -6312,6 +6324,40 @@ mod tests {
             "- \n\n  - nested\n  ```\n```\nAfter\n",
             "- \n  \n  - nested\n  ```\n***\n",
             "1.\n\n  1. nested\n  ```\n***\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_ordered_list_after_container_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  > quote\n  - item\n2. item\n   ```\n    code\n1.\n\t```\ntext\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "│ quote\n\n• item\n\n2. item\n\n╭─ code\n code\n╰─\n\n3. \n\n╭─ code\n╰─\n\ntext"
+        );
+        for markdown in [
+            reproducer,
+            "  > quote\n  - item\n2. item\n   ```\n    code\n1.\n\t```\ntext",
+            "2. item\n   ```\n    code\n1.\n\t```\ntext\n",
+            "1. item\n   ```\n    code\n1.\n\t```\ntext\n",
+            "2. item\n   ```\n    code\n1. next\n\t```\ntext\n",
+            "2. item\n   ```\n    code\n\n1.\n\t```\ntext\n",
+            "2. item\n   ```\n    code\n   ```\n1.\n\t```\ntext\n",
+            "2. item\n   ~~~\n    code\n1.\n\t~~~\ntext\n",
+            "- item\n   ```\n    code\n- next\n\t```\ntext\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
