@@ -321,11 +321,12 @@ impl TerminalRenderer {
     fn render_stream_chunk(
         &self,
         markdown: &str,
+        nested_fences: &mut NestedFenceState,
         reference_definitions: &str,
         new_reference_definitions: &mut String,
         definition_continuation: bool,
     ) -> (String, bool, bool, String, usize, String, Vec<String>) {
-        let normalized = normalize_nested_fences(markdown);
+        let normalized = normalize_nested_fences_with_state(markdown, nested_fences);
         let prefixed =
             definition_continuation.then(|| format!("{STREAM_DEFINITION_TERM}\n\n{normalized}"));
         let content = prefixed.as_deref().unwrap_or(&normalized);
@@ -1112,6 +1113,7 @@ pub struct MarkdownStreamState {
     // until a complete non-blank block after this prefix arrives so a
     // definition in the following block still resolves the reference.
     deferred_len: usize,
+    nested_fences: NestedFenceState,
 }
 
 impl MarkdownStreamState {
@@ -1237,6 +1239,7 @@ impl MarkdownStreamState {
 
         let definition_continuation = self.starts_definition_continuation(&ready);
         let mut new_definitions = String::new();
+        let mut nested_fences = self.nested_fences.clone();
         let (
             mut rendered,
             ends_with_paragraph,
@@ -1247,6 +1250,7 @@ impl MarkdownStreamState {
             unresolved_references,
         ) = renderer.render_stream_chunk(
             &ready,
+            &mut nested_fences,
             &self.reference_definitions,
             &mut new_definitions,
             definition_continuation,
@@ -1258,6 +1262,7 @@ impl MarkdownStreamState {
             self.deferred_len = self.pending.len();
             return None;
         }
+        self.nested_fences = nested_fences;
         self.reference_definitions.push_str(&new_definitions);
         if rendered.is_empty() {
             // Hidden blocks (comments, empty blockquotes) still end the
@@ -1316,6 +1321,7 @@ impl MarkdownStreamState {
             let (mut rendered, ends_with_paragraph, saw_events, _, _, _, _) = renderer
                 .render_stream_chunk(
                     &pending,
+                    &mut self.nested_fences,
                     &self.reference_definitions,
                     &mut new_definitions,
                     definition_continuation,
@@ -1359,7 +1365,7 @@ fn apply_code_block_background(line: &str) -> String {
 
 // A fence line is either "labeled" (has an info string ⇒ always an opener)
 // or "bare" (no info string ⇒ could be opener or closer).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FenceLine {
     char: char,
     len: usize,
@@ -1368,20 +1374,199 @@ struct FenceLine {
     base_indent: usize,
 }
 
-struct StackEntry {
-    line_idx: usize,
-    fence: FenceLine,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FenceRewrite {
+    char: char,
+    new_len: usize,
 }
 
-struct NestedFenceScan<'a> {
-    lines: Vec<&'a str>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NestedFenceFrame {
+    fence: FenceLine,
+    line_idx: Option<usize>,
+    inner_max: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct NestedFenceState {
+    stack: Vec<NestedFenceFrame>,
+    list_stack: Vec<(usize, usize)>,
+    definition_content_indent: Option<usize>,
+    deferred: bool,
+}
+
+struct ChunkFenceScan {
     fence_info: Vec<Option<FenceLine>>,
-    // Paired blocks: (opener_line, closer_line) in innermost-first order.
-    pairs: Vec<(usize, usize)>,
+    rewrites: Vec<Option<FenceRewrite>>,
+    open_after_line: Vec<bool>,
+}
+
+struct NestedFenceScan {
+    fence_info: Vec<Option<FenceLine>>,
     // Whether the fence stack is non-empty after each line. Streamed chunks
     // must not split while it is non-empty or a later chunk could miss a
     // fence rewrite that one-shot normalization applies across the boundary.
     open_after_line: Vec<bool>,
+}
+
+impl NestedFenceState {
+    #[allow(clippy::too_many_lines)]
+    fn scan_lines(&mut self, lines: &[&str]) -> ChunkFenceScan {
+        let mut fence_info: Vec<Option<FenceLine>> = vec![None; lines.len()];
+        let mut rewrites: Vec<Option<FenceRewrite>> = vec![None; lines.len()];
+        let mut open_after_line = vec![false; lines.len()];
+
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = fence_line_without_ending(line);
+
+            if let Some(base_indent) = self.stack.last().map(|top| top.fence.base_indent) {
+                if let Some(marker) = parse_fence_opener_at(trimmed, base_indent) {
+                    let offset = leading_whitespace(trimmed, 0).0;
+                    let fl = fence_from_marker(marker, offset, base_indent);
+                    let closes_top = self.stack.last().is_some_and(|top| {
+                        fl.closes_fence && top.fence.char == fl.char && fl.len >= top.fence.len
+                    });
+                    fence_info[i] = Some(fl.clone());
+                    if closes_top {
+                        let opener = self.stack.pop().unwrap();
+                        let pair_max_len = if opener.fence.len <= opener.inner_max {
+                            let new_len = opener.inner_max + 1;
+                            rewrites[i] = Some(FenceRewrite {
+                                char: fl.char,
+                                new_len,
+                            });
+                            if let Some(opener_idx) = opener.line_idx {
+                                rewrites[opener_idx] = Some(FenceRewrite {
+                                    char: opener.fence.char,
+                                    new_len,
+                                });
+                            }
+                            new_len
+                        } else {
+                            opener.fence.len.max(fl.len)
+                        };
+                        if let Some(parent) = self.stack.last_mut() {
+                            parent.inner_max = parent.inner_max.max(pair_max_len);
+                        }
+                        self.deferred =
+                            !self.list_stack.is_empty() || self.definition_content_indent.is_some();
+                    } else {
+                        self.stack.push(NestedFenceFrame {
+                            fence: fl,
+                            line_idx: Some(i),
+                            inner_max: 0,
+                        });
+                    }
+                }
+                open_after_line[i] = !self.stack.is_empty();
+                continue;
+            }
+
+            if is_markdown_blank(trimmed) {
+                if !self.list_stack.is_empty() || self.definition_content_indent.is_some() {
+                    self.deferred = true;
+                }
+                open_after_line[i] = !self.stack.is_empty();
+                continue;
+            }
+
+            let definition_item = definition_item_content(trimmed);
+            if let Some((_, content_indent, _)) = definition_item {
+                self.definition_content_indent = Some(content_indent);
+                self.deferred = false;
+            } else if let Some(content_indent) = self.definition_content_indent {
+                let indent = leading_whitespace(trimmed, 0).1;
+                if indent >= content_indent {
+                    self.deferred = false;
+                } else if starts_non_definition_block(trimmed) {
+                    self.definition_content_indent = None;
+                }
+            }
+
+            let list_item = list_item_content(trimmed);
+            if let Some((marker_indent, content_indent, _)) = list_item {
+                while self
+                    .list_stack
+                    .last()
+                    .is_some_and(|&(_, content_indent)| content_indent > marker_indent)
+                {
+                    self.list_stack.pop();
+                }
+                if let Some(top) = self
+                    .list_stack
+                    .last_mut()
+                    .filter(|(marker, _)| *marker == marker_indent)
+                {
+                    top.1 = content_indent;
+                } else {
+                    self.list_stack.push((marker_indent, content_indent));
+                }
+                self.deferred = false;
+            } else if !self.list_stack.is_empty() {
+                let indent = leading_whitespace(trimmed, 0).1;
+                let lazy_continuation =
+                    !self.deferred && !starts_non_definition_block_after_paragraph(trimmed);
+                if !lazy_continuation {
+                    while self
+                        .list_stack
+                        .last()
+                        .is_some_and(|&(_, content)| content > indent)
+                    {
+                        self.list_stack.pop();
+                    }
+                    if self.list_stack.is_empty() {
+                        self.deferred = false;
+                    }
+                }
+            }
+
+            let opener = if let Some((_, content_indent, content)) = list_item {
+                parse_fence_opener(content).map(|marker| {
+                    let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
+                    fence_from_marker(marker, offset, content_indent)
+                })
+            } else if let Some((_, content_indent, content)) = definition_item {
+                parse_fence_opener(content).map(|marker| {
+                    let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
+                    fence_from_marker(marker, offset, content_indent)
+                })
+            } else {
+                let base_indent = self
+                    .list_stack
+                    .last()
+                    .map(|&(_, content)| content)
+                    .into_iter()
+                    .chain(self.definition_content_indent)
+                    .max()
+                    .unwrap_or(0);
+                parse_fence_opener_at(trimmed, base_indent).map(|marker| {
+                    let offset = leading_whitespace(trimmed, 0).0;
+                    fence_from_marker(marker, offset, base_indent)
+                })
+            };
+
+            if let Some(opener) = opener {
+                fence_info[i] = Some(opener.clone());
+                self.stack.push(NestedFenceFrame {
+                    fence: opener,
+                    line_idx: Some(i),
+                    inner_max: 0,
+                });
+                self.deferred = false;
+            }
+            open_after_line[i] = !self.stack.is_empty();
+        }
+
+        for frame in &mut self.stack {
+            frame.line_idx = None;
+        }
+
+        ChunkFenceScan {
+            fence_info,
+            rewrites,
+            open_after_line,
+        }
+    }
 }
 
 fn fence_line_without_ending(line: &str) -> &str {
@@ -1398,141 +1583,12 @@ fn fence_from_marker(marker: FenceMarker, offset: usize, base_indent: usize) -> 
     }
 }
 
-fn scan_nested_fences(markdown: &str) -> NestedFenceScan<'_> {
+fn scan_nested_fences(markdown: &str) -> NestedFenceScan {
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
-    // Handle final line that may lack trailing newline.
-    // split_inclusive already keeps the original chunks, including a
-    // final chunk without '\n' if the input doesn't end with one.
-
-    let mut fence_info: Vec<Option<FenceLine>> = vec![None; lines.len()];
-    let mut stack: Vec<StackEntry> = Vec::new();
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    let mut open_after_line = vec![false; lines.len()];
-    let mut list_stack: Vec<(usize, usize)> = Vec::new();
-    let mut definition_content_indent: Option<usize> = None;
-    let mut deferred = false;
-
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = fence_line_without_ending(line);
-
-        if let Some(base_indent) = stack.last().map(|top| top.fence.base_indent) {
-            if let Some(marker) = parse_fence_opener_at(trimmed, base_indent) {
-                let offset = leading_whitespace(trimmed, 0).0;
-                let fl = fence_from_marker(marker, offset, base_indent);
-                let closes_top = stack.last().is_some_and(|top| {
-                    fl.closes_fence && top.fence.char == fl.char && fl.len >= top.fence.len
-                });
-                fence_info[i] = Some(fl.clone());
-                if closes_top {
-                    let opener = stack.pop().unwrap();
-                    pairs.push((opener.line_idx, i));
-                    deferred = !list_stack.is_empty() || definition_content_indent.is_some();
-                } else {
-                    stack.push(StackEntry {
-                        line_idx: i,
-                        fence: fl,
-                    });
-                }
-            }
-            open_after_line[i] = !stack.is_empty();
-            continue;
-        }
-
-        if is_markdown_blank(trimmed) {
-            if !list_stack.is_empty() || definition_content_indent.is_some() {
-                deferred = true;
-            }
-            open_after_line[i] = !stack.is_empty();
-            continue;
-        }
-
-        let definition_item = definition_item_content(trimmed);
-        if let Some((_, content_indent, _)) = definition_item {
-            definition_content_indent = Some(content_indent);
-            deferred = false;
-        } else if let Some(content_indent) = definition_content_indent {
-            let indent = leading_whitespace(trimmed, 0).1;
-            if indent >= content_indent {
-                deferred = false;
-            } else if starts_non_definition_block(trimmed) {
-                definition_content_indent = None;
-            }
-        }
-
-        let list_item = list_item_content(trimmed);
-        if let Some((marker_indent, content_indent, _)) = list_item {
-            while list_stack
-                .last()
-                .is_some_and(|&(_, content_indent)| content_indent > marker_indent)
-            {
-                list_stack.pop();
-            }
-            if let Some(top) = list_stack
-                .last_mut()
-                .filter(|(marker, _)| *marker == marker_indent)
-            {
-                top.1 = content_indent;
-            } else {
-                list_stack.push((marker_indent, content_indent));
-            }
-            deferred = false;
-        } else if !list_stack.is_empty() {
-            let indent = leading_whitespace(trimmed, 0).1;
-            let lazy_continuation =
-                !deferred && !starts_non_definition_block_after_paragraph(trimmed);
-            if !lazy_continuation {
-                while list_stack
-                    .last()
-                    .is_some_and(|&(_, content)| content > indent)
-                {
-                    list_stack.pop();
-                }
-                if list_stack.is_empty() {
-                    deferred = false;
-                }
-            }
-        }
-
-        let opener = if let Some((_, content_indent, content)) = list_item {
-            parse_fence_opener(content).map(|marker| {
-                let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
-                fence_from_marker(marker, offset, content_indent)
-            })
-        } else if let Some((_, content_indent, content)) = definition_item {
-            parse_fence_opener(content).map(|marker| {
-                let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
-                fence_from_marker(marker, offset, content_indent)
-            })
-        } else {
-            let base_indent = list_stack
-                .last()
-                .map(|&(_, content)| content)
-                .into_iter()
-                .chain(definition_content_indent)
-                .max()
-                .unwrap_or(0);
-            parse_fence_opener_at(trimmed, base_indent).map(|marker| {
-                let offset = leading_whitespace(trimmed, 0).0;
-                fence_from_marker(marker, offset, base_indent)
-            })
-        };
-
-        if let Some(opener) = opener {
-            fence_info[i] = Some(opener.clone());
-            stack.push(StackEntry {
-                line_idx: i,
-                fence: opener,
-            });
-            deferred = false;
-        }
-        open_after_line[i] = !stack.is_empty();
-    }
-
+    let scan = NestedFenceState::default().scan_lines(&lines);
     NestedFenceScan {
-        lines,
-        fence_info,
-        pairs,
-        open_after_line,
+        fence_info: scan.fence_info,
+        open_after_line: scan.open_after_line,
     }
 }
 
@@ -1550,61 +1606,21 @@ fn scan_nested_fences(markdown: &str) -> NestedFenceScan<'_> {
     clippy::manual_repeat_n,
     clippy::manual_str_repeat
 )]
-fn normalize_nested_fences(markdown: &str) -> String {
-    let NestedFenceScan {
-        lines,
+fn normalize_nested_fences_with_state(markdown: &str, state: &mut NestedFenceState) -> String {
+    let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
+    let ChunkFenceScan {
         fence_info,
-        pairs,
+        rewrites,
         ..
-    } = scan_nested_fences(markdown);
+    } = state.scan_lines(&lines);
 
-    // Determine which lines need rewriting.  A pair needs rewriting when
-    // its opener length <= max inner fence length.
-    struct Rewrite {
-        char: char,
-        new_len: usize,
-    }
-    let mut rewrites: std::collections::HashMap<usize, Rewrite> = std::collections::HashMap::new();
-
-    for (opener_idx, closer_idx) in &pairs {
-        let opener_fl = fence_info[*opener_idx].as_ref().unwrap();
-        // Pairs close inner-first, so nested fence upgrades are already recorded.
-        let inner_max = ((*opener_idx + 1)..*closer_idx)
-            .filter_map(|idx| {
-                fence_info[idx]
-                    .as_ref()
-                    .map(|f| rewrites.get(&idx).map_or(f.len, |rw| rw.new_len))
-            })
-            .max()
-            .unwrap_or(0);
-        if opener_fl.len <= inner_max {
-            let new_len = inner_max + 1;
-            rewrites.insert(
-                *opener_idx,
-                Rewrite {
-                    char: opener_fl.char,
-                    new_len,
-                },
-            );
-            let closer_fl = fence_info[*closer_idx].as_ref().unwrap();
-            rewrites.insert(
-                *closer_idx,
-                Rewrite {
-                    char: closer_fl.char,
-                    new_len,
-                },
-            );
-        }
-    }
-
-    if rewrites.is_empty() {
+    if rewrites.iter().all(Option::is_none) {
         return markdown.to_string();
     }
 
-    // Rebuild.
     let mut out = String::with_capacity(markdown.len() + rewrites.len() * 4);
     for (i, line) in lines.iter().enumerate() {
-        if let Some(rw) = rewrites.get(&i) {
+        if let Some(rw) = rewrites[i] {
             let fence_str: String = std::iter::repeat(rw.char).take(rw.new_len).collect();
             // Recover the original prefix, info string, and trailing newline.
             let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
@@ -1621,6 +1637,10 @@ fn normalize_nested_fences(markdown: &str) -> String {
         }
     }
     out
+}
+
+fn normalize_nested_fences(markdown: &str) -> String {
+    normalize_nested_fences_with_state(markdown, &mut NestedFenceState::default())
 }
 
 /// Returns the metadata block delimiter (`-` or `+`) when `line` is a
@@ -6462,6 +6482,44 @@ mod tests {
             "para\n- [ ] task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\nAfter\n",
             "para\n- task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\n",
             "para\n- [ ] task\n\t```\n   ~~~\n[^note]: **ordered**\n   ~~~\n2. item\n\t```\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_container_fence_nested_rewrite_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1. item\n- \n   ~~~\n1. item\n   ```\npara\n  ```\n   ~~~\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. item\n\n• \n\n╭─ code\n╰─\n\n1. item\n\n╭─ code\n╰─\n\npara\n\n╭─ code\n ~~~~\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "1. item\n- \n   ~~~\n1. item\n   ```\npara\n  ```\n   ~~~",
+            "1. item\n- \n   ~~~\n1. item\n   ```\npara\n  ```\n   ~~~\nAfter\n",
+            "1. item\n- \n   ~~~\n1. item\n   ```\npara\n  ```\n   ~~~\n\nAfter\n",
+            "1. item\n- \n   ~~~\n1. item\n   ```\npara\n\n  ```\n   ~~~\n",
+            "1. item\n- \n   ~~~\n2. item\n   ```\npara\n  ```\n   ~~~\n",
+            "1. item\n- \n   ~~~\n1. next\n   ```\npara\n  ```\n   ~~~\n",
+            "1. item\n- x\n   ~~~\n1. item\n   ```\npara\n  ```\n   ~~~\n",
+            "1. item\n* \n   ~~~\n1. item\n   ```\npara\n  ```\n   ~~~\n",
+            "1. item\n- \n   ```\n1. item\n   ~~~\npara\n  ~~~\n   ```\n",
+            "2. item\n- \n   ~~~\n2. item\n   ```\npara\n  ```\n   ~~~\n",
+            "1. item\n- \n   ~~~\n1. item\n   ```\ntext\n  ```\n   ~~~\n",
+            "1. item\n- \n  ~~~\n1. item\n   ```\npara\n  ```\n  ~~~\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
