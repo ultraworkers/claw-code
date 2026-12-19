@@ -2222,7 +2222,10 @@ fn find_stream_safe_boundary_with_term(
             // line.
             let lazy_continuation = deferred_boundary.is_none()
                 && (paragraph_term_indent.is_some() || quote_paragraph_open)
-                && !starts_non_definition_block_after_paragraph(line_without_newline);
+                && !starts_non_definition_block_after_paragraph_at(
+                    line_without_newline,
+                    container_indent,
+                );
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
                     top.2 = true;
@@ -2307,7 +2310,9 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
-        if let Some(kind) = HtmlBlockKind::opens_on(line_without_newline, at_block_start) {
+        if let Some(kind) =
+            HtmlBlockKind::opens_on_at(line_without_newline, at_block_start, container_indent)
+        {
             in_indented_code = false;
             quote_paragraph_open = false;
             if kind.closes_on(line_without_newline) {
@@ -2328,7 +2333,7 @@ fn find_stream_safe_boundary_with_term(
 
         let setext_underline = !at_block_start
             && line_indent >= container_indent
-            && is_setext_underline(line_without_newline);
+            && is_setext_underline_at(line_without_newline, container_indent);
         let (quote_depth, quote_rest) = strip_blockquote_markers(line_without_newline, usize::MAX);
         let mut in_quote_block = false;
         if let Some(block) = quote_block.take() {
@@ -2435,8 +2440,8 @@ fn find_stream_safe_boundary_with_term(
             && !in_quote_table
             && !top_level_table
             && !in_indented_code
-            && !is_atx_heading(line_without_newline)
-            && !is_thematic_break(line_without_newline)
+            && !is_atx_heading_at(line_without_newline, container_indent)
+            && !is_thematic_break_at(line_without_newline, container_indent)
             && !setext_underline
             // A non-empty footnote definition contains paragraph text that can
             // act as a definition-list term for a following `: definition`.
@@ -2464,8 +2469,8 @@ fn find_stream_safe_boundary_with_term(
             || in_quote_table
             || top_level_table
             || (quote_depth > 0 && !blockquote_line_continues_paragraph(line_without_newline))
-            || is_atx_heading(line_without_newline)
-            || is_thematic_break(line_without_newline)
+            || is_atx_heading_at(line_without_newline, container_indent)
+            || is_thematic_break_at(line_without_newline, container_indent)
             || setext_underline
             || is_empty_footnote_definition(line_without_newline);
         if quote_depth > 0 {
@@ -2623,8 +2628,17 @@ enum HtmlBlockKind {
 
 impl HtmlBlockKind {
     fn opens_on(line: &str, at_block_start: bool) -> Option<Self> {
+        Self::opens_on_at(line, at_block_start, 0)
+    }
+
+    fn opens_on_at(line: &str, at_block_start: bool, base_indent: usize) -> Option<Self> {
         let indent = line.chars().take_while(|c| *c == ' ').count();
-        if indent > 3 {
+        let relative_indent = if indent >= base_indent {
+            indent - base_indent
+        } else {
+            indent
+        };
+        if relative_indent > 3 {
             return None;
         }
         let rest = &line[indent..];
@@ -2956,35 +2970,59 @@ fn definition_item_content_indent(line: &str) -> Option<(usize, usize)> {
 
 /// Returns whether `line` starts a block that ends an open definition list.
 fn starts_non_definition_block(line: &str) -> bool {
-    starts_non_definition_block_with_list_item(line, list_item_content_indent(line).is_some())
+    starts_non_definition_block_with_list_item_at(line, list_item_content_indent(line).is_some(), 0)
 }
 
 /// Variant of [`starts_non_definition_block`] for an open paragraph, where a
 /// list item must satisfy `CommonMark`'s paragraph-interruption rules.
 fn starts_non_definition_block_after_paragraph(line: &str) -> bool {
-    starts_non_definition_block_with_list_item(line, list_item_interrupts_paragraph(line))
+    starts_non_definition_block_after_paragraph_at(line, 0)
 }
 
-fn starts_non_definition_block_with_list_item(line: &str, list_item_starts: bool) -> bool {
+fn starts_non_definition_block_after_paragraph_at(line: &str, base_indent: usize) -> bool {
+    starts_non_definition_block_with_list_item_at(
+        line,
+        list_item_interrupts_paragraph(line),
+        base_indent,
+    )
+}
+
+fn relative_leading_whitespace(line: &str, base_indent: usize) -> Option<(usize, usize)> {
     let (indent_bytes, indent) = leading_whitespace(line, 0);
-    if indent > 3 {
+    let relative_indent = if indent >= base_indent {
+        indent - base_indent
+    } else {
+        indent
+    };
+    (relative_indent <= 3).then_some((indent_bytes, relative_indent))
+}
+
+fn starts_non_definition_block_with_list_item_at(
+    line: &str,
+    list_item_starts: bool,
+    base_indent: usize,
+) -> bool {
+    let Some((indent_bytes, _)) = relative_leading_whitespace(line, base_indent) else {
         return false;
-    }
+    };
     let rest = &line[indent_bytes..];
     list_item_starts
-        || parse_fence_opener(line).is_some()
+        || parse_fence_opener_at(line, base_indent).is_some()
         || rest.starts_with('>')
-        || is_atx_heading(line)
-        || is_thematic_break(line)
+        || is_atx_heading_at(line, base_indent)
+        || is_thematic_break_at(line, base_indent)
         || is_footnote_definition(line)
-        || HtmlBlockKind::opens_on(line, false).is_some()
+        || HtmlBlockKind::opens_on_at(line, false, base_indent).is_some()
 }
 
 fn is_atx_heading(line: &str) -> bool {
-    let (indent_bytes, indent) = leading_whitespace(line, 0);
-    if indent > 3 {
+    is_atx_heading_at(line, 0)
+}
+
+fn is_atx_heading_at(line: &str, base_indent: usize) -> bool {
+    let Some((indent_bytes, _)) = relative_leading_whitespace(line, base_indent) else {
         return false;
-    }
+    };
     let rest = &line[indent_bytes..];
     let heading_hashes = rest.bytes().take_while(|byte| *byte == b'#').count();
     (1..=6).contains(&heading_hashes)
@@ -3041,10 +3079,13 @@ fn is_only_blank_thematic_break_fence_or_quote_blocks(content: &str) -> bool {
 }
 
 fn is_thematic_break(line: &str) -> bool {
-    let (indent_bytes, indent) = leading_whitespace(line, 0);
-    if indent > 3 {
+    is_thematic_break_at(line, 0)
+}
+
+fn is_thematic_break_at(line: &str, base_indent: usize) -> bool {
+    let Some((indent_bytes, _)) = relative_leading_whitespace(line, base_indent) else {
         return false;
-    }
+    };
     let mut marker = None;
     let mut count = 0usize;
     for ch in line[indent_bytes..].chars() {
@@ -3061,10 +3102,13 @@ fn is_thematic_break(line: &str) -> bool {
 }
 
 fn is_setext_underline(line: &str) -> bool {
-    let (indent_bytes, indent) = leading_whitespace(line, 0);
-    if indent > 3 {
+    is_setext_underline_at(line, 0)
+}
+
+fn is_setext_underline_at(line: &str, base_indent: usize) -> bool {
+    let Some((indent_bytes, _)) = relative_leading_whitespace(line, base_indent) else {
         return false;
-    }
+    };
     let rest = line[indent_bytes..].trim_end_matches([' ', '\t']);
     let Some(marker) = rest.chars().next() else {
         return false;
@@ -7022,6 +7066,41 @@ mod tests {
             "- task\n\n      code\n\nAfter\n",
             "- a\n  - b\n\n      code\n~~~\n  - [x] done\n",
             "[^1]:\n\n      code\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_fence_after_container_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1.\n    ~~~\n1) item\n    ---\n| a | b |\n   ```\n=======\n~~~rust\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n\n╭─ code\n╰─\n\n1. \n\nitem\n\n| a | b |\n\n╭─ code\n=======\n~~~rust\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "1.\n    ~~~\n1) item\n    ---\n| a | b |\n   ```\n=======\n~~~rust",
+            "1.\n    ~~~\n1) item\n    ---\n| a | b |\n   ```\n=======\n~~~rust\nAfter\n",
+            "1.\n    ~~~\n1) item\n   ---\n| a | b |\n   ```\n=======\n~~~rust\n",
+            "1.\n    ~~~\n1) item\n     ---\n| a | b |\n   ```\n=======\n~~~rust\n",
+            "1.\n    ~~~\n1) item\n    ===\n| a | b |\n   ```\n=======\n~~~rust\n",
+            "1.\n    ~~~\n- item\n    ---\n| a | b |\n   ```\n=======\n~~~rust\n",
+            "1.\n    ~~~\n1) item\n    ***\n| a | b |\n   ```\n=======\n~~~rust\n",
+            "1.\n    ~~~\n1) item\n    # Heading\n| a | b |\n   ```\n=======\n~~~rust\n",
+            "1.\n    ~~~\n1) item\n    ---\n| a | b |\n  ```\n=======\n~~~rust\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
