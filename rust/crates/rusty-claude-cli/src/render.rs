@@ -2307,8 +2307,8 @@ fn find_stream_safe_boundary_with_term(
         // block, even though the blockquote keeps `at_block_start` false for
         // possible lazy continuation lines.
         if list_stack.is_empty() && definition_stack.is_empty() && quote_block.is_none() {
-            let (metadata_quote_depth, metadata_quote_rest) =
-                strip_blockquote_markers(line_without_newline, usize::MAX);
+            let (metadata_quote_depth, metadata_quote_rest, metadata_quote_column) =
+                strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
             let metadata_marker = if metadata_quote_depth == 0 {
                 let (_, indent) = leading_whitespace(line_without_newline, 0);
                 (indent == 0
@@ -2324,7 +2324,7 @@ fn find_stream_safe_boundary_with_term(
                         strip_blockquote_markers(line.trim_end_matches('\r'), usize::MAX).0
                     });
                 ((at_block_start || metadata_quote_depth > previous_quote_depth)
-                    && leading_whitespace(metadata_quote_rest, 0).1 == 0)
+                    && leading_whitespace(metadata_quote_rest, metadata_quote_column).1 == 0)
                     .then(|| metadata_block_opener(metadata_quote_rest))
                     .flatten()
             };
@@ -2402,16 +2402,18 @@ fn find_stream_safe_boundary_with_term(
         let setext_underline = !at_block_start
             && line_indent >= container_indent
             && is_setext_underline_at(line_without_newline, container_indent);
-        let (quote_depth, quote_rest) = strip_blockquote_markers(line_without_newline, usize::MAX);
+        let (quote_depth, quote_rest, quote_column) =
+            strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
         let mut in_quote_block = false;
         if let Some(block) = quote_block.take() {
             let depth = block.depth();
             if quote_depth >= depth {
-                let (_, rest_at_depth) = strip_blockquote_markers(line_without_newline, depth);
+                let (_, rest_at_depth, rest_column) =
+                    strip_blockquote_markers_with_column(line_without_newline, depth);
                 in_quote_block = true;
                 let closed = match block {
                     QuoteBlockState::Fence { opener, .. } => {
-                        line_closes_fence(rest_at_depth, opener)
+                        line_closes_fence_from(rest_at_depth, opener, rest_column)
                     }
                     QuoteBlockState::Html { kind, .. } => kind.closes_on(rest_at_depth),
                 };
@@ -2421,13 +2423,19 @@ fn find_stream_safe_boundary_with_term(
             }
         }
         if !in_quote_block && quote_depth > 0 {
-            if let Some(opener) = parse_fence_opener(quote_rest) {
+            let (quote_indent_bytes, quote_indent) = leading_whitespace(quote_rest, quote_column);
+            let quote_content = if quote_indent <= 3 {
+                &quote_rest[quote_indent_bytes..]
+            } else {
+                quote_rest
+            };
+            if let Some(opener) = parse_fence_opener_at_from(quote_rest, 0, quote_column) {
                 quote_block = Some(QuoteBlockState::Fence {
                     opener,
                     depth: quote_depth,
                 });
                 in_quote_block = true;
-            } else if let Some(kind) = HtmlBlockKind::opens_on(quote_rest, at_block_start) {
+            } else if let Some(kind) = HtmlBlockKind::opens_on(quote_content, at_block_start) {
                 in_quote_block = true;
                 if !kind.closes_on(quote_rest) {
                     quote_block = Some(QuoteBlockState::Html {
@@ -2554,22 +2562,41 @@ fn find_stream_safe_boundary_with_term(
 /// Strips up to `max_depth` leading blockquote markers and returns the number
 /// of markers stripped along with the remaining content.
 fn strip_blockquote_markers(line: &str, max_depth: usize) -> (usize, &str) {
+    let (depth, rest, _) = strip_blockquote_markers_with_column(line, max_depth);
+    (depth, rest)
+}
+
+/// Variant of [`strip_blockquote_markers`] that also returns the column at
+/// which the remaining content starts. Tabs after a marker are measured from
+/// that column, so `> \t``` ` keeps the two-column indentation left after the
+/// optional marker space instead of being treated as a four-column indent.
+fn strip_blockquote_markers_with_column(line: &str, max_depth: usize) -> (usize, &str, usize) {
     let mut rest = line;
     let mut depth = 0;
+    let mut column = 0usize;
     while depth < max_depth {
-        let (indent_bytes, indent) = leading_whitespace(rest, 0);
-        if indent <= 3 && rest[indent_bytes..].starts_with('>') {
-            let after = &rest[indent_bytes + 1..];
-            rest = after
-                .strip_prefix(' ')
-                .or_else(|| after.strip_prefix('\t'))
-                .unwrap_or(after);
-            depth += 1;
-        } else {
+        let (indent_bytes, indent) = leading_whitespace(rest, column);
+        if indent > 3 || !rest[indent_bytes..].starts_with('>') {
             break;
         }
+        let after = &rest[indent_bytes + 1..];
+        let after_marker_column = column + indent + 1;
+        if let Some(after_space) = after.strip_prefix(' ') {
+            rest = after_space;
+            column = after_marker_column + 1;
+        } else if after.starts_with('\t') {
+            // The tab expands across the optional marker space. Keep the tab
+            // byte in `rest` and measure any remaining columns from just
+            // after the consumed space.
+            rest = after;
+            column = after_marker_column + 1;
+        } else {
+            rest = after;
+            column = after_marker_column;
+        }
+        depth += 1;
     }
-    (depth, rest)
+    (depth, rest, column)
 }
 
 /// Returns the cell count when `line` is a GFM table delimiter row such as
@@ -2656,18 +2683,20 @@ fn table_header_cell_count(line: &str) -> Option<usize> {
 /// Returns whether a blockquote line ends in paragraph content, so an
 /// unquoted following line can be a lazy continuation rather than a new block.
 fn blockquote_line_continues_paragraph(line: &str) -> bool {
-    let (depth, rest) = strip_blockquote_markers(line, usize::MAX);
+    let (depth, rest, column) = strip_blockquote_markers_with_column(line, usize::MAX);
     if depth == 0 {
         return false;
     }
-    if is_markdown_blank(rest) || leading_whitespace(rest, 0).1 >= 4 {
+    let (indent_bytes, indent) = leading_whitespace(rest, column);
+    if is_markdown_blank(rest) || indent >= 4 {
         return false;
     }
-    !(is_atx_heading(rest)
-        || is_thematic_break(rest)
-        || is_setext_underline(rest)
-        || parse_fence_opener(rest).is_some()
-        || HtmlBlockKind::opens_on(rest, true).is_some())
+    let content = &rest[indent_bytes..];
+    !(is_atx_heading(content)
+        || is_thematic_break(content)
+        || is_setext_underline(content)
+        || parse_fence_opener(content).is_some()
+        || HtmlBlockKind::opens_on(content, true).is_some())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3291,7 +3320,15 @@ fn parse_fence_opener(line: &str) -> Option<FenceMarker> {
 }
 
 fn parse_fence_opener_at(line: &str, base_indent: usize) -> Option<FenceMarker> {
-    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    parse_fence_opener_at_from(line, base_indent, 0)
+}
+
+fn parse_fence_opener_at_from(
+    line: &str,
+    base_indent: usize,
+    start_column: usize,
+) -> Option<FenceMarker> {
+    let (indent_bytes, indent) = leading_whitespace(line, start_column);
     if indent < base_indent || indent - base_indent > 3 {
         return None;
     }
@@ -3319,7 +3356,11 @@ fn parse_fence_opener_at(line: &str, base_indent: usize) -> Option<FenceMarker> 
 }
 
 fn line_closes_fence(line: &str, opener: FenceMarker) -> bool {
-    parse_fence_opener_at(line, opener.base_indent).is_some_and(|fence| {
+    line_closes_fence_from(line, opener, 0)
+}
+
+fn line_closes_fence_from(line: &str, opener: FenceMarker, start_column: usize) -> bool {
+    parse_fence_opener_at_from(line, opener.base_indent, start_column).is_some_and(|fence| {
         fence.character == opener.character && fence.length >= opener.length && fence.closes_fence
     })
 }
@@ -7329,6 +7370,39 @@ mod tests {
             "> quote\n  : more\n=======\n+ plus\n",
             "> quote\n: more\n\t```\n=======\n",
             "> first\n> second\n  : more\n\t```\n=======\n+ plus\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_quoted_tab_fence_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "\t~~~\n> \t```\n  > : z\n    : def\n  \n\t>\n[ref]: /url\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "╭─ text\n~~~\n╰─\n\n│ ╭─ code\n│ : z\n│ ╰─\n\n╭─ text\n: def\n\n>\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "\t~~~\n> \t```\n  > : z\n    : def\n  \n\t>\n",
+            "\t~~~\n> \t```\n  > : z\n    : def\n  \n\t>\n[ref]: /url\n\nAfter\n",
+            "\t~~~\n>\t```\n  > : z\n    : def\n  \n\t>\n[ref]: /url\n",
+            "\t~~~\n> \t~~~\n  > : z\n    : def\n  \n\t>\n[ref]: /url\n",
+            "\t~~~\n> \t```\n  > : z\n    : def\n\n\t>\n[ref]: /url\n",
+            "\t~~~\n> \t```\n  > : z\n    : def\n  \n\t>\n[ref]: /url",
+            "\t~~~\n> \t```\n  > : z\n    : def\n  \n\t>\n[ref]: /url\r\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
