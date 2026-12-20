@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.190] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now treats tab-indented HTML block openers inside a list item as block starts, so inline HTML after an ordered list item with an empty blockquote and whitespace lines streams identically to one-shot rendering (#3842)
+
 ## [0.1.189] - 2026-12-20
 
 ### Fixed
