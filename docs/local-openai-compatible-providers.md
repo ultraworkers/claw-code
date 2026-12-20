@@ -636,6 +636,32 @@ OPENAI_API_KEY="${ATMOROUTER_API_KEY:?Set ATMOROUTER_API_KEY first}" \
 
 Claw removes `local/` before sending the request, so the slash-separated ID (`zai/glm-5.4`) goes out unchanged over the OpenAI-compatible transport while still targeting the remote hosted API. Keep the `local/` prefix when switching to another catalog ID (for example `local/ds/deepseek-v4-pro` or `local/grok/grok-4.7`). `zai/glm-5.4` advertises `max_output_tokens: 131072` in the catalog, above Claw's 64,000 `max_tokens` default; check the catalog's output limit before selecting another model. See the [AtmoRouter quickstart](https://atmorouter.dev/docs/quickstart) and [pricing](https://atmorouter.dev/pricing) for setup and billing details.
 
+## Xindu
+
+[Xindu](https://xindu.xyz) provides an OpenAI-compatible gateway at `https://xindu.xyz/v1`. `GET /v1/models` is key-scoped and returns the models enabled for your key alongside non-chat media or embedding entries; with `XINDU_API_KEY` set, filter for chat-capable IDs without running inference:
+
+```bash
+printf 'Authorization: Bearer %s\n' "${XINDU_API_KEY:?Set XINDU_API_KEY first}" |
+  curl -fsS --max-time 30 -H @- https://xindu.xyz/v1/models |
+  jq -r '.data[]
+    | select(
+        ((.supported_endpoint_types // []) | length == 0)
+        or ((.supported_endpoint_types // []) | any(. == "openai" or . == "chat" or . == "chat-completions" or . == "openai-response"))
+      )
+    | .id
+    | select(test("(^|/)(text-embedding|embedding|bge-|rerank|whisper|tts-|gpt-image|dall-e|flux|sdxl|stable-diffusion|midjourney|mj-|suno|sora|veo|kling|runway|luma|pika|seedance|wan2|hunyuan-video|vidu|cogvideo)"; "i") | not)'
+```
+
+For a live, billable prompt, pass `OPENAI_BASE_URL` and `OPENAI_API_KEY` for a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://xindu.xyz/v1" \
+OPENAI_API_KEY="${XINDU_API_KEY:?Set XINDU_API_KEY first}" \
+  claw --model "local/gpt-5.4-mini" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Claw removes `local/` before sending the request over `/chat/completions`, so exact catalog IDs (including `claude-*`, `grok-*`, `qwen-*`, `kimi-*`, or `vendor/model`) stay on `https://xindu.xyz/v1` rather than routing to native Anthropic, xAI, or DashScope endpoints. Claw asks for up to 64,000 output tokens by default on these routes (or 32,000 when the ID contains `opus`); replace `gpt-5.4-mini` after `local/` with a chat model ID returned for your key, and check [Xindu docs](https://xindu.xyz/docs) for key setup and per-model limits.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
