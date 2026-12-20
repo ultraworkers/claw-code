@@ -2171,6 +2171,11 @@ fn find_stream_safe_boundary_with_term(
             footnote_open = true;
         }
 
+        let container_block_start = at_block_start
+            || was_after_reference_definition
+            || list_stack
+                .last()
+                .is_some_and(|&(_, _, has_content)| !has_content);
         let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
@@ -2311,17 +2316,30 @@ fn find_stream_safe_boundary_with_term(
 
         // An unquoted metadata opener after a quoted paragraph starts a new
         // block, even though the blockquote keeps `at_block_start` false for
-        // possible lazy continuation lines.
-        if list_stack.is_empty() && definition_stack.is_empty() && quote_block.is_none() {
+        // possible lazy continuation lines. Metadata openers inside container
+        // blocks (such as list items) are only recognized by pulldown-cmark
+        // when a later raw closing delimiter exists, so hold boundaries until
+        // that delimiter arrives instead of splitting before it.
+        if quote_block.is_none() {
             let (metadata_quote_depth, metadata_quote_rest, metadata_quote_column) =
                 strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
+            let in_container = !list_stack.is_empty() || !definition_stack.is_empty();
             let metadata_marker = if metadata_quote_depth == 0 {
-                let (_, indent) = leading_whitespace(line_without_newline, 0);
-                (indent == 0
-                    && (at_block_start || quote_paragraph_open || was_after_reference_definition))
-                    .then(|| metadata_block_opener(line_without_newline))
-                    .flatten()
-            } else {
+                if in_container {
+                    let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
+                    (indent == container_indent && container_block_start)
+                        .then(|| metadata_block_opener(&line_without_newline[indent_bytes..]))
+                        .flatten()
+                } else {
+                    let (_, indent) = leading_whitespace(line_without_newline, 0);
+                    (indent == 0
+                        && (at_block_start
+                            || quote_paragraph_open
+                            || was_after_reference_definition))
+                        .then(|| metadata_block_opener(line_without_newline))
+                        .flatten()
+                }
+            } else if !in_container {
                 let previous_quote_depth = index
                     .checked_sub(1)
                     .and_then(|previous| lines.get(previous))
@@ -2333,6 +2351,8 @@ fn find_stream_safe_boundary_with_term(
                     && leading_whitespace(metadata_quote_rest, metadata_quote_column).1 == 0)
                     .then(|| metadata_block_opener(metadata_quote_rest))
                     .flatten()
+            } else {
+                None
             };
             if let Some(marker) = metadata_marker {
                 let next_line = lines.get(index + 1).and_then(|next| {
@@ -2342,7 +2362,7 @@ fn find_stream_safe_boundary_with_term(
                 if next_line.is_some_and(|next| {
                     !is_markdown_blank(next) && !is_metadata_block_closing(next, marker)
                 }) {
-                    if metadata_quote_depth == 0 {
+                    if metadata_quote_depth == 0 && !in_container {
                         metadata_open = Some(marker);
                         at_block_start = false;
                     } else {
@@ -7446,6 +7466,44 @@ mod tests {
             "> \t```\n> ```\n---\n- \n  \n---\n",
             "> \t```\nrelative/path\n> ```\n---\n- \n  \n...\n",
             "> \t```\nrelative/path\n> ```\n---\n- \n  \n---\n> quote\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_metadata_block_inside_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "- \n  ---\n    - nested\n  - item\n- [ ] task\n  \n---\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "•   - nested\n- item\n• [ ] task\n\n---"
+        );
+        for markdown in [
+            reproducer,
+            "- \n  ---\n    - nested\n  - item\n- [ ] task\n  \n---",
+            "- \n  ---\n    - nested\n  - item\n- [ ] task\n  \n...\n",
+            "- \n  +++\n    - nested\n  - item\n- [ ] task\n  \n+++\n",
+            "- \r\n  ---\r\n    - nested\r\n  - item\r\n- [ ] task\r\n  \r\n---\r\n",
+            "- \n  ---\n    - nested\n  - item\n- [ ] task\n  \n---\nAfter\n",
+            "- \n  ---\n    - nested\n  - item\n- [ ] task\n  \n---\nAfter\n\nLater\n",
+            "- item\n\n  ---\n  key: value\n  \n---\nAfter\n",
+            "  - \n    ---\n      - nested\n    - item\n  - [ ] task\n    \n---\n",
+            "1. \n   ---\n     - nested\n   - item\n2. [ ] task\n   \n---\n",
+            "- \n  ---\n  key: value\n  \n---\nAfter\n",
+            ": \n  ---\n  key: value\n  \n---\nAfter\n",
+            "- \n  ---  \n    - nested\n  - item\n- [ ] task\n  \n---  \n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
