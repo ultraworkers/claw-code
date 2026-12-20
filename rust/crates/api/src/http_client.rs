@@ -134,6 +134,7 @@ pub fn build_http_client_or_default() -> reqwest::Client {
     build_http_client_with_opts(&ProxyConfig::from_env(), &TimeoutConfig::from_env())
         .unwrap_or_else(|_| {
             reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .user_agent("clawd-rust-tools/0.1")
                 .build()
                 .expect("default client with user_agent should always succeed")
@@ -158,6 +159,7 @@ pub fn build_http_client_with_opts(
 ) -> Result<reqwest::Client, ApiError> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent("clawd-rust-tools/0.1")
         .connect_timeout(timeout.connect_timeout)
         .timeout(timeout.request_timeout);
