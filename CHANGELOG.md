@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.187] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now keeps an indented code block intact after empty nested list items before a tab-indented table line; streaming now matches one-shot rendering (#3836)
+
 ## [0.1.186] - 2026-12-20
 
 ### Fixed
