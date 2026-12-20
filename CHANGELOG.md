@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.173] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now treats a fence opener dedented below an active list container as a top-level block start, so following blockquotes and lists render the same as one-shot output (#3808)
+
 ## [0.1.172] - 2026-12-20
 
 ### Fixed
