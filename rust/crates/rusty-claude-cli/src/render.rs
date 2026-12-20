@@ -2043,9 +2043,12 @@ fn find_stream_safe_boundary_with_term(
         }
 
         if top_level_table {
-            if is_markdown_blank(line_without_newline)
-                || starts_non_definition_block(line_without_newline)
-            {
+            // Table body rows strip all leading whitespace before checking
+            // for paragraph interrupts, so indented code and other indented
+            // block openers end the table instead of becoming rows.
+            let (indent_bytes, _) = leading_whitespace(line_without_newline, 0);
+            let table_content = &line_without_newline[indent_bytes..];
+            if is_markdown_blank(table_content) || starts_non_definition_block(table_content) {
                 top_level_table = false;
             } else {
                 // Table rows are literal table content until a blank line or
@@ -7504,6 +7507,44 @@ mod tests {
             "- \n  ---\n  key: value\n  \n---\nAfter\n",
             ": \n  ---\n  key: value\n  \n---\nAfter\n",
             "- \n  ---  \n    - nested\n  - item\n- [ ] task\n  \n---  \n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_table_followed_by_indented_code_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "| a | b |\n|---|---|\n    ---\n  \n    - nested\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "│ a │ b │\n│───┼───│\n\n╭─ text\n---\n\n- nested\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "| a | b |\n|---|---|\n    ---\n  \n    - nested",
+            "| a | b |\r\n|---|---|\r\n    ---\r\n  \r\n    - nested\r\n",
+            "| a | b |\n|---|---|\n    ---\n    - nested\n",
+            "| a | b |\n|---|---|\n    ---\n  \n    - nested\n\nAfter\n",
+            "| a | b |\n|---|---|\n    ---\n  \n    - nested\n1. item\n",
+            "| a |\n|---|\n    - nested\n  \n    - more\n",
+            "| a |\n|---|\n    # heading\n\n    code\n",
+            "| a |\n|---|\n    > quote\n\n    code\n",
+            "| a |\n|---|\n        ---\n\n    code\n",
+            "| a |\n|---|\n\t- nested\n\n    code\n",
+            "| a |\n|---|\n    row\n    row2\n",
+            "| a |\n|---|\n    +++\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
