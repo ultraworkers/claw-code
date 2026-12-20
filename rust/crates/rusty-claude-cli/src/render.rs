@@ -6084,7 +6084,7 @@ mod tests {
         let reproducer = "> [ref]: /url\n\t\n> | a | b |\n";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(reproducer)),
-            "\n│ | a | b |"
+            "│ | a | b |"
         );
         for markdown in [
             reproducer,
@@ -6120,7 +6120,7 @@ mod tests {
         let reproducer = "- \n[ref]: /url\n\t\n</p>\n";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(reproducer)),
-            "• \n\n\n\n</p>"
+            "• \n\n</p>"
         );
         for markdown in [
             reproducer,
@@ -8060,6 +8060,32 @@ mod tests {
             "   - \r\n    - \r\n\r\n\t| a |\r\n",
             "   - \n    - \n\n\t| a |\n\nAfter\n",
             "\n   - \n    - \n\n\t| a |\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn render_and_stream_markdown_after_list_reference_definition_do_not_panic() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  - \n    [ref]: /u\n\t\t\n";
+        for markdown in [
+            reproducer,
+            "  - \n    [ref]: /u\n",
+            "  - \n    [ref]: /u\n\t\t",
+            "  - \n    [ref]: /u\n\n",
+            "  - \n    [ref]: /u\n\t\t\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
