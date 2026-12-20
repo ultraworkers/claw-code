@@ -1851,6 +1851,7 @@ fn find_stream_safe_boundary_with_term(
     let mut nested_fence_container_ended = false;
     let mut nested_fence_hold_released = false;
     let mut quote_open_depth = 0usize;
+    let mut last_line_blank = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -1862,6 +1863,8 @@ fn find_stream_safe_boundary_with_term(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        let preceded_by_blank = last_line_blank;
+        last_line_blank = false;
         pending_metadata_openers
             .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
         let boundaries_blocked = pending_metadata_openers
@@ -2088,6 +2091,7 @@ fn find_stream_safe_boundary_with_term(
                     deferred_boundary = Some(line_end);
                 }
             }
+            last_line_blank = true;
             at_block_start = true;
             continue;
         }
@@ -2303,6 +2307,7 @@ fn find_stream_safe_boundary_with_term(
             // list (and ordered-list numbering) alive across a later blank
             // line.
             let lazy_continuation = deferred_boundary.is_none()
+                && !preceded_by_blank
                 && (paragraph_term_indent.is_some() || quote_paragraph_open)
                 && !starts_non_definition_block_after_paragraph_at(
                     line_without_newline,
@@ -7946,6 +7951,36 @@ mod tests {
             "   - \n\t> >\n\n\t> quote\n",
             "   - \n\t> >\n\n  not code\n",
             "   - \n\t> >\n\n\n\t~~~\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_fence_after_ordered_list_whitespace_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1. item\n  \t\n|---|---|\n    ~~~\n-->\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. item\n\n|---|---|\n~~~\n-->"
+        );
+        for markdown in [
+            reproducer,
+            "1. item\n  \t\n|---|---|\n    ~~~\n-->",
+            "1. item\r\n  \t\r\n|---|---|\r\n    ~~~\r\n-->\r\n",
+            "1. item\n  \t\n|---|---|\n    ~~~\n-->\n\nAfter\n",
+            "1. item\n  \t\n|---|---|\n    ~~~\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
