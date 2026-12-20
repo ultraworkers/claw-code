@@ -2664,7 +2664,10 @@ fn find_stream_safe_boundary_with_term(
             && !is_empty_footnote_definition(line_without_newline);
         paragraph_term_indent = if line_starts_term_paragraph {
             if let Some((_, content_indent, content)) = list_item {
-                (!content.trim().is_empty()).then_some(content_indent)
+                // A list item whose content is only blockquote markers has no
+                // paragraph that a following line can lazily continue.
+                let (_, rest) = strip_blockquote_markers(content, usize::MAX);
+                (!is_markdown_blank(rest)).then_some(content_indent)
             } else {
                 Some(
                     list_stack
@@ -2691,8 +2694,12 @@ fn find_stream_safe_boundary_with_term(
             || is_empty_footnote_definition(line_without_newline)
             // An empty list item has no paragraph to continue, so the next
             // line starts a new block inside the item (for example indented
-            // code relative to the item's content indent).
-            || list_item.is_some_and(|(_, _, content)| content.trim().is_empty());
+            // code relative to the item's content indent). The same applies
+            // to an item containing only an empty blockquote.
+            || list_item.is_some_and(|(_, _, content)| {
+                let (_, rest) = strip_blockquote_markers(content, usize::MAX);
+                is_markdown_blank(rest)
+            });
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
             quote_open_depth = quote_depth;
@@ -8060,6 +8067,35 @@ mod tests {
             "   - \r\n    - \r\n\r\n\t| a |\r\n",
             "   - \n    - \n\n\t| a |\n\nAfter\n",
             "\n   - \n    - \n\n\t| a |\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_blank_line_after_ordered_quote_and_tab_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1. >\n</pre>\n    - \n\t```\n+++\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n\n</pre>\n    - \n\t```\n+++"
+        );
+        for markdown in [
+            reproducer,
+            "1. >\n</pre>\n    - \n\t```\n+++",
+            "1. >\r\n</pre>\r\n    - \r\n\t```\r\n+++\r\n",
+            "1. >\n</pre>\n    - \n\t```\n+++\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
