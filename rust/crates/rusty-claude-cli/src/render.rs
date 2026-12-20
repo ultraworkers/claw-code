@@ -3053,8 +3053,17 @@ fn starts_non_definition_block_with_list_item_at(
         return false;
     };
     let rest = &line[indent_bytes..];
+    // A line dedented below the active container starts at top level, so a
+    // fence opener there is measured from column 0 rather than rejected for
+    // being less indented than the container.
+    let (_, line_indent) = leading_whitespace(line, 0);
+    let fence_base_indent = if line_indent < base_indent {
+        0
+    } else {
+        base_indent
+    };
     list_item_starts
-        || parse_fence_opener_at(line, base_indent).is_some()
+        || parse_fence_opener_at(line, fence_base_indent).is_some()
         || rest.starts_with('>')
         || is_atx_heading_at(line, base_indent)
         || is_thematic_break_at(line, base_indent)
@@ -7191,6 +7200,41 @@ mod tests {
             "| a | b |\n> +++\n]]>\n\n> --- \n    code\n+++\n",
             "> ---\n]]>\n____\n\n- [x] done\n",
             "> ---\n---\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_dedented_fence_after_indented_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  - [ ] task\n~~~rust\n    | a |\n\t~~~\n  ~~~\n> - item\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• [ ] task\n\n╭─ rust\n    | a |\n\t~~~\n╰─\n\n│ • item"
+        );
+        for markdown in [
+            reproducer,
+            "  - [ ] task\n~~~rust\n    | a |\n\t~~~\n  ~~~\n> - item",
+            "  - [ ] task\n~~~rust\n    | a |\n\t~~~\n  ~~~\n",
+            "  - [ ] task\n~~~rust\n    | a |\n\t~~~\n  ~~~\n> - item\nAfter\n",
+            "  - [ ] task\n```rust\n    | a |\n\t```\n  ```\n> - item\n",
+            "  - [ ] task\n~~~\n    | a |\n\t~~~\n  ~~~\n> - item\n",
+            "  - task\n~~~rust\n    | a |\n\t~~~\n  ~~~\n> - item\n",
+            "- [ ] task\n~~~rust\n    | a |\n\t~~~\n  ~~~\n> - item\n",
+            "  - [ ] task\n# Heading\n> - item\n",
+            "  - [ ] task\n> quote\n> - item\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
