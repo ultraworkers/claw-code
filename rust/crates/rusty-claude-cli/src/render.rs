@@ -2262,7 +2262,24 @@ fn find_stream_safe_boundary_with_term(
 
         let open_list_content_indent = list_stack.last().map(|&(_, content, _)| content);
         let list_item = list_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
-            !indented
+            // A marker that closes a deeper list item is measured against the
+            // surviving container. If it is indented four columns past that
+            // container, the parser treats it as indented code instead of a
+            // new list item.
+            let surviving_list_indent = list_stack
+                .iter()
+                .rev()
+                .map(|&(_, content_indent, _)| content_indent)
+                .find(|&content_indent| content_indent <= *marker_indent)
+                .unwrap_or(0);
+            let surviving_definition_indent = definition_stack
+                .last()
+                .copied()
+                .filter(|&content_indent| content_indent <= *marker_indent)
+                .unwrap_or(0);
+            let surviving_container_indent = surviving_list_indent.max(surviving_definition_indent);
+            *marker_indent < surviving_container_indent.saturating_add(4)
+                && !indented
                 && (at_block_start
                     || list_item_interrupts_paragraph(line_without_newline)
                     || (quote_paragraph_open && !line_in_quote)
@@ -8013,6 +8030,36 @@ mod tests {
             "  - \n\t    code\n</pre>\n<?xml\n",
             "  - \n\t    code\n</div>\n~~~\n~~~\n<?xml\n",
             "  - \n\t    code\n</pre>\n~~~text\n- item\n# heading\n~~~\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_empty_nested_list_items_before_tab_table_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "   - \n    - \n\n\t| a |\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• \n\n╭─ text\n- \n\n| a |\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "   - \n    - \n\n\t| a |",
+            "   - \r\n    - \r\n\r\n\t| a |\r\n",
+            "   - \n    - \n\n\t| a |\n\nAfter\n",
+            "\n   - \n    - \n\n\t| a |\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
