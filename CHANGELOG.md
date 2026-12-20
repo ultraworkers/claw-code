@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.180] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now checks table-interrupt conditions against whitespace-stripped line content, so indented code or other indented block openers after a table end the table and render the same as one-shot output (#3822)
+
 ## [0.1.179] - 2026-12-20
 
 ### Fixed
