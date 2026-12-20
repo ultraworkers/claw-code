@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.186] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown no longer inserts a stray blank line before content that interrupts a code fence inside an ordered list item followed by a whitespace-only line; streaming now matches one-shot rendering (#3834)
+
 ## [0.1.185] - 2026-12-20
 
 ### Fixed
