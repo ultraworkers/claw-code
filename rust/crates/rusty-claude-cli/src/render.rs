@@ -2700,12 +2700,7 @@ fn find_stream_safe_boundary_with_term(
                 // (such as an empty list item), so a dedented line ends the
                 // container instead of lazily continuing it.
                 let (_, rest) = strip_blockquote_markers(content, usize::MAX);
-                let starts_block = starts_non_definition_block_with_list_item_at(
-                    rest,
-                    list_item_content(rest).is_some(),
-                    0,
-                );
-                (!is_markdown_blank(rest) && !starts_block).then_some(content_indent)
+                list_item_paragraph_term_indent(rest, content_indent)
             } else {
                 let content_indent = list_stack
                     .last()
@@ -3416,6 +3411,21 @@ fn relative_leading_whitespace(line: &str, base_indent: usize) -> Option<(usize,
         indent
     };
     (relative_indent <= 3).then_some((indent_bytes, relative_indent))
+}
+
+/// Returns the content indent of a paragraph that a list item's content
+/// leaves open for lazy continuation, descending through nested list items.
+fn list_item_paragraph_term_indent(content: &str, base_indent: usize) -> Option<usize> {
+    if is_markdown_blank(content) {
+        return None;
+    }
+    if let Some((_, nested_content_indent, nested_content)) = list_item_content(content) {
+        return list_item_paragraph_term_indent(
+            nested_content,
+            base_indent + nested_content_indent,
+        );
+    }
+    (!starts_non_definition_block_with_list_item_at(content, false, 0)).then_some(base_indent)
 }
 
 fn starts_non_definition_block_with_list_item_at(
@@ -8289,6 +8299,25 @@ mod tests {
             strip_ansi(&output),
             strip_ansi(&renderer.render_markdown(markdown))
         );
+    }
+
+    #[test]
+    fn streamed_tab_dashes_after_ordered_nested_list_whitespace_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. - x\nrelative/path\n   \n\t---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(expected, "1. \n  \u{2022} x\nrelative/path\n---");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
     }
 
     #[test]
