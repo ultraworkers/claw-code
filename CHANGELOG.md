@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.183] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now handles a deferred empty-list-item boundary before computing the container indent, so a dedented indented code block or metadata block after an empty list item is measured at the surviving container level and rendering matches one-shot output (#3828)
+
 ## [0.1.182] - 2026-12-20
 
 ### Fixed
