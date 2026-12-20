@@ -2171,11 +2171,13 @@ fn find_stream_safe_boundary_with_term(
             footnote_open = true;
         }
 
+        let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
-                !definition_stack.is_empty()
-                    || paragraph_term_indent
-                        .is_some_and(|term_indent| *marker_indent >= term_indent)
+                !(quote_paragraph_open && !line_in_quote)
+                    && (!definition_stack.is_empty()
+                        || paragraph_term_indent
+                            .is_some_and(|term_indent| *marker_indent >= term_indent))
             });
         if let Some((marker_indent, content_indent, _)) = definition_item {
             while definition_stack
@@ -2216,7 +2218,6 @@ fn find_stream_safe_boundary_with_term(
             }
         }
 
-        let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
         let open_list_content_indent = list_stack.last().map(|&(_, content, _)| content);
         let list_item = list_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
             !indented
@@ -7294,6 +7295,40 @@ mod tests {
             "[^1]:\n2. item\n  \n  : more\n  \n  : more\r\n",
             "2. item\n  \n  : more\n  \n  : more\n```rust\n",
             "[^1]: note\n2. item\n  \n  : more\n  \n  : more\n```rust\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_quoted_definition_indented_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "> quote\n\t- item\n    text\n  : more\n\t```\n=======\n+ plus\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "│ quote\n│ - item\n│ text\n│ : more\n│ ```\n│ =======\n\n• plus"
+        );
+        for markdown in [
+            reproducer,
+            "> quote\n  : more\n\t```\n=======\n+ plus\n",
+            "> quote\n: more\n\t```\n=======\n+ plus\n",
+            "> quote\n\t- item\n    text\n  : more\n\t```\n=======\n+ plus",
+            "> quote\n\t- item\n    text\n  : more\n\t```\n=======\n+ plus\n\nAfter\n",
+            "> quote\r\n\t- item\r\n    text\r\n  : more\r\n\t```\r\n=======\r\n+ plus\r\n",
+            "> quote\n  : more\n=======\n+ plus\n",
+            "> quote\n: more\n\t```\n=======\n",
+            "> first\n> second\n  : more\n\t```\n=======\n+ plus\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
