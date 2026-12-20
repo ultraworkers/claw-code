@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.188] - 2026-12-20
+
+### Fixed
+
+- Updated the Markdown parser dependency to 0.13.6 so rendering no longer panics on inputs such as a list containing a reference definition followed by a blank tab line; also removes stray blank lines around reference definitions inside lists and blockquotes (#3838)
+
 ## [0.1.187] - 2026-12-20
 
 ### Fixed
