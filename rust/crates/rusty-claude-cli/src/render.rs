@@ -2695,16 +2695,29 @@ fn find_stream_safe_boundary_with_term(
         paragraph_term_indent = if line_starts_term_paragraph {
             if let Some((_, content_indent, content)) = list_item {
                 // A list item whose content is only blockquote markers has no
-                // paragraph that a following line can lazily continue.
+                // paragraph that a following line can lazily continue, and
+                // neither does one whose quoted content starts a nested block
+                // (such as an empty list item), so a dedented line ends the
+                // container instead of lazily continuing it.
                 let (_, rest) = strip_blockquote_markers(content, usize::MAX);
-                (!is_markdown_blank(rest)).then_some(content_indent)
+                let starts_block = starts_non_definition_block_with_list_item_at(
+                    rest,
+                    list_item_content(rest).is_some(),
+                    0,
+                );
+                (!is_markdown_blank(rest) && !starts_block).then_some(content_indent)
             } else {
-                Some(
-                    list_stack
-                        .last()
-                        .map(|&(_, content, _)| content)
-                        .unwrap_or(0),
-                )
+                let content_indent = list_stack
+                    .last()
+                    .map(|&(_, content, _)| content)
+                    .unwrap_or(0);
+                // A line indented four columns past the container that does not
+                // continue an open paragraph starts an indented code block
+                // instead, so a following dedented line ends the container
+                // rather than lazily continuing a paragraph inside it.
+                let continues_paragraph = paragraph_term_indent.is_some();
+                (continues_paragraph || line_indent < content_indent.saturating_add(4))
+                    .then_some(content_indent)
             }
         } else if let Some((_, content_indent, content)) = definition_item {
             // The content of a definition item is paragraph text, so a
@@ -8275,6 +8288,31 @@ mod tests {
         assert_eq!(
             strip_ansi(&output),
             strip_ansi(&renderer.render_markdown(markdown))
+        );
+    }
+
+    #[test]
+    fn streamed_table_row_after_fence_after_ordered_quote_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. > - \n\t\t- x\na\n    ```x\n| a |\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            "1. \n\u{2502}   \u{2022} \n\n\u{256d}\u{2500} text\n - x\n\u{2570}\u{2500}\n\na\n```x\n| a |"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(
+            strip_ansi(&output),
+            strip_ansi(&renderer.render_markdown(markdown)),
+            "streamed output must match one-shot rendering for {markdown:?}"
         );
     }
 }
