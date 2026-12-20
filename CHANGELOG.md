@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.195] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now finds the open paragraph through nested list items when deciding lazy continuation, so a tab-indented separator after an ordered nested list and whitespace line renders as plain text, matching one-shot rendering (#3852)
+
 ## [0.1.194] - 2026-12-20
 
 ### Fixed
