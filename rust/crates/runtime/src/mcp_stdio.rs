@@ -19,16 +19,18 @@ use crate::mcp_lifecycle_hardened::{
 };
 
 // Initialization includes Python cold start. Parallel fixture launches can
-// exceed 200ms on Windows ARM, triggering a retry that looks like a failure
-// to reuse the server (#837). Keep intentional hang tests faster than production.
+// exceed short budgets on Windows runners, triggering a retry that looks like
+// a failure to reuse the server (#837). Keep intentional hang tests faster
+// than production.
 #[cfg(test)]
-const MCP_INITIALIZE_TIMEOUT_MS: u64 = 1_000;
+const MCP_INITIALIZE_TIMEOUT_MS: u64 = 5_000;
 #[cfg(not(test))]
 const MCP_INITIALIZE_TIMEOUT_MS: u64 = 10_000;
 
-// Listing tools runs after the child is ready.
+// Listing tools runs after the child is ready, but parallel test load can still
+// delay a fixture response.
 #[cfg(test)]
-const MCP_LIST_TOOLS_TIMEOUT_MS: u64 = 300;
+const MCP_LIST_TOOLS_TIMEOUT_MS: u64 = 5_000;
 #[cfg(not(test))]
 const MCP_LIST_TOOLS_TIMEOUT_MS: u64 = 30_000;
 
