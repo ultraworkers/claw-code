@@ -935,18 +935,13 @@ fn grep_search_impl(
         .build()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
-    let glob_filter = input
-        .glob
-        .as_deref()
-        .map(Pattern::new)
-        .transpose()
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    let glob_filter = input.glob.as_deref().map(compile_glob_filter).transpose()?;
     let exclusions = input
         .glob_exclude
         .iter()
-        .map(|pattern| Pattern::new(pattern))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        .map(|pattern| compile_glob_filter(pattern))
+        .collect::<io::Result<Vec<_>>>()?
+        .concat();
     let file_type = input.file_type.as_deref();
     let output_mode = input
         .output_mode
@@ -966,7 +961,7 @@ fn grep_search_impl(
             if matches_optional_filters(
                 &file_path,
                 base_path,
-                glob_filter.as_ref(),
+                glob_filter.as_deref(),
                 &exclusions,
                 file_type,
             ) && (base_paths.len() == 1 || seen.insert(file_path.clone()))
@@ -1202,10 +1197,21 @@ fn collect_search_files(base_path: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// Compiles one `glob` or `glob_exclude` filter of `grep_search`. The `glob`
+/// crate has no brace expansion, so `*.{ts,tsx}` becomes one pattern per
+/// alternative, as in `glob_search`.
+fn compile_glob_filter(pattern: &str) -> io::Result<Vec<Pattern>> {
+    expand_braces(pattern)
+        .iter()
+        .map(|pattern| Pattern::new(pattern))
+        .collect::<Result<_, _>>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+}
+
 fn matches_optional_filters(
     path: &Path,
     base_path: &Path,
-    glob_filter: Option<&Pattern>,
+    glob_filter: Option<&[Pattern]>,
     exclusions: &[Pattern],
     file_type: Option<&str>,
 ) -> bool {
@@ -1226,7 +1232,9 @@ fn matches_optional_filters(
             .is_ok_and(|relative| glob_filter.matches_path(relative));
         glob_filter.matches(&path_string) || glob_filter.matches_path(path) || relative_match
     };
-    if glob_filter.is_some_and(|pattern| !matches(pattern)) || exclusions.iter().any(matches) {
+    if glob_filter.is_some_and(|patterns| !patterns.iter().any(matches))
+        || exclusions.iter().any(matches)
+    {
         return false;
     }
 
@@ -2035,6 +2043,41 @@ mod tests {
 
         // Basename filters keep working.
         assert_eq!(grep("*.rs", vec![]).len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grep_glob_filters_expand_braces() {
+        let dir = temp_path("grep-brace-glob");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        for name in ["src/a.ts", "src/b.tsx", "src/c.rs", "d.ts"] {
+            std::fs::write(dir.join(name), "needle").unwrap();
+        }
+        let grep = |glob: Option<&str>, glob_exclude: &[&str]| {
+            let input: GrepSearchInput = serde_json::from_value(serde_json::json!({
+                "pattern": "needle",
+                "path": dir.to_string_lossy(),
+                "glob": glob,
+                "glob_exclude": glob_exclude,
+            }))
+            .expect("input should parse");
+            let mut names = grep_search(&input)
+                .expect("grep should succeed")
+                .filenames
+                .iter()
+                .map(|file| Path::new(file).file_name().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+
+        assert_eq!(grep(Some("*.{ts,tsx}"), &[]), ["a.ts", "b.tsx", "d.ts"]);
+        assert_eq!(
+            grep(Some("src/*.{ts,{tsx,rs}}"), &["*.{rs,md}"]),
+            ["a.ts", "b.tsx"]
+        );
+        assert_eq!(grep(None, &["*.{ts,tsx}"]), ["c.rs"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
