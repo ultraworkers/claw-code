@@ -2513,9 +2513,24 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
-        if let Some(kind) =
-            HtmlBlockKind::opens_on_at(line_without_newline, at_block_start, container_indent)
-        {
+        let html_opener = if let Some((_, content_indent, content)) = list_item {
+            HtmlBlockKind::opens_on(content, true).map(|kind| (kind, Some(content_indent)))
+        } else if let Some((_, content_indent, content)) = definition_item {
+            HtmlBlockKind::opens_on(content, true).map(|kind| (kind, Some(content_indent)))
+        } else {
+            HtmlBlockKind::opens_on_at(line_without_newline, at_block_start, container_indent).map(
+                |kind| {
+                    let container_indent = list_stack
+                        .iter()
+                        .map(|&(_, content, _)| content)
+                        .chain(definition_stack.last().copied())
+                        .filter(|&content| line_indent >= content)
+                        .max();
+                    (kind, container_indent)
+                },
+            )
+        };
+        if let Some((kind, opener_container_indent)) = html_opener {
             in_indented_code = false;
             quote_paragraph_open = false;
             quote_open_depth = if quote_depth > 0 { quote_depth } else { 0 };
@@ -2523,12 +2538,7 @@ fn find_stream_safe_boundary_with_term(
                 at_block_start = true;
             } else {
                 html_block = Some(kind);
-                html_block_container_indent = list_stack
-                    .iter()
-                    .map(|&(_, content, _)| content)
-                    .chain(definition_stack.last().copied())
-                    .filter(|&content| line_indent >= content)
-                    .max();
+                html_block_container_indent = opener_container_indent;
                 at_block_start = false;
             }
             paragraph_term_indent = None;
@@ -8120,6 +8130,35 @@ mod tests {
             "  - \n    [ref]: /u\n\t\t",
             "  - \n    [ref]: /u\n\n",
             "  - \n    [ref]: /u\n\t\t\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_fence_after_html_comment_and_indented_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1. <!--\n</pre>\n~~~text\n  ~~~\n    ***\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n\n<!--\n\n</pre>\n~~~text\n  ~~~\n    ***"
+        );
+        for markdown in [
+            reproducer,
+            "1. <!--\n</pre>\n~~~text\n  ~~~\n    ***",
+            "1. <!--\r\n</pre>\r\n~~~text\r\n  ~~~\r\n    ***\r\n",
+            "1. <!--\n</pre>\n~~~text\n  ~~~\n    ***\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
