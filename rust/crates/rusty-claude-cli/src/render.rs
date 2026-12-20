@@ -2518,17 +2518,24 @@ fn find_stream_safe_boundary_with_term(
         } else if let Some((_, content_indent, content)) = definition_item {
             HtmlBlockKind::opens_on(content, true).map(|kind| (kind, Some(content_indent)))
         } else {
-            HtmlBlockKind::opens_on_at(line_without_newline, at_block_start, container_indent).map(
-                |kind| {
-                    let container_indent = list_stack
-                        .iter()
-                        .map(|&(_, content, _)| content)
-                        .chain(definition_stack.last().copied())
-                        .filter(|&content| line_indent >= content)
-                        .max();
-                    (kind, container_indent)
-                },
+            // A line dedented below the innermost open item belongs to the
+            // surviving container, so that container's content indent decides
+            // whether an HTML block can start here. Measuring against the item
+            // would accept a four-space-indented tag as an HTML block even
+            // though the parser sees only a lazily continued paragraph, which
+            // then hides the dedented line that closes the item.
+            let opener_container_indent = list_stack
+                .iter()
+                .map(|&(_, content, _)| content)
+                .chain(definition_stack.last().copied())
+                .filter(|&content| line_indent >= content)
+                .max();
+            HtmlBlockKind::opens_on_at(
+                line_without_newline,
+                at_block_start,
+                opener_container_indent.unwrap_or(0),
             )
+            .map(|kind| (kind, opener_container_indent))
         };
         if let Some((kind, opener_container_indent)) = html_opener {
             in_indented_code = false;
@@ -8188,6 +8195,36 @@ mod tests {
             "1. >\n\t<!--\n  \n  \t\n  </div>",
             "1. >\r\n\t<!--\r\n  \r\n  \t\r\n  </div>\r\n",
             "1. >\n\t<!--\n  \n  \t\n  </div>\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_list_after_html_inside_list_and_tab_quote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "   - x\n    <div>\n- item\n  \n\t> y\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• x\n<div>\n\n• item\n\n│ y"
+        );
+        for markdown in [
+            reproducer,
+            "   - x\n    <div>\n- item\n  \n\t> y",
+            "   - x\r\n    <div>\r\n- item\r\n  \r\n\t> y\r\n",
+            "   - x\n    <div>\n- item\n  \n\t> y\n\nAfter\n",
+            "\n   - x\n    <div>\n- item\n  \n\t> y\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
