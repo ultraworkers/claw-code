@@ -2323,12 +2323,25 @@ fn find_stream_safe_boundary_with_term(
             // continuation of the open list item's paragraph, keeping the
             // list (and ordered-list numbering) alive across a later blank
             // line.
+            let surviving_container_indent = list_stack
+                .iter()
+                .rev()
+                .map(|&(_, content_indent, _)| content_indent)
+                .filter(|&content_indent| content_indent <= indent)
+                .chain(
+                    definition_stack
+                        .last()
+                        .copied()
+                        .filter(|&content_indent| content_indent <= indent),
+                )
+                .max()
+                .unwrap_or(0);
             let lazy_continuation = deferred_boundary.is_none()
                 && !preceded_by_blank
                 && (paragraph_term_indent.is_some() || quote_paragraph_open)
                 && !starts_non_definition_block_after_paragraph_at(
                     line_without_newline,
-                    container_indent,
+                    surviving_container_indent,
                 );
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
@@ -8239,5 +8252,29 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_tab_only_line_inside_fence_after_nested_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. > \n\t- \n\t\t- z\n    ```x\n   \n\t\t\npara\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            "1. \n\n  • \n    • z\n\n╭─ x\n\n\t\n╰─\n\npara"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(
+            strip_ansi(&output),
+            strip_ansi(&renderer.render_markdown(markdown))
+        );
     }
 }
