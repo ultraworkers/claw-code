@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.181] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now mirrors pulldown-cmark container scanning for open blockquotes so a tab-indented quoted continuation after a quoted fence stays inside the same block, matching one-shot rendering (#3824)
+
 ## [0.1.180] - 2026-12-20
 
 ### Fixed
