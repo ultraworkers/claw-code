@@ -2303,6 +2303,12 @@ fn find_stream_safe_boundary_with_term(
             }
         }
 
+        let (quote_depth, quote_rest, quote_column) =
+            strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
+        if quote_block.is_some_and(|block| quote_depth < block.depth()) {
+            quote_block = None;
+        }
+
         // An unquoted metadata opener after a quoted paragraph starts a new
         // block, even though the blockquote keeps `at_block_start` false for
         // possible lazy continuation lines.
@@ -2402,8 +2408,6 @@ fn find_stream_safe_boundary_with_term(
         let setext_underline = !at_block_start
             && line_indent >= container_indent
             && is_setext_underline_at(line_without_newline, container_indent);
-        let (quote_depth, quote_rest, quote_column) =
-            strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
         let mut in_quote_block = false;
         if let Some(block) = quote_block.take() {
             let depth = block.depth();
@@ -7403,6 +7407,45 @@ mod tests {
             "\t~~~\n> \t```\n  > : z\n    : def\n\n\t>\n[ref]: /url\n",
             "\t~~~\n> \t```\n  > : z\n    : def\n  \n\t>\n[ref]: /url",
             "\t~~~\n> \t```\n  > : z\n    : def\n  \n\t>\n[ref]: /url\r\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_metadata_block_after_quoted_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "> \t```\nrelative/path\n> ```\n---\n- \n  \n---\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "│ ╭─ code\n│ ╰─\n\nrelative/path\n\n│ ╭─ code\n│ ╰─\n\n-"
+        );
+        for markdown in [
+            reproducer,
+            "> \t```\nrelative/path\n> ```\n---\n- \n  \n---",
+            "> \t```\nrelative/path\n> ```\n---\n- \n  \n---\nAfter\n",
+            "> \t```\nrelative/path\n> ```\n---\n- item\n  \n---\n",
+            "> \t```\nrelative/path\n> ```\n---\n- \n---\n",
+            "> \t```\nrelative/path\n> ```\n---\n- \n  \n---\n\nAfter\n",
+            "> \t```\nrelative/path\n> ```\n---\n[^1]: note\n  \n---\n",
+            "> \t```\nrelative/path\n> ```\n---\n\n- \n  \n---\n",
+            "> \t```\nrelative/path\n> ```\r\n---\r\n- \r\n  \r\n---\r\n",
+            "> ```\nrelative/path\n> ```\n---\n- \n  \n---\n",
+            "relative/path\n> ```\n---\n- \n  \n---\n",
+            "> \t```\n> ```\n---\n- \n  \n---\n",
+            "> \t```\nrelative/path\n> ```\n---\n- \n  \n...\n",
+            "> \t```\nrelative/path\n> ```\n---\n- \n  \n---\n> quote\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
