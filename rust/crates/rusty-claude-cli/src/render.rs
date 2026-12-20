@@ -2666,7 +2666,11 @@ fn find_stream_safe_boundary_with_term(
             || is_atx_heading_at(line_without_newline, container_indent)
             || is_thematic_break_at(line_without_newline, container_indent)
             || setext_underline
-            || is_empty_footnote_definition(line_without_newline);
+            || is_empty_footnote_definition(line_without_newline)
+            // An empty list item has no paragraph to continue, so the next
+            // line starts a new block inside the item (for example indented
+            // code relative to the item's content indent).
+            || list_item.is_some_and(|(_, _, content)| content.trim().is_empty());
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
             quote_open_depth = quote_depth;
@@ -7942,6 +7946,38 @@ mod tests {
             "   - \n\t> >\n\n\t> quote\n",
             "   - \n\t> >\n\n  not code\n",
             "   - \n\t> >\n\n\n\t~~~\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_html_block_after_empty_list_item_code_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  - \n\t    code\n</pre>\n~~~text\n- item\n# heading\n~~~\n<?xml\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• \n\n╭─ text\ncode\n╰─\n\n</pre>\n~~~text\n- item\n# heading\n~~~\n<?xml"
+        );
+        for markdown in [
+            reproducer,
+            "  - \n\t    code\n</pre>\n~~~text\n- item\n# heading\n~~~\n<?xml",
+            "  - \r\n\t    code\r\n</pre>\r\n~~~text\r\n- item\r\n# heading\r\n~~~\r\n<?xml\r\n",
+            "  - \n\t    code\n</pre>\n~~~\n~~~\n<?xml\n",
+            "  - \n\t    code\n</pre>\n<?xml\n",
+            "  - \n\t    code\n</div>\n~~~\n~~~\n<?xml\n",
+            "  - \n\t    code\n</pre>\n~~~text\n- item\n# heading\n~~~\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
