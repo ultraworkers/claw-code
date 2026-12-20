@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.175] - 2026-12-20
+
+### Fixed
+
+- OpenAI-compatible API clients now refuse HTTP redirects (preventing credential/prompt replay) and handle benign null/blank error fields, null tool_calls, string/relay error envelopes, bounded error status codes, blank base-URL overrides, and HTML error bodies; docs add a Xindu gateway section (#3811)
+
 ## [0.1.174] - 2026-12-20
 
 ### Fixed
