@@ -1801,6 +1801,10 @@ fn find_stream_safe_boundary_with_term(
     // (marker indent, content indent, has_content) for each open list level.
     let mut list_stack: Vec<(usize, usize, bool)> = Vec::new();
     let mut definition_stack: Vec<usize> = Vec::new();
+    // Old-style footnote definitions act as containers that continue across
+    // blank lines while a nested list or definition remains open. Splitting
+    // inside one would turn a following continuation into a top-level block.
+    let mut footnote_open = false;
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
@@ -1957,7 +1961,7 @@ fn find_stream_safe_boundary_with_term(
                 {
                     definition_stack.pop();
                 }
-                if list_stack.is_empty() && definition_stack.is_empty() {
+                if list_stack.is_empty() && definition_stack.is_empty() && !footnote_open {
                     // The closed fence belongs with the previous container
                     // chunk; the current line starts a new top-level block,
                     // unless it is a sibling item in the same list so ordered
@@ -1989,7 +1993,10 @@ fn find_stream_safe_boundary_with_term(
                         open_fences.pop();
                         if open_fences.is_empty() {
                             if !nested_fence_blocks && !boundaries_blocked {
-                                if list_stack.is_empty() && definition_stack.is_empty() {
+                                if list_stack.is_empty()
+                                    && definition_stack.is_empty()
+                                    && !footnote_open
+                                {
                                     last_boundary = Some(line_end);
                                 } else {
                                     deferred_boundary = Some(line_end);
@@ -2063,6 +2070,9 @@ fn find_stream_safe_boundary_with_term(
             if !in_indented_code && line_indent < 4 && !nested_fence_blocks && !boundaries_blocked {
                 if list_stack.is_empty() && definition_stack.is_empty() {
                     last_boundary = Some(line_end);
+                    // A blank line at the footnote container's top ends an
+                    // old-style footnote before the next non-blank line.
+                    footnote_open = false;
                 } else {
                     deferred_boundary = Some(line_end);
                 }
@@ -2119,7 +2129,9 @@ fn find_stream_safe_boundary_with_term(
                     list_stack.pop();
                 }
                 if list_stack.is_empty() && definition_stack.is_empty() && !boundaries_blocked {
-                    if let Some(boundary) = deferred_boundary.take() {
+                    if footnote_open {
+                        deferred_boundary = None;
+                    } else if let Some(boundary) = deferred_boundary.take() {
                         last_boundary = Some(boundary);
                     }
                 }
@@ -2155,6 +2167,10 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
+        if is_footnote_definition(line_without_newline) {
+            footnote_open = true;
+        }
+
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
                 !definition_stack.is_empty()
@@ -2187,7 +2203,9 @@ fn find_stream_safe_boundary_with_term(
                 }
                 if definition_stack.is_empty() && list_stack.is_empty() {
                     if !boundaries_blocked {
-                        if let Some(boundary) = deferred_boundary.take() {
+                        if footnote_open {
+                            deferred_boundary = None;
+                        } else if let Some(boundary) = deferred_boundary.take() {
                             last_boundary = Some(boundary);
                         }
                     }
@@ -2265,7 +2283,9 @@ fn find_stream_safe_boundary_with_term(
                 if list_stack.is_empty() {
                     at_block_start = true;
                     if definition_stack.is_empty() && !boundaries_blocked {
-                        if let Some(boundary) = deferred_boundary.take() {
+                        if footnote_open {
+                            deferred_boundary = None;
+                        } else if let Some(boundary) = deferred_boundary.take() {
                             last_boundary = Some(boundary);
                         }
                     }
@@ -7235,6 +7255,45 @@ mod tests {
             "- [ ] task\n~~~rust\n    | a |\n\t~~~\n  ~~~\n> - item\n",
             "  - [ ] task\n# Heading\n> - item\n",
             "  - [ ] task\n> quote\n> - item\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_footnote_list_definition_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[^1]:\n2. item\n  \n  : more\n  \n  : more\n```rust\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "2. item\n\n: more\n\n: more\n\n╭─ rust\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "[^1]:\n2. item\n  \n  : more\n  \n  : more\n",
+            "[^1]:\n2. item\n  \n  : more\n  \n  : more",
+            "[^1]:\n2. item\n  \n  : more\n  \n  : more\nAfter\n",
+            "[^1]:\n2. item\n\n  : more\n\n  : more\n",
+            "[^1]:\n2. item\n  \n  : more\n  \n  : more\n\nAfter\n",
+            "[^1]:\n1. item\n  \n  : more\n  \n  : more\n```rust\n",
+            "[^note]:\n2. item\n  \n  : more\n  \n  : more\n",
+            "[^1]:\n2. item\n  \n: more\n  \n: more\n",
+            "[^1]:\n2. item\n  \n    : more\n  \n    : more\n",
+            "[^1]:\n2. item\n  \n  : more\n  \n  : more\n```rust\ncode\n```\nAfter\n",
+            "[^1]:\n2. item\n  \n  : more\n  \n  : more\r\n",
+            "2. item\n  \n  : more\n  \n  : more\n```rust\n",
+            "[^1]: note\n2. item\n  \n  : more\n  \n  : more\n```rust\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
