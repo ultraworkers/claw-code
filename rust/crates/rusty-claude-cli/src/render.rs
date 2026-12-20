@@ -2154,7 +2154,7 @@ fn find_stream_safe_boundary_with_term(
             }
         }
 
-        let container_indent = list_stack
+        let mut container_indent = list_stack
             .last()
             .map(|&(_, content, _)| content)
             .into_iter()
@@ -2377,9 +2377,13 @@ fn find_stream_safe_boundary_with_term(
         }
 
         // A non-blank line can close a container (for example, a dedented
-        // line after an empty list item). Re-evaluate indented code at the
-        // surviving container level so a following blank-line boundary does
-        // not split the code block.
+        // line after an empty list item). Re-measure the line at the surviving
+        // container level, so a line that lands inside a shallower container
+        // opens a block there instead of continuing the closed item's
+        // paragraph: a tab-indented blockquote after a nested list item closes
+        // is a new empty blockquote, not paragraph text. Re-evaluate indented
+        // code at the same level so a following blank-line boundary does not
+        // split the code block.
         let surviving_container_indent = list_stack
             .last()
             .map(|&(_, content, _)| content)
@@ -2387,28 +2391,29 @@ fn find_stream_safe_boundary_with_term(
             .chain(definition_stack.last().copied())
             .max()
             .unwrap_or(0);
-        if surviving_container_indent < container_indent
-            && at_block_start
-            && definition_stack.is_empty()
-        {
-            let indented_at_container = line_indent >= surviving_container_indent.saturating_add(4);
-            let continues_open_quote = quote_open_depth > 0
-                && strip_blockquote_markers_with_column_and_open_depth_and_container(
-                    line_without_newline,
-                    usize::MAX,
-                    quote_open_depth,
-                    surviving_container_indent,
-                )
-                .0 > 0;
-            if indented_at_container && !continues_open_quote {
-                in_indented_code = true;
-                quote_open_depth = 0;
-                if !boundaries_blocked {
-                    deferred_boundary = None;
+        if surviving_container_indent < container_indent {
+            container_indent = surviving_container_indent;
+            if at_block_start && definition_stack.is_empty() {
+                let indented_at_container =
+                    line_indent >= surviving_container_indent.saturating_add(4);
+                let continues_open_quote = quote_open_depth > 0
+                    && strip_blockquote_markers_with_column_and_open_depth_and_container(
+                        line_without_newline,
+                        usize::MAX,
+                        quote_open_depth,
+                        surviving_container_indent,
+                    )
+                    .0 > 0;
+                if indented_at_container && !continues_open_quote {
+                    in_indented_code = true;
+                    quote_open_depth = 0;
+                    if !boundaries_blocked {
+                        deferred_boundary = None;
+                    }
+                    paragraph_term_indent = None;
+                    at_block_start = false;
+                    continue;
                 }
-                paragraph_term_indent = None;
-                at_block_start = false;
-                continue;
             }
         }
 
@@ -8318,6 +8323,36 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_paragraph_after_tab_list_and_quote_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1. \n\t- x\n\t>\ntext\n    ~~~\ntext  \n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n  \u{2022} x\n\ntext\n~~~\ntext"
+        );
+        for markdown in [
+            reproducer,
+            "1. \n\t- x\n\t>\ntext\n    ~~~\ntext  ",
+            "1. \r\n\t- x\r\n\t>\r\ntext\r\n    ~~~\r\ntext  \r\n",
+            "1. \n\t- x\n\t>\ntext\n    ~~~\ntext  \n\nAfter\n",
+            "\n1. \n\t- x\n\t>\ntext\n    ~~~\ntext  \n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
     }
 
     #[test]
