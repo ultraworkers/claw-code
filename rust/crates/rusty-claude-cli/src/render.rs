@@ -3012,16 +3012,14 @@ impl HtmlBlockKind {
     }
 
     fn opens_on_at(line: &str, at_block_start: bool, base_indent: usize) -> Option<Self> {
-        let indent = line.chars().take_while(|c| *c == ' ').count();
-        let relative_indent = if indent >= base_indent {
-            indent - base_indent
-        } else {
-            indent
-        };
+        // Tabs advance to the next four-column tab stop, so a tab-indented
+        // block opener inside a list item is still a block start.
+        let (indent_bytes, indent) = leading_whitespace(line, 0);
+        let relative_indent = indent.saturating_sub(base_indent);
         if relative_indent > 3 {
             return None;
         }
-        let rest = &line[indent..];
+        let rest = &line[indent_bytes..];
         if rest.starts_with("<!--") {
             return Some(Self::Comment);
         }
@@ -8122,6 +8120,35 @@ mod tests {
             "  - \n    [ref]: /u\n\t\t",
             "  - \n    [ref]: /u\n\n",
             "  - \n    [ref]: /u\n\t\t\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_inline_html_after_ordered_quote_whitespace_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1. >\n\t<!--\n  \n  \t\n  </div>\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n\n <!-- \n\n  </div>"
+        );
+        for markdown in [
+            reproducer,
+            "1. >\n\t<!--\n  \n  \t\n  </div>",
+            "1. >\r\n\t<!--\r\n  \r\n  \t\r\n  </div>\r\n",
+            "1. >\n\t<!--\n  \n  \t\n  </div>\n\nAfter\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
