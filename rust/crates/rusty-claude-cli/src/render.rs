@@ -1850,6 +1850,7 @@ fn find_stream_safe_boundary_with_term(
     // hold so a stray fence cannot stall the rest of the stream.
     let mut nested_fence_container_ended = false;
     let mut nested_fence_hold_released = false;
+    let mut quote_open_depth = 0usize;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -1892,10 +1893,12 @@ fn find_stream_safe_boundary_with_term(
             paragraph_term_indent = None;
             at_block_start = false;
             after_reference_definition = true;
+            quote_open_depth = 0;
             continue;
         }
         let (_, line_indent) = leading_whitespace(line_without_newline, 0);
         if let Some(marker) = metadata_open {
+            quote_open_depth = 0;
             if is_metadata_block_closing(line_without_newline, marker) {
                 metadata_open = None;
                 hold_after_metadata = true;
@@ -1905,6 +1908,7 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
         if hold_after_metadata {
+            quote_open_depth = 0;
             if is_markdown_blank(line_without_newline) {
                 at_block_start = true;
                 continue;
@@ -1922,6 +1926,7 @@ fn find_stream_safe_boundary_with_term(
             hold_after_metadata = false;
         }
         if let Some(top) = open_fences.last().copied() {
+            quote_open_depth = 0;
             let container_ended = !is_markdown_blank(line_without_newline)
                 && line_indent < top.base_indent
                 && (list_stack
@@ -2012,6 +2017,7 @@ fn find_stream_safe_boundary_with_term(
         }
 
         if let Some(kind) = html_block {
+            quote_open_depth = 0;
             let container_ended = html_block_container_indent.is_some_and(|container_indent| {
                 !is_markdown_blank(line_without_newline) && line_indent < container_indent
             });
@@ -2043,6 +2049,7 @@ fn find_stream_safe_boundary_with_term(
         }
 
         if top_level_table {
+            quote_open_depth = 0;
             // Table body rows strip all leading whitespace before checking
             // for paragraph interrupts, so indented code and other indented
             // block openers end the table instead of becoming rows.
@@ -2063,6 +2070,7 @@ fn find_stream_safe_boundary_with_term(
         if is_markdown_blank(line_without_newline) {
             quote_block = None;
             quote_paragraph_open = false;
+            quote_open_depth = 0;
             // Blank lines inside an indented code block belong to that block;
             // splitting there would render one block as two framed blocks.
             // Blank lines inside a list keep its nesting context open; wait for
@@ -2156,8 +2164,20 @@ fn find_stream_safe_boundary_with_term(
         // constructs inside them (such as `- item`) open lists or other
         // containers that would change the container indent and end the
         // code block at the next blank line.
-        if indented && (in_indented_code || (at_block_start && definition_stack.is_empty())) {
+        let continues_open_quote = quote_open_depth > 0
+            && !in_indented_code
+            && strip_blockquote_markers_with_column_and_open_depth(
+                line_without_newline,
+                usize::MAX,
+                quote_open_depth,
+            )
+            .0 > 0;
+        if indented
+            && !continues_open_quote
+            && (in_indented_code || (at_block_start && definition_stack.is_empty()))
+        {
             in_indented_code = true;
+            quote_open_depth = 0;
             // Indented code inside an open container is stripped relative to
             // the container's content indent. A blank-line boundary before it
             // would reparse the code at top level (or inside fewer containers)
@@ -2179,7 +2199,12 @@ fn find_stream_safe_boundary_with_term(
             || list_stack
                 .last()
                 .is_some_and(|&(_, _, has_content)| !has_content);
-        let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
+        let line_in_quote = strip_blockquote_markers_with_column_and_open_depth(
+            line_without_newline,
+            usize::MAX,
+            quote_open_depth,
+        )
+        .0 > 0;
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
                 !(quote_paragraph_open && !line_in_quote)
@@ -2312,7 +2337,11 @@ fn find_stream_safe_boundary_with_term(
         }
 
         let (quote_depth, quote_rest, quote_column) =
-            strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
+            strip_blockquote_markers_with_column_and_open_depth(
+                line_without_newline,
+                usize::MAX,
+                quote_open_depth,
+            );
         if quote_block.is_some_and(|block| quote_depth < block.depth()) {
             quote_block = None;
         }
@@ -2325,7 +2354,11 @@ fn find_stream_safe_boundary_with_term(
         // that delimiter arrives instead of splitting before it.
         if quote_block.is_none() {
             let (metadata_quote_depth, metadata_quote_rest, metadata_quote_column) =
-                strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
+                strip_blockquote_markers_with_column_and_open_depth(
+                    line_without_newline,
+                    usize::MAX,
+                    quote_open_depth,
+                );
             let in_container = !list_stack.is_empty() || !definition_stack.is_empty();
             let metadata_marker = if metadata_quote_depth == 0 {
                 if in_container {
@@ -2348,7 +2381,12 @@ fn find_stream_safe_boundary_with_term(
                     .and_then(|previous| lines.get(previous))
                     .and_then(|line| line.strip_suffix('\n'))
                     .map_or(0, |line| {
-                        strip_blockquote_markers(line.trim_end_matches('\r'), usize::MAX).0
+                        strip_blockquote_markers_with_column_and_open_depth(
+                            line.trim_end_matches('\r'),
+                            usize::MAX,
+                            quote_open_depth,
+                        )
+                        .0
                     });
                 ((at_block_start || metadata_quote_depth > previous_quote_depth)
                     && leading_whitespace(metadata_quote_rest, metadata_quote_column).1 == 0)
@@ -2373,6 +2411,7 @@ fn find_stream_safe_boundary_with_term(
                     }
                     paragraph_term_indent = None;
                     quote_paragraph_open = false;
+                    quote_open_depth = if quote_depth > 0 { quote_depth } else { 0 };
                     continue;
                 }
             }
@@ -2402,6 +2441,7 @@ fn find_stream_safe_boundary_with_term(
             open_fences.push(opener);
             in_indented_code = false;
             quote_paragraph_open = false;
+            quote_open_depth = if quote_depth > 0 { quote_depth } else { 0 };
             at_block_start = false;
             paragraph_term_indent = None;
             continue;
@@ -2412,6 +2452,7 @@ fn find_stream_safe_boundary_with_term(
         {
             in_indented_code = false;
             quote_paragraph_open = false;
+            quote_open_depth = if quote_depth > 0 { quote_depth } else { 0 };
             if kind.closes_on(line_without_newline) {
                 at_block_start = true;
             } else {
@@ -2436,7 +2477,11 @@ fn find_stream_safe_boundary_with_term(
             let depth = block.depth();
             if quote_depth >= depth {
                 let (_, rest_at_depth, rest_column) =
-                    strip_blockquote_markers_with_column(line_without_newline, depth);
+                    strip_blockquote_markers_with_column_and_open_depth(
+                        line_without_newline,
+                        depth,
+                        quote_open_depth,
+                    );
                 in_quote_block = true;
                 let closed = match block {
                     QuoteBlockState::Fence { opener, .. } => {
@@ -2514,7 +2559,7 @@ fn find_stream_safe_boundary_with_term(
         let quote_line_continues = quote_depth > 0
             && !in_quote_block
             && !in_quote_table
-            && blockquote_line_continues_paragraph(line_without_newline);
+            && blockquote_line_continues_paragraph_at(quote_depth, quote_rest, quote_column);
         if (at_block_start || was_after_reference_definition)
             && quote_depth == 0
             && !in_quote_block
@@ -2534,6 +2579,7 @@ fn find_stream_safe_boundary_with_term(
                 // paragraph instead of starting a new block.
                 at_block_start = false;
                 after_reference_definition = true;
+                quote_open_depth = 0;
                 continue;
             }
         }
@@ -2571,15 +2617,19 @@ fn find_stream_safe_boundary_with_term(
         at_block_start = in_quote_block
             || in_quote_table
             || top_level_table
-            || (quote_depth > 0 && !blockquote_line_continues_paragraph(line_without_newline))
+            || (quote_depth > 0 && !quote_line_continues)
             || is_atx_heading_at(line_without_newline, container_indent)
             || is_thematic_break_at(line_without_newline, container_indent)
             || setext_underline
             || is_empty_footnote_definition(line_without_newline);
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
+            quote_open_depth = quote_depth;
         } else if at_block_start || is_footnote_definition(line_without_newline) {
             quote_paragraph_open = false;
+            quote_open_depth = 0;
+        } else if !quote_paragraph_open {
+            quote_open_depth = 0;
         }
     }
 
@@ -2598,17 +2648,38 @@ fn strip_blockquote_markers(line: &str, max_depth: usize) -> (usize, &str) {
 /// that column, so `> \t``` ` keeps the two-column indentation left after the
 /// optional marker space instead of being treated as a four-column indent.
 fn strip_blockquote_markers_with_column(line: &str, max_depth: usize) -> (usize, &str, usize) {
+    strip_blockquote_markers_with_column_and_open_depth(line, max_depth, 0)
+}
+
+/// Strips blockquote markers while mirroring pulldown-cmark's container scan
+/// for already-open blockquotes. When a line continues an open blockquote,
+/// pulldown-cmark scans up to three indentation columns; a leading tab that
+/// crosses the three-column boundary advances past the tab before checking for
+/// `>`, so `\t>` continues an open blockquote even though a new blockquote
+/// there would be indented code.
+fn strip_blockquote_markers_with_column_and_open_depth(
+    line: &str,
+    max_depth: usize,
+    open_quote_depth: usize,
+) -> (usize, &str, usize) {
     let mut rest = line;
     let mut depth = 0;
     let mut column = 0usize;
     while depth < max_depth {
-        let (indent_bytes, indent) = leading_whitespace(rest, column);
-        if indent > 3 || !rest[indent_bytes..].starts_with('>') {
+        let Some((marker_end, after_marker_column, partial_tab)) =
+            scan_blockquote_marker_prefix(rest, column, depth < open_quote_depth)
+        else {
             break;
-        }
-        let after = &rest[indent_bytes + 1..];
-        let after_marker_column = column + indent + 1;
-        if let Some(after_space) = after.strip_prefix(' ') {
+        };
+        depth += 1;
+        let after = &rest[marker_end..];
+        if partial_tab {
+            // The leftover column from the partially scanned tab satisfies
+            // pulldown-cmark's optional space after `>`, so the byte after the
+            // marker remains in the content.
+            rest = after;
+            column = after_marker_column;
+        } else if let Some(after_space) = after.strip_prefix(' ') {
             rest = after_space;
             column = after_marker_column + 1;
         } else if after.starts_with('\t') {
@@ -2621,9 +2692,57 @@ fn strip_blockquote_markers_with_column(line: &str, max_depth: usize) -> (usize,
             rest = after;
             column = after_marker_column;
         }
-        depth += 1;
     }
     (depth, rest, column)
+}
+
+/// Returns the byte offset after a `>` blockquote marker, the column after the
+/// marker, and whether the marker followed a tab partially consumed by the
+/// three-column indentation scan.
+fn scan_blockquote_marker_prefix(
+    line: &str,
+    column: usize,
+    allow_partial_tab: bool,
+) -> Option<(usize, usize, bool)> {
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    let mut diff = column;
+    let mut budget = 3usize;
+    let mut partial_tab = false;
+    while budget > 0 && index < bytes.len() {
+        match bytes[index] {
+            b' ' => {
+                index += 1;
+                diff += 1;
+                budget -= 1;
+            }
+            b'\t' => {
+                let width = 4 - diff % 4;
+                if width > budget {
+                    if !allow_partial_tab {
+                        return None;
+                    }
+                    index += 1;
+                    budget = 0;
+                    partial_tab = true;
+                } else {
+                    index += 1;
+                    budget -= width;
+                    diff = 0;
+                }
+            }
+            _ => break,
+        }
+    }
+    if bytes.get(index) != Some(&b'>') {
+        return None;
+    }
+    let after_marker_column = if partial_tab {
+        1
+    } else {
+        column + (3 - budget) + 1
+    };
+    Some((index + 1, after_marker_column, partial_tab))
 }
 
 /// Returns the cell count when `line` is a GFM table delimiter row such as
@@ -2711,6 +2830,10 @@ fn table_header_cell_count(line: &str) -> Option<usize> {
 /// unquoted following line can be a lazy continuation rather than a new block.
 fn blockquote_line_continues_paragraph(line: &str) -> bool {
     let (depth, rest, column) = strip_blockquote_markers_with_column(line, usize::MAX);
+    blockquote_line_continues_paragraph_at(depth, rest, column)
+}
+
+fn blockquote_line_continues_paragraph_at(depth: usize, rest: &str, column: usize) -> bool {
     if depth == 0 {
         return false;
     }
@@ -7586,5 +7709,50 @@ mod tests {
             strip_ansi(&streamed),
             strip_ansi(&renderer.render_markdown(&markdown))
         );
+    }
+
+    #[test]
+    fn streamed_tab_blockquote_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "     ```\n____\n> quote\n\t>\n\t```\n  \n\t> quote\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "╭─ text\n ```\n╰─\n\n---\n\n│ quote\n\n╭─ text\n```\n\n> quote\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "     ```\n____\n> quote\n\t>\n\t```\n  \n\t> quote",
+            "     ```\r\n____\r\n> quote\r\n\t>\r\n\t```\r\n  \r\n\t> quote\r\n",
+            "> quote\n\t>\n\t```\n  \n\t> quote\n",
+            "> quote\n  \t>\n\t```\n  \n\t> quote\n",
+            "> quote\n \t>\n\t```\n  \n\t> quote\n",
+            "> quote\n\t> x\n\t```\n  \n\t> quote\n",
+            "> quote\n>\n\t> next\n\nAfter\n",
+            "> quote\n>\n\t> next\n",
+            "> quote\n\t>\n\t```\n\n\t> quote\n",
+            "   >\n\t```\n  \n\t> quote\n",
+            "> quote\n\t>\n\t```\n  \n\t> quote\n\nAfter\n",
+            "> quote\n    >\n    ```\n  \n    > quote\n",
+            "> quote\n   \t>\n\t```\n  \n\t> quote\n",
+            "> quote\n\t\t>\n\t```\n  \n\t> quote\n",
+            "> quote\n\t > next\n\t```\n  \n\t> quote\n",
+            "> # heading\n\t> next\n\nAfter\n",
+            "> quote\n- item\n\t> next\n",
+            "text\n\t> quote\n\n\t> next\n",
+            "> quote\n>\n\n\t> next\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
     }
 }
