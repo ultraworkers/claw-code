@@ -2092,24 +2092,14 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
-        let container_indent = list_stack
-            .last()
-            .map(|&(_, content, _)| content)
-            .into_iter()
-            .chain(definition_stack.last().copied())
-            .max()
-            .unwrap_or(0);
-        let indented = line_indent >= container_indent.saturating_add(4);
-        if in_indented_code && !indented {
-            in_indented_code = false;
-            at_block_start = true;
-        }
-
         // An empty list item cannot span a blank line unless the next line
         // continues the same list. Wait to see that line before deciding so a
         // following list item keeps the list (and its numbering) open, while
         // any other block closes the empty item and accepts the blank-line
-        // boundary.
+        // boundary. This must run before computing the container indent so a
+        // dedented line after the closed item is measured at the surviving
+        // container level (for example, a four-space indented code block at
+        // top level).
         if deferred_boundary.is_some()
             && list_stack
                 .last()
@@ -2158,6 +2148,19 @@ fn find_stream_safe_boundary_with_term(
                     list_stack.pop();
                 }
             }
+        }
+
+        let container_indent = list_stack
+            .last()
+            .map(|&(_, content, _)| content)
+            .into_iter()
+            .chain(definition_stack.last().copied())
+            .max()
+            .unwrap_or(0);
+        let indented = line_indent >= container_indent.saturating_add(4);
+        if in_indented_code && !indented {
+            in_indented_code = false;
+            at_block_start = true;
         }
 
         // Indented code lines are literal content: do not let block
@@ -7835,6 +7838,39 @@ mod tests {
             "- item\nrelative/path\n\t> >\n|---|---|\n   ~~~\n\t~~~\n```mermaid\n",
             "1) item\nrelative/path\n\t> >\n|---|---|\n   ~~~\n\t~~~\n```\n",
             "1) item\nrelative/path\n\t> >\n|---|---|\n   ~~~\n\t~~~\n```rust\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_code_after_empty_list_item_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "  - \n\n    - nested\n  \n    ---\n  - nested\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• \n\n╭─ text\n- nested\n\n---\n╰─\n\n• nested"
+        );
+        for markdown in [
+            reproducer,
+            "  - \n\n    - nested\n  \n    ---\n  - nested",
+            "  - \r\n\r\n    - nested\r\n  \r\n    ---\r\n  - nested\r\n",
+            "  - \n\n    - nested\n\n    ---\n  - nested\n",
+            "  - \n  \n    - nested\n  \n    ---\n  - nested\n",
+            "  - \n\n    - nested\n  \n    ---\n  - nested\nAfter\n",
+            "- \n\n    - nested\n  \n    ---\n- nested\n",
+            "  - \n\n    - nested\n  \n    ---\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
