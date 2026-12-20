@@ -1945,11 +1945,27 @@ fn find_stream_safe_boundary_with_term(
                 // closing fence.
                 let continues_list_item =
                     list_item_content(line_without_newline).is_some_and(|(marker_indent, _, _)| {
-                        list_stack
-                            .iter()
-                            .any(|&(open_marker_indent, content_indent, _)| {
-                                content_indent > line_indent && open_marker_indent == marker_indent
-                            })
+                        list_stack.iter().enumerate().any(
+                            |(index, &(open_marker_indent, content_indent, _))| {
+                                if content_indent <= line_indent {
+                                    return false;
+                                }
+                                if open_marker_indent == marker_indent {
+                                    return true;
+                                }
+                                // A sibling item may be indented up to three
+                                // columns past its parent container and still
+                                // belong to the same list.
+                                let parent_container_indent = index
+                                    .checked_sub(1)
+                                    .and_then(|parent| list_stack.get(parent))
+                                    .map_or(0, |&(_, parent_content_indent, _)| {
+                                        parent_content_indent
+                                    });
+                                (parent_container_indent..=parent_container_indent + 3)
+                                    .contains(&marker_indent)
+                            },
+                        )
                     });
                 while open_fences
                     .last()
@@ -8378,5 +8394,27 @@ mod tests {
             strip_ansi(&renderer.render_markdown(markdown)),
             "streamed output must match one-shot rendering for {markdown:?}"
         );
+    }
+
+    #[test]
+    fn streamed_ordered_list_numbering_after_empty_nested_item_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. - x\n   - \n\t```\n  1. y\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "1. \n  \u{2022} x\n  \u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n2. y"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
     }
 }
