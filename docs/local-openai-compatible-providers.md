@@ -592,6 +592,17 @@ curl -sS "https://api.hopscotchlabs.ai/v1/models" \
   | jq -r '.data[].id'
 ```
 
+Hopscotch also serves `POST /v1/embeddings`, so the workspace RAG service (`claw-rag-service`) can index and query through it. Embedding ids are pinned too; `cohere/embed-english-v3.0` returns 1024-dimension vectors.
+
+```bash
+export CLAW_RAG_EMBEDDING_BASE_URL="https://api.hopscotchlabs.ai/v1"
+export CLAW_RAG_OPENAI_API_KEY="$HOPSCOTCH_API_KEY"
+export CLAW_RAG_EMBEDDING_MODEL="cohere/embed-english-v3.0"
+claw-rag-service ingest --workspace .
+```
+
+An index keeps the vectors of the model that built it, so re-run `ingest` into a new `--db` after changing `CLAW_RAG_EMBEDDING_MODEL`.
+
 See the [Hopscotch integration docs](https://docs.hopscotchlabs.ai/integrations/overview) for setup details; keys are created in the [Hopscotch dashboard](https://platform.hopscotchlabs.ai/keys).
 
 ## Cheaper Inference
