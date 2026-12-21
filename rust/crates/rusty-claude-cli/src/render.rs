@@ -2307,7 +2307,18 @@ fn find_stream_safe_boundary_with_term(
         });
         if let Some((marker_indent, content_indent, content)) = list_item {
             if !line_in_quote {
-                quote_paragraph_open = false;
+                let (content_quote_depth, content_quote_rest, content_quote_column) =
+                    strip_blockquote_markers_with_column(content, usize::MAX);
+                if content_quote_depth > 0 {
+                    quote_paragraph_open = blockquote_line_continues_paragraph_at(
+                        content_quote_depth,
+                        content_quote_rest,
+                        content_quote_column,
+                    );
+                    quote_open_depth = content_quote_depth;
+                } else {
+                    quote_paragraph_open = false;
+                }
             }
             while list_stack
                 .last()
@@ -2464,7 +2475,8 @@ fn find_stream_safe_boundary_with_term(
             let metadata_marker = if metadata_quote_depth == 0 {
                 if in_container {
                     let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
-                    (indent == container_indent && container_block_start)
+                    (indent == container_indent
+                        && (container_block_start || (quote_paragraph_open && !line_in_quote)))
                         .then(|| metadata_block_opener(&line_without_newline[indent_bytes..]))
                         .flatten()
                 } else {
@@ -8457,6 +8469,25 @@ mod tests {
         let markdown = "- > \n  [z]: /c\n    - \ntext\n   \n  </div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         assert_eq!(expected, "\u{2022} \n\n-\ntext\n\n</div>");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_dashes_after_quote_and_html_close_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > y\n  ---\n--> \n   \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(expected, "\u{2022} \n\u{2502} y\n\n-->\n\n---");
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
