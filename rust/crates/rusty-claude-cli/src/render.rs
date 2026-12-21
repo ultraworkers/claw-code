@@ -1230,6 +1230,10 @@ pub struct MarkdownStreamState {
     // chunk. Hold the chunk briefly, then release it if no definition arrives.
     deferred: bool,
     deferred_labels: Vec<String>,
+    // Labels abandoned by a forced release. Their buffer is only still
+    // pending because a newer unresolved reference deferred it; they must not
+    // keep blocking that buffer when newer references resolve.
+    released_labels: Vec<String>,
     // Length of `pending` when resolution was deferred. A forced release waits
     // until a complete non-blank block after this prefix arrives so a
     // definition in the following block still resolves the reference.
@@ -1391,8 +1395,12 @@ impl MarkdownStreamState {
             } else {
                 return None;
             }
+            if forced_release {
+                self.released_labels.append(&mut self.deferred_labels);
+            } else {
+                self.deferred_labels.clear();
+            }
             self.deferred = false;
-            self.deferred_labels.clear();
             self.deferred_len = 0;
         }
         let split = deferred_split.or_else(|| {
@@ -1415,6 +1423,7 @@ impl MarkdownStreamState {
             }
             self.pending_whitespace.clear();
             self.pending_leading_whitespace.clear();
+            self.released_labels.clear();
             self.needs_separator = !rendered.ends_with('\n');
             return Some(rendered);
         }
@@ -1441,13 +1450,23 @@ impl MarkdownStreamState {
             definition_continuation,
             continue_definition_list,
         );
-        if !forced_release && !unresolved_references.is_empty() {
+        let still_unresolved = unresolved_references
+            .into_iter()
+            .filter(|label| {
+                !self
+                    .released_labels
+                    .iter()
+                    .any(|released| released == label)
+            })
+            .collect::<Vec<_>>();
+        if !still_unresolved.is_empty() {
             self.pending.insert_str(0, &ready);
             self.deferred = true;
-            self.deferred_labels = unresolved_references;
+            self.deferred_labels = still_unresolved;
             self.deferred_len = self.pending.len();
             return None;
         }
+        self.released_labels.clear();
         self.nested_fences = nested_fences;
         self.reference_definitions.push_str(&new_definitions);
         self.paragraph_open_at_end = ends_with_paragraph_text && !ends_with_blank;
@@ -1510,6 +1529,7 @@ impl MarkdownStreamState {
     pub fn flush(&mut self, renderer: &TerminalRenderer) -> Option<String> {
         self.deferred = false;
         self.deferred_labels.clear();
+        self.released_labels.clear();
         self.deferred_len = 0;
         if self.pending.chars().all(is_markdown_whitespace) {
             self.pending.clear();
@@ -9078,6 +9098,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
         let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ````\n\n---\n\n\u{2022} \n\n\u{256d}\u{2500} code\nx\n\u{2570}\u{2500}\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ````\n\n---";
+        assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_later_reference_definition_after_quote_and_html_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n";
+        let expected = "\u{2022} \n\u{2502} y\n\u{2502} [x]: /d\n\ntext\n[z](/e): /g\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
         assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
