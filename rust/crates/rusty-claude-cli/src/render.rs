@@ -2638,9 +2638,12 @@ fn find_stream_safe_boundary_with_term(
                 if in_container {
                     let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
                     (indent == container_indent
-                        && (container_block_start || (quote_paragraph_open && !line_in_quote)))
-                        .then(|| metadata_block_opener(&line_without_newline[indent_bytes..]))
-                        .flatten()
+                        && (container_block_start
+                            || (quote_paragraph_open && !line_in_quote)
+                            || paragraph_term_indent
+                                .is_some_and(|term_indent| indent < term_indent)))
+                    .then(|| metadata_block_opener(&line_without_newline[indent_bytes..]))
+                    .flatten()
                 } else {
                     let (_, indent) = leading_whitespace(line_without_newline, 0);
                     (indent == 0
@@ -8762,6 +8765,26 @@ mod tests {
             expected,
             "1. \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{2022} x\n~~~\n[z]: /c"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_thematic_break_line_after_nested_list_item_and_ordered_quote_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. - x\n   ---\n1. > \n  \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(expected, "1. \n  \u{2022} x\n2. \n\n---");
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
