@@ -2634,13 +2634,22 @@ fn find_stream_safe_boundary_with_term(
         } else {
             quote_rest
         };
-        if quote_depth == 0
-            || quote_list_content_indent.is_some_and(|(depth, _)| depth != quote_depth)
+        let quote_lazy_continuation = quote_depth == 0
+            && quote_open_depth > 0
+            && quote_paragraph_open
+            && !starts_non_definition_block_after_paragraph_at(
+                line_without_newline,
+                container_indent,
+            );
+        if !quote_lazy_continuation
+            && (quote_depth == 0
+                || quote_list_content_indent.is_some_and(|(depth, _)| depth != quote_depth))
         {
             quote_list_content_indent = None;
         }
-        if quote_list_content_indent
-            .is_some_and(|(_, content_indent)| quote_indent < content_indent)
+        if !quote_lazy_continuation
+            && quote_list_content_indent
+                .is_some_and(|(_, content_indent)| quote_indent < content_indent)
         {
             quote_list_content_indent = None;
         }
@@ -8836,6 +8845,28 @@ mod tests {
         assert_eq!(
             expected,
             "1. \n\u{2502} x\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_thematic_break_after_quote_fence_with_indented_dash_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> \t- x\n      ---\n  > \t```\n\t- \n   \n\t---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2502} \u{2022} x\n\u{2502} ---\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
