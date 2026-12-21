@@ -2314,6 +2314,7 @@ fn find_stream_safe_boundary_with_term(
                         content_quote_depth,
                         content_quote_rest,
                         content_quote_column,
+                        false,
                     );
                     quote_open_depth = content_quote_depth;
                 } else {
@@ -2695,7 +2696,12 @@ fn find_stream_safe_boundary_with_term(
         let quote_line_continues = quote_depth > 0
             && !in_quote_block
             && !in_quote_table
-            && blockquote_line_continues_paragraph_at(quote_depth, quote_rest, quote_column);
+            && blockquote_line_continues_paragraph_at(
+                quote_depth,
+                quote_rest,
+                quote_column,
+                quote_paragraph_open,
+            );
         if (at_block_start || was_after_reference_definition)
             && quote_depth == 0
             && !in_quote_block
@@ -3040,16 +3046,24 @@ fn table_header_cell_count(line: &str) -> Option<usize> {
 /// unquoted following line can be a lazy continuation rather than a new block.
 fn blockquote_line_continues_paragraph(line: &str) -> bool {
     let (depth, rest, column) = strip_blockquote_markers_with_column(line, usize::MAX);
-    blockquote_line_continues_paragraph_at(depth, rest, column)
+    blockquote_line_continues_paragraph_at(depth, rest, column, false)
 }
 
-fn blockquote_line_continues_paragraph_at(depth: usize, rest: &str, column: usize) -> bool {
+fn blockquote_line_continues_paragraph_at(
+    depth: usize,
+    rest: &str,
+    column: usize,
+    paragraph_open: bool,
+) -> bool {
     if depth == 0 {
         return false;
     }
     let (indent_bytes, indent) = leading_whitespace(rest, column);
-    if is_markdown_blank(rest) || indent >= 4 {
+    if is_markdown_blank(rest) {
         return false;
+    }
+    if indent >= 4 {
+        return paragraph_open;
     }
     let content = &rest[indent_bytes..];
     !(is_atx_heading(content)
@@ -8488,6 +8502,28 @@ mod tests {
         let markdown = "- > y\n  ---\n--> \n   \n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         assert_eq!(expected, "\u{2022} \n\u{2502} y\n\n-->\n\n---");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_nested_ordered_item_after_quote_fence_and_html_close_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > y\n  > \t```\n</pre>\n   \n  1. y\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2022} \n\u{2502} y\n\u{2502} ```\n\u{2502} </pre>\n\n  1. y"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
