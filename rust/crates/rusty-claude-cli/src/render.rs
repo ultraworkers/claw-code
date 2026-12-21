@@ -2903,10 +2903,20 @@ fn find_stream_safe_boundary_with_term(
                 // A list item whose content is only blockquote markers has no
                 // paragraph that a following line can lazily continue, and
                 // neither does one whose quoted content starts a nested block
-                // (such as an empty list item), so a dedented line ends the
-                // container instead of lazily continuing it.
-                let (_, rest) = strip_blockquote_markers(content, usize::MAX);
-                list_item_paragraph_term_indent(rest, content_indent)
+                // (such as an empty list item or a fenced code block), so a
+                // dedented line ends the container instead of lazily
+                // continuing it.
+                let (quote_depth, rest, rest_column) =
+                    strip_blockquote_markers_with_column(content, usize::MAX);
+                (quote_depth == 0
+                    || blockquote_line_continues_paragraph_at(
+                        quote_depth,
+                        rest,
+                        rest_column,
+                        false,
+                    ))
+                .then(|| list_item_paragraph_term_indent(rest, content_indent))
+                .flatten()
             } else {
                 let content_indent = list_stack
                     .last()
@@ -8706,6 +8716,28 @@ mod tests {
         assert_eq!(
             expected,
             "\u{2022} \n\n  \u{2022} nested\nx\n~~~\n~~~\n| a |\t|"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_fence_sequence_after_nested_ordered_quote_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. >\t```\n| a | b |\n\t```\n   ```\n~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "1. \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n| a | b |\n```\n\n\u{256d}\u{2500} code\n~~~\n\u{2570}\u{2500}"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
