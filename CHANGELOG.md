@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.214] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now re-arms the nested fence normalization hold on later fence lines, so a repeated nested quote fence sequence renders the same fence width as one-shot rendering (#3892)
+
 ## [0.1.213] - 2026-12-21
 
 ### Fixed
