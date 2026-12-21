@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.215] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now remembers labels abandoned by a forced deferred release so a later reference definition still resolves the buffered reference, matching one-shot rendering (#3894)
+
+### Documentation
+
+- Documented Hopscotch embeddings setup for `claw-rag-service` in `docs/local-openai-compatible-providers.md` (#3895)
+
 ## [0.1.214] - 2026-12-21
 
 ### Fixed
