@@ -662,6 +662,25 @@ OPENAI_API_KEY="${XINDU_API_KEY:?Set XINDU_API_KEY first}" \
 
 Claw removes `local/` before sending the request over `/chat/completions`, so exact catalog IDs (including `claude-*`, `grok-*`, `qwen-*`, `kimi-*`, or `vendor/model`) stay on `https://xindu.xyz/v1` rather than routing to native Anthropic, xAI, or DashScope endpoints. Claw asks for up to 64,000 output tokens by default on these routes (or 32,000 when the ID contains `opus`); replace `gpt-5.4-mini` after `local/` with a chat model ID returned for your key, and check [Xindu docs](https://xindu.xyz/docs) for key setup and per-model limits.
 
+## BullModel
+
+[BullModel](https://www.bullmodel.com) provides an OpenAI-compatible gateway at `https://api.bullmodel.com/v1` (alongside an Anthropic Messages endpoint at `https://api.bullmodel.com`). Inspect the public model catalog at `www.bullmodel.com/assets/model-catalog.json` for in-stock model IDs and context windows without an API key, or query `GET https://api.bullmodel.com/v1/models` with your key:
+
+```bash
+curl -fsS --max-time 30 https://www.bullmodel.com/assets/model-catalog.json |
+  jq -r '.models[] | select(.inStock == true) | [.id, .ctx] | @tsv'
+```
+
+For a live, billable prompt, create an API key in the [BullModel Console](https://www.bullmodel.com/console/) and pass `OPENAI_BASE_URL` and `OPENAI_API_KEY` for a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://api.bullmodel.com/v1" \
+OPENAI_API_KEY="${BULLMODEL_API_KEY:?Set BULLMODEL_API_KEY first}" \
+  claw --model "local/deepseek-v4.1-flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Claw strips `local/` before sending the request over `/v1/chat/completions`, so model IDs (such as `deepseek-v4.1-flash`, `gpt-5.4-mini`, or `claude-sonnet-5.5`) stay routed through `https://api.bullmodel.com/v1`. See the [BullModel docs](https://www.bullmodel.com/docs) and [model list](https://www.bullmodel.com/models) for setup details.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
