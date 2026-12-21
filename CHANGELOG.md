@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.208] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now preserves the quoted list-item content indent across lazy quote continuation lines, so an indented thematic break after a dash and quoted fence stays inside the open code block and matches one-shot rendering (#3880)
+
 ## [0.1.207] - 2026-12-21
 
 ### Fixed
