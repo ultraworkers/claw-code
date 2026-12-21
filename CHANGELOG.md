@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.200] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now detects footnote definitions using indentation relative to the open list container, so a footnote definition inside a nested list streams like one-shot rendering and a following table row is not separated by a stray blank line (#3862)
+
 ## [0.1.199] - 2026-12-21
 
 ### Fixed
