@@ -1232,7 +1232,10 @@ pub struct MarkdownStreamState {
     deferred_labels: Vec<String>,
     // Labels abandoned by a forced release. Their buffer is only still
     // pending because a newer unresolved reference deferred it; they must not
-    // keep blocking that buffer when newer references resolve.
+    // keep blocking that buffer when newer references resolve. A release
+    // triggered by new content only abandons labels seen once in the released
+    // chunk; repeated labels stay deferred until a definition arrives or the
+    // buffer hits MAX_DEFERRED_BYTES.
     released_labels: Vec<String>,
     // Length of `pending` when resolution was deferred. A forced release waits
     // until a complete non-blank block after this prefix arrives so a
@@ -1368,6 +1371,9 @@ impl MarkdownStreamState {
     pub fn push(&mut self, renderer: &TerminalRenderer, delta: &str) -> Option<String> {
         self.pending.push_str(delta);
         let mut forced_release = false;
+        // A size-limit release abandons every deferred label; a release
+        // triggered by content only abandons labels that appear once.
+        let mut release_all_labels = false;
         let mut deferred_split = None;
         if self.deferred {
             let seed_term = self.last_block_was_paragraph.then_some(0);
@@ -1380,24 +1386,24 @@ impl MarkdownStreamState {
                     // receive a title continuation on the next line.
                     return None;
                 }
-            } else if self.pending.len() >= MAX_DEFERRED_BYTES
-                || (!self.ends_with_deferred_definition_opener(&self.pending)
-                    && !self.contains_deferred_definition_line(&self.pending)
-                    && !is_only_blank_or_thematic_break(delta)
-                    && safe_boundary.is_some_and(|boundary| {
-                        boundary > self.deferred_len
-                            && !is_only_blank_thematic_break_fence_or_quote_blocks(
-                                &self.pending[self.deferred_len..boundary],
-                            )
-                    }))
+            } else if self.pending.len() >= MAX_DEFERRED_BYTES {
+                forced_release = true;
+                release_all_labels = true;
+            } else if !self.ends_with_deferred_definition_opener(&self.pending)
+                && !self.contains_deferred_definition_line(&self.pending)
+                && !is_only_blank_or_thematic_break(delta)
+                && safe_boundary.is_some_and(|boundary| {
+                    boundary > self.deferred_len
+                        && !is_only_blank_thematic_break_fence_or_quote_blocks(
+                            &self.pending[self.deferred_len..boundary],
+                        )
+                })
             {
                 forced_release = true;
             } else {
                 return None;
             }
-            if forced_release {
-                self.released_labels.append(&mut self.deferred_labels);
-            } else {
+            if !forced_release {
                 self.deferred_labels.clear();
             }
             self.deferred = false;
@@ -1450,6 +1456,25 @@ impl MarkdownStreamState {
             definition_continuation,
             continue_definition_list,
         );
+        if forced_release {
+            if release_all_labels {
+                self.released_labels.append(&mut self.deferred_labels);
+            } else {
+                // A label that occurs more than once still awaits a single
+                // definition, and repeated references usually come before a
+                // definition that arrives in a later block. Keep those
+                // deferred; only one-off bracket text is abandoned now.
+                for label in std::mem::take(&mut self.deferred_labels) {
+                    let occurrences = unresolved_references
+                        .iter()
+                        .filter(|unresolved| **unresolved == label)
+                        .count();
+                    if occurrences <= 1 {
+                        self.released_labels.push(label);
+                    }
+                }
+            }
+        }
         let still_unresolved = unresolved_references
             .into_iter()
             .filter(|label| {
@@ -9098,6 +9123,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
         let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ````\n\n---\n\n\u{2022} \n\n\u{256d}\u{2500} code\nx\n\u{2570}\u{2500}\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ````\n\n---";
+        assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_repeated_unresolved_reference_labels_resolve_against_later_definition() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n";
+        let expected = "1. \n  \u{2022} x\n[z](/e): /h\n\n\u{2022} \n\u{2502} y\n\u{2502} [x]: /d\n\ntext\n[z](/e): /g\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
         assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
