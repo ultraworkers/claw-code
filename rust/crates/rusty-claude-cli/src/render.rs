@@ -2381,6 +2381,7 @@ fn find_stream_safe_boundary_with_term(
         {
             in_indented_code = true;
             quote_open_depth = 0;
+            quote_block = None;
             // Indented code inside an open container is stripped relative to
             // the container's content indent. A blank-line boundary before it
             // would reparse the code at top level (or inside fewer containers)
@@ -2621,6 +2622,7 @@ fn find_stream_safe_boundary_with_term(
                 if indented_at_container && !continues_open_quote {
                     in_indented_code = true;
                     quote_open_depth = 0;
+                    quote_block = None;
                     if !boundaries_blocked {
                         deferred_boundary = None;
                     }
@@ -8924,6 +8926,29 @@ mod tests {
         assert_eq!(
             expected,
             "\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_thematic_break_after_quote_reference_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
