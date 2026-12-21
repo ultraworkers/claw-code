@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.206] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now clears the open blockquote paragraph state when a nested list item closes, so a dedented line after the quoted list item ends the container and keeps the following indented code fence in the same block instead of splitting it (#3875)
+
 ## [0.1.205] - 2026-12-21
 
 ### Fixed
