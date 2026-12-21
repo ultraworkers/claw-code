@@ -326,7 +326,17 @@ impl TerminalRenderer {
         new_reference_definitions: &mut String,
         definition_continuation: bool,
         continue_definition_list: bool,
-    ) -> (String, bool, bool, usize, bool, String, String, Vec<String>) {
+    ) -> (
+        String,
+        bool,
+        bool,
+        usize,
+        bool,
+        String,
+        String,
+        Vec<String>,
+        bool,
+    ) {
         let normalized = normalize_nested_fences_with_state(markdown, nested_fences);
         let separator = if continue_definition_list {
             "\n"
@@ -360,12 +370,52 @@ impl TerminalRenderer {
         rendered
     }
 
+    /// Renders `markdown` as continuation text of an open paragraph. A probe
+    /// paragraph keeps leading lines that look like link reference definitions
+    /// as paragraph content instead of definitions, matching one-shot
+    /// rendering where the definition cannot interrupt the open paragraph.
+    fn render_paragraph_continuation(
+        &self,
+        markdown: &str,
+        nested_fences: &NestedFenceState,
+        reference_definitions: &str,
+    ) -> String {
+        let mut probe_state = nested_fences.clone();
+        let mut source = String::with_capacity(STREAM_PARAGRAPH_PROBE.len() + markdown.len() + 1);
+        source.push_str(STREAM_PARAGRAPH_PROBE);
+        source.push('\n');
+        source.push_str(markdown);
+        let mut new_definitions = String::new();
+        let (rendered, ..) = self.render_stream_chunk(
+            &source,
+            &mut probe_state,
+            reference_definitions,
+            &mut new_definitions,
+            false,
+            false,
+        );
+        let Some(rest) = rendered.strip_prefix(STREAM_PARAGRAPH_PROBE) else {
+            return rendered;
+        };
+        rest.strip_prefix('\n').unwrap_or(rest).to_string()
+    }
+
     fn render_normalized(
         &self,
         normalized: &str,
         reference_prefix_len: usize,
         new_reference_definitions: &mut String,
-    ) -> (String, bool, bool, usize, bool, String, String, Vec<String>) {
+    ) -> (
+        String,
+        bool,
+        bool,
+        usize,
+        bool,
+        String,
+        String,
+        Vec<String>,
+        bool,
+    ) {
         let mut output = String::new();
         let mut state = RenderState::default();
         let mut code_language = String::new();
@@ -412,8 +462,11 @@ impl TerminalRenderer {
         }
         let mut events = parser.peekable();
         let mut tag_depth = 0usize;
+        let mut verbatim_depth = 0usize;
+        let mut table_depth = 0usize;
         let mut last_block_was_paragraph = false;
         let mut last_block_was_definition_list = false;
+        let mut last_block_was_paragraph_text = false;
         let mut definition_continuation_newlines = 0usize;
         let mut saw_events = false;
         while let Some(event) = events.next() {
@@ -448,6 +501,47 @@ impl TerminalRenderer {
                     }
                     _ => {}
                 }
+            }
+            match &event {
+                // Tracked at every container depth, and through tight list
+                // items whose paragraph tags pulldown omits: a chunk that ends
+                // with paragraph text leaves the paragraph open, so a link
+                // reference definition in the next chunk cannot interrupt it.
+                Event::Text(_) | Event::Code(_) | Event::SoftBreak | Event::HardBreak
+                    if verbatim_depth == 0 && table_depth == 0 =>
+                {
+                    last_block_was_paragraph_text = true;
+                }
+                Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
+                    verbatim_depth += 1;
+                    last_block_was_paragraph_text = false;
+                }
+                Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock) => {
+                    verbatim_depth = verbatim_depth.saturating_sub(1);
+                    last_block_was_paragraph_text = false;
+                }
+                Event::Start(Tag::Table(_)) => {
+                    table_depth += 1;
+                    last_block_was_paragraph_text = false;
+                }
+                Event::End(TagEnd::Table) => {
+                    table_depth = table_depth.saturating_sub(1);
+                    last_block_was_paragraph_text = false;
+                }
+                Event::Start(
+                    Tag::Heading { .. }
+                    | Tag::BlockQuote(_)
+                    | Tag::List(_)
+                    | Tag::Item
+                    | Tag::FootnoteDefinition(_)
+                    | Tag::DefinitionList
+                    | Tag::DefinitionListTitle
+                    | Tag::DefinitionListDefinition
+                    | Tag::MetadataBlock(_),
+                )
+                | Event::Rule
+                | Event::Html(_) => last_block_was_paragraph_text = false,
+                _ => {}
             }
             match &event {
                 Event::Start(_) => tag_depth += 1,
@@ -488,6 +582,7 @@ impl TerminalRenderer {
             trailing_whitespace,
             empty_output_whitespace,
             unresolved_reference_labels,
+            last_block_was_paragraph_text,
         )
     }
 
@@ -1100,6 +1195,10 @@ impl TerminalRenderer {
 }
 
 const STREAM_DEFINITION_TERM: &str = "stream-definition-term";
+// Probe paragraph used to render a streamed chunk that continues an open
+// paragraph: without it, leading lines that look like link reference
+// definitions would be parsed as definitions and dropped.
+const STREAM_PARAGRAPH_PROBE: &str = "stream-paragraph-probe";
 const MAX_DEFERRED_BYTES: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1135,6 +1234,10 @@ pub struct MarkdownStreamState {
     // until a complete non-blank block after this prefix arrives so a
     // definition in the following block still resolves the reference.
     deferred_len: usize,
+    // The last streamed chunk ended with paragraph text and no blank line, so
+    // a following line that looks like a link reference definition is
+    // paragraph continuation text: a definition cannot interrupt a paragraph.
+    paragraph_open_at_end: bool,
     nested_fences: NestedFenceState,
 }
 
@@ -1153,6 +1256,30 @@ fn restore_block_separator_whitespace(whitespace: &str) -> String {
         restored.push('\n');
     }
     restored
+}
+
+/// Returns whether the last line of a line-terminated chunk is blank.
+fn ends_with_blank_line(markdown: &str) -> bool {
+    markdown
+        .strip_suffix('\n')
+        .and_then(|trimmed| trimmed.rsplit('\n').next())
+        .is_some_and(is_markdown_blank)
+}
+
+/// Returns whether `markdown` is a chunk of link reference definitions that
+/// renders nothing on its own. A blank first line, a blank-only chunk, or any
+/// visible block makes this `false`.
+fn is_reference_definition_chunk(markdown: &str) -> bool {
+    let first_line = markdown.split('\n').next().unwrap_or_default();
+    if is_markdown_blank(first_line) {
+        return false;
+    }
+    let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+    let mut parser = Parser::new_ext(markdown, options);
+    if parser.reference_definitions().iter().next().is_none() {
+        return false;
+    }
+    parser.next().is_none()
 }
 
 impl MarkdownStreamState {
@@ -1275,6 +1402,21 @@ impl MarkdownStreamState {
         })?;
         let ready = self.pending[..split].to_string();
         self.pending.drain(..split);
+        let ends_with_blank = ends_with_blank_line(&ready);
+        if self.paragraph_open_at_end && is_reference_definition_chunk(&ready) {
+            let mut rendered = renderer.render_paragraph_continuation(
+                &ready,
+                &self.nested_fences,
+                &self.reference_definitions,
+            );
+            if self.needs_separator {
+                rendered.insert(0, '\n');
+            }
+            self.pending_whitespace.clear();
+            self.pending_leading_whitespace.clear();
+            self.needs_separator = !rendered.ends_with('\n');
+            return Some(rendered);
+        }
 
         let definition_continuation = self.starts_definition_continuation(&ready);
         let continue_definition_list = self.last_block_was_definition_list;
@@ -1289,6 +1431,7 @@ impl MarkdownStreamState {
             trailing_whitespace,
             empty_output_whitespace,
             unresolved_references,
+            ends_with_paragraph_text,
         ) = renderer.render_stream_chunk(
             &ready,
             &mut nested_fences,
@@ -1306,6 +1449,7 @@ impl MarkdownStreamState {
         }
         self.nested_fences = nested_fences;
         self.reference_definitions.push_str(&new_definitions);
+        self.paragraph_open_at_end = ends_with_paragraph_text && !ends_with_blank;
         if rendered.is_empty() {
             // Hidden blocks (comments, empty blockquotes) still end the
             // previous paragraph; blank lines and reference definitions emit
@@ -1373,6 +1517,21 @@ impl MarkdownStreamState {
             None
         } else {
             let pending = std::mem::take(&mut self.pending);
+            let ends_with_blank = ends_with_blank_line(&pending);
+            if self.paragraph_open_at_end && is_reference_definition_chunk(&pending) {
+                let mut rendered = renderer.render_paragraph_continuation(
+                    &pending,
+                    &self.nested_fences,
+                    &self.reference_definitions,
+                );
+                if self.needs_separator {
+                    rendered.insert(0, '\n');
+                }
+                self.pending_whitespace.clear();
+                self.pending_leading_whitespace.clear();
+                self.needs_separator = !rendered.ends_with('\n');
+                return Some(rendered);
+            }
             let definition_continuation = self.starts_definition_continuation(&pending);
             let continue_definition_list = self.last_block_was_definition_list;
             let mut new_definitions = String::new();
@@ -1385,6 +1544,7 @@ impl MarkdownStreamState {
                 _,
                 _,
                 _,
+                ends_with_paragraph_text,
             ) = renderer.render_stream_chunk(
                 &pending,
                 &mut self.nested_fences,
@@ -1393,6 +1553,7 @@ impl MarkdownStreamState {
                 definition_continuation,
                 continue_definition_list,
             );
+            self.paragraph_open_at_end = ends_with_paragraph_text && !ends_with_blank;
             self.reference_definitions.push_str(&new_definitions);
 
             let deferred_leading = std::mem::take(&mut self.pending_leading_whitespace);
@@ -8545,6 +8706,29 @@ mod tests {
         assert_eq!(
             expected,
             "\u{2022} \n\n  \u{2022} nested\nx\n~~~\n~~~\n| a |\t|"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_reference_definition_after_nested_ordered_quote_fence_and_close_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. >\t```\n[x]: /a\n   - x\n\t~~~\n  [z]: /c\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "1. \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{2022} x\n~~~\n[z]: /c"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
