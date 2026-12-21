@@ -2262,8 +2262,18 @@ fn find_stream_safe_boundary_with_term(
             // the next non-blank line before accepting the boundary. A blank
             // line indented by a full tab stop after a reference definition is
             // consumed differently by the parser, which emits a leading break
-            // instead of treating it as an ordinary block boundary.
-            if !in_indented_code && line_indent < 4 && !nested_fence_blocks && !boundaries_blocked {
+            // instead of treating it as an ordinary block boundary. An empty
+            // list item cannot span a blank line, so a following indented line
+            // is measured against the enclosing container, where four columns
+            // start an indented code block that the blank line stays inside.
+            let after_empty_list_item = list_stack
+                .last()
+                .is_some_and(|&(_, _, has_content)| !has_content);
+            if !in_indented_code
+                && (line_indent < 4 || after_empty_list_item)
+                && !nested_fence_blocks
+                && !boundaries_blocked
+            {
                 if list_stack.is_empty() && definition_stack.is_empty() {
                     last_boundary = Some(line_end);
                     // A blank line at the footnote container's top ends an
@@ -8867,6 +8877,28 @@ mod tests {
         assert_eq!(
             expected,
             "\u{2502} \u{2022} x\n\u{2502} ---\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_indented_ordered_item_and_fence_after_empty_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   - \n    \n\t\t1. y\n  \n    ```x\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2022} \n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
