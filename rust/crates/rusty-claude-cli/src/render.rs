@@ -2017,7 +2017,9 @@ fn find_stream_safe_boundary_from(
     // A normalization fence opened inside a container or HTML block must not
     // outlive that container: once the container ends, only fence-like lines
     // can still extend the normalization pair; ordinary content releases the
-    // hold so a stray fence cannot stall the rest of the stream.
+    // hold so a stray fence cannot stall the rest of the stream. A later fence
+    // line re-arms the hold because it can open a new pair whose earlier
+    // fence would still need rewriting in a later chunk.
     let mut nested_fence_container_ended = false;
     let mut nested_fence_hold_released = false;
     let mut quote_open_depth = 0usize;
@@ -2058,13 +2060,12 @@ fn find_stream_safe_boundary_from(
             .fence_info
             .get(index)
             .is_some_and(Option::is_some);
-        if !nested_fence_open {
+        if !nested_fence_open || nested_fence_line {
             nested_fence_container_ended = false;
             nested_fence_hold_released = false;
         } else if nested_fence_container_ended
             && !nested_fence_hold_released
             && !is_markdown_blank(line_without_newline)
-            && !nested_fence_line
         {
             nested_fence_hold_released = true;
         }
@@ -9059,6 +9060,25 @@ mod tests {
             expected,
             "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ```\n\n---"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_repeated_nested_quote_fence_sequence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
+        let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ````\n\n---\n\n\u{2022} \n\n\u{256d}\u{2500} code\nx\n\u{2570}\u{2500}\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ````\n\n---";
+        assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
