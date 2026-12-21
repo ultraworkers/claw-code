@@ -2012,6 +2012,10 @@ fn find_stream_safe_boundary_with_term(
     let mut nested_fence_container_ended = false;
     let mut nested_fence_hold_released = false;
     let mut quote_open_depth = 0usize;
+    // Content indent of an open list item inside the current blockquote.
+    // Fence openers indented to it are still at the start of the item's
+    // content even when a tab advances past three columns.
+    let mut quote_list_content_indent: Option<(usize, usize)> = None;
     let mut last_line_blank = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
@@ -2251,6 +2255,7 @@ fn find_stream_safe_boundary_with_term(
             quote_block = None;
             quote_paragraph_open = false;
             quote_open_depth = 0;
+            quote_list_content_indent = None;
             // Blank lines inside an indented code block belong to that block;
             // splitting there would render one block as two framed blocks.
             // Blank lines inside a list keep its nesting context open; wait for
@@ -2623,6 +2628,30 @@ fn find_stream_safe_boundary_with_term(
         if quote_block.is_some_and(|block| quote_depth < block.depth()) {
             quote_block = None;
         }
+        let (quote_indent_bytes, quote_indent) = leading_whitespace(quote_rest, quote_column);
+        let quote_content = if quote_indent <= 3 {
+            &quote_rest[quote_indent_bytes..]
+        } else {
+            quote_rest
+        };
+        if quote_depth == 0
+            || quote_list_content_indent.is_some_and(|(depth, _)| depth != quote_depth)
+        {
+            quote_list_content_indent = None;
+        }
+        if quote_list_content_indent
+            .is_some_and(|(_, content_indent)| quote_indent < content_indent)
+        {
+            quote_list_content_indent = None;
+        }
+        if quote_depth > 0 && quote_indent <= 3 {
+            if let Some((_, content_indent, _)) = list_item_content(quote_content) {
+                quote_list_content_indent = Some((quote_depth, quote_indent + content_indent));
+            }
+        }
+        let quote_fence_base_indent = quote_list_content_indent
+            .filter(|&(depth, _)| depth == quote_depth)
+            .map_or(0, |(_, content_indent)| content_indent);
 
         // An unquoted metadata opener after a quoted paragraph starts a new
         // block, even though the blockquote keeps `at_block_start` false for
@@ -2801,13 +2830,9 @@ fn find_stream_safe_boundary_with_term(
             }
         }
         if !in_quote_block && quote_depth > 0 {
-            let (quote_indent_bytes, quote_indent) = leading_whitespace(quote_rest, quote_column);
-            let quote_content = if quote_indent <= 3 {
-                &quote_rest[quote_indent_bytes..]
-            } else {
-                quote_rest
-            };
-            if let Some(opener) = parse_fence_opener_at_from(quote_rest, 0, quote_column) {
+            if let Some(opener) =
+                parse_fence_opener_at_from(quote_rest, quote_fence_base_indent, quote_column)
+            {
                 quote_block = Some(QuoteBlockState::Fence {
                     opener,
                     depth: quote_depth,
@@ -8811,6 +8836,28 @@ mod tests {
         assert_eq!(
             expected,
             "1. \n\u{2502} x\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_indented_dash_and_thematic_break_after_quote_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> \t- x\n  > \t```\n\t- \n   \n\t---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
