@@ -2407,8 +2407,18 @@ fn find_stream_safe_boundary_from(
             footnote_open = true;
         }
 
+        // A line that opens nothing but empty list items leaves no block
+        // behind, so the enclosing item is still at the start of a block and
+        // an indented line after it can open one (including a metadata
+        // delimiter).
+        let after_empty_list_markers = index
+            .checked_sub(1)
+            .and_then(|previous| lines.get(previous))
+            .and_then(|line| line.strip_suffix('\n'))
+            .is_some_and(|line| is_empty_list_marker_line(line.trim_end_matches('\r')));
         let container_block_start = at_block_start
             || was_after_reference_definition
+            || after_empty_list_markers
             || list_stack
                 .last()
                 .is_some_and(|&(_, _, has_content)| !has_content);
@@ -3518,6 +3528,23 @@ fn is_footnote_definition_at(line: &str, base_indent: usize) -> bool {
 /// content, so the following indented lines start a new block.
 fn is_empty_footnote_definition(line: &str) -> bool {
     footnote_definition_content(line).is_some_and(is_markdown_blank)
+}
+
+/// Returns whether `line` holds nothing but list markers whose innermost item
+/// is empty. Such a line opens only empty items, so it leaves no block behind
+/// for the enclosing container.
+fn is_empty_list_marker_line(line: &str) -> bool {
+    let mut content = line;
+    loop {
+        let Some((_, _, item_content)) = list_item_content(content) else {
+            return false;
+        };
+        let item_content = item_content.trim();
+        if item_content.is_empty() {
+            return true;
+        }
+        content = item_content;
+    }
 }
 
 /// Returns whether `line` is a single complete HTML open or closing tag.
@@ -8992,6 +9019,35 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_indented_dash_after_empty_nested_list_item_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "1.\t- \n\t---\n  </div>\n1. - x\n   ---\n1. > \n  \n---\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "1. \n  \u{2022} \n\n  </div>\n1. - x\n   ---\n1. > \n\n---"
+        );
+        for markdown in [
+            reproducer,
+            "1.\t- \r\n\t---\r\n  </div>\r\n1. - x\r\n   ---\r\n1. > \r\n  \r\n---\r\n",
+            "1.\t- \n\t---\ntext\n\n---\n",
+            "1. - - \n   ---\ntext\n\n---\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
     }
 
     #[test]
