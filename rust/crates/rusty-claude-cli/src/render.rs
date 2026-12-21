@@ -1227,14 +1227,21 @@ pub struct MarkdownStreamState {
     // spacing instead of a full block separator.
     definition_continuation_newlines: usize,
     // An unresolved reference link may be resolved by a definition in a later
-    // chunk, so the buffer is held until the definition arrives, the pending
-    // buffer reaches MAX_DEFERRED_BYTES, or the caller flushes.
+    // chunk. Hold the chunk briefly, then release it if no definition arrives.
     deferred: bool,
     deferred_labels: Vec<String>,
-    // Labels abandoned by a size-limit release. Their buffer is only still
+    // Labels abandoned by a forced release. Their buffer is only still
     // pending because a newer unresolved reference deferred it; they must not
-    // keep blocking that buffer when newer references resolve.
+    // keep blocking that buffer when newer references resolve. A release
+    // triggered by new content only abandons labels seen once in the released
+    // chunk unless pending content still suggests a definition may follow;
+    // repeated labels stay deferred until a definition arrives or the buffer
+    // hits MAX_DEFERRED_BYTES.
     released_labels: Vec<String>,
+    // Length of `pending` when resolution was deferred. A forced release waits
+    // until a complete non-blank block after this prefix arrives so a
+    // definition in the following block still resolves the reference.
+    deferred_len: usize,
     // The last streamed chunk ended with paragraph text and no blank line, so
     // a following line that looks like a link reference definition is
     // paragraph continuation text: a definition cannot interrupt a paragraph.
@@ -1322,10 +1329,53 @@ impl MarkdownStreamState {
                 .is_some_and(|line| definition_item_content_indent(line).is_some())
     }
 
+    fn matching_deferred_definition_line<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let line = line.trim_end_matches('\r');
+        let line = line.trim_start();
+        // A definition-like line may sit inside a blockquote or indented
+        // container; the label is still plausible definition evidence.
+        let (_, rest) = strip_blockquote_markers(line, usize::MAX);
+        let rest = rest.trim_start();
+        let after_open = rest.strip_prefix('[')?;
+        let (label, after_close) = after_open.rsplit_once("]:")?;
+        if label.is_empty() {
+            return None;
+        }
+        let synthetic = format!("[{label}]: x\n");
+        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+        let parser = Parser::new_ext(&synthetic, options);
+        let definitions = parser.reference_definitions();
+        self.deferred_labels
+            .iter()
+            .any(|deferred| definitions.get(deferred).is_some())
+            .then_some(after_close)
+    }
+
+    fn ends_with_deferred_definition_opener(&self, markdown: &str) -> bool {
+        let Some(last_line) = markdown
+            .strip_suffix('\n')
+            .and_then(|trimmed| trimmed.rsplit('\n').next())
+        else {
+            return false;
+        };
+        self.matching_deferred_definition_line(last_line)
+            .is_some_and(is_markdown_blank)
+    }
+
+    fn contains_deferred_definition_line(&self, markdown: &str) -> bool {
+        markdown
+            .lines()
+            .any(|line| self.matching_deferred_definition_line(line).is_some())
+    }
+
     #[must_use]
     pub fn push(&mut self, renderer: &TerminalRenderer, delta: &str) -> Option<String> {
         self.pending.push_str(delta);
         let mut forced_release = false;
+        // A size-limit release abandons every deferred label; a release
+        // triggered by content only abandons labels without definition
+        // evidence that appear once.
+        let mut release_all_labels = false;
         let mut deferred_split = None;
         if self.deferred {
             let seed_term = self.last_block_was_paragraph.then_some(0);
@@ -1333,7 +1383,6 @@ impl MarkdownStreamState {
             if let Some(boundary) = self.matching_definition_boundary(&self.pending) {
                 if boundary < self.pending.len() || self.pending.len() >= MAX_DEFERRED_BYTES {
                     deferred_split = Some(boundary.max(safe_boundary.unwrap_or(0)));
-                    self.deferred_labels.clear();
                 } else {
                     // A definition at the tail of the pending buffer may still
                     // receive a title continuation on the next line.
@@ -1341,16 +1390,29 @@ impl MarkdownStreamState {
                 }
             } else if self.pending.len() >= MAX_DEFERRED_BYTES {
                 forced_release = true;
+                release_all_labels = true;
+            } else if !self.ends_with_deferred_definition_opener(&self.pending)
+                && !self.contains_deferred_definition_line(&self.pending)
+                && !is_only_blank_or_thematic_break(delta)
+                && safe_boundary.is_some_and(|boundary| {
+                    boundary > self.deferred_len
+                        && !is_only_blank_thematic_break_fence_or_quote_blocks(
+                            &self.pending[self.deferred_len..boundary],
+                        )
+                })
+            {
+                // New non-blank content arrived with no definition-like line
+                // pending, so a later definition is no longer expected for
+                // ordinary bracket text.
+                forced_release = true;
             } else {
-                // An unresolved reference label can still be resolved by a
-                // definition that arrives in a later chunk, and one-shot
-                // rendering resolves against the whole document. Releasing it
-                // when new content arrives would render the reference
-                // literally, so hold the buffer until the definition arrives,
-                // the size limit is reached, or the caller flushes.
                 return None;
             }
+            if !forced_release {
+                self.deferred_labels.clear();
+            }
             self.deferred = false;
+            self.deferred_len = 0;
         }
         let split = deferred_split.or_else(|| {
             find_stream_safe_boundary_with_term(
@@ -1400,9 +1462,22 @@ impl MarkdownStreamState {
             continue_definition_list,
         );
         if forced_release {
-            // Only the size limit abandons labels: every label still deferred
-            // now is released, so it must not keep blocking this buffer.
-            self.released_labels.append(&mut self.deferred_labels);
+            if release_all_labels {
+                self.released_labels.append(&mut self.deferred_labels);
+            } else {
+                // Keep labels that still have pending definition evidence or
+                // occur more than once; abandon one-off ordinary bracket text
+                // so later streamed output is not stalled.
+                for label in std::mem::take(&mut self.deferred_labels) {
+                    let occurrences = unresolved_references
+                        .iter()
+                        .filter(|unresolved| **unresolved == label)
+                        .count();
+                    if occurrences <= 1 {
+                        self.released_labels.push(label);
+                    }
+                }
+            }
         }
         let still_unresolved = unresolved_references
             .into_iter()
@@ -1417,6 +1492,7 @@ impl MarkdownStreamState {
             self.pending.insert_str(0, &ready);
             self.deferred = true;
             self.deferred_labels = still_unresolved;
+            self.deferred_len = self.pending.len();
             return None;
         }
         self.released_labels.clear();
@@ -1483,6 +1559,7 @@ impl MarkdownStreamState {
         self.deferred = false;
         self.deferred_labels.clear();
         self.released_labels.clear();
+        self.deferred_len = 0;
         if self.pending.chars().all(is_markdown_whitespace) {
             self.pending.clear();
             self.pending_whitespace.clear();
@@ -3770,6 +3847,52 @@ fn is_atx_heading_at(line: &str, base_indent: usize) -> bool {
             .is_none_or(char::is_whitespace)
 }
 
+fn is_only_blank_or_thematic_break(content: &str) -> bool {
+    content.split_inclusive('\n').all(|line| {
+        let line = line
+            .strip_suffix('\n')
+            .unwrap_or(line)
+            .trim_end_matches('\r');
+        is_markdown_blank(line) || is_thematic_break(line)
+    })
+}
+
+/// Returns whether `content` contains only blocks that should not force a
+/// deferred forward reference to be released: blank lines, thematic breaks,
+/// fence blocks (including an incomplete trailing fence), and blockquotes.
+/// Incomplete trailing lines are ignored until the next chunk completes them.
+fn is_only_blank_thematic_break_fence_or_quote_blocks(content: &str) -> bool {
+    let mut open_fence: Option<FenceMarker> = None;
+    for line in content.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        let line = line
+            .strip_suffix('\n')
+            .unwrap_or(line)
+            .trim_end_matches('\r');
+        if let Some(fence) = open_fence {
+            if line_closes_fence(line, fence) {
+                open_fence = None;
+            }
+            continue;
+        }
+        if is_markdown_blank(line) || is_thematic_break(line) {
+            continue;
+        }
+        let (quote_depth, _) = strip_blockquote_markers(line, usize::MAX);
+        if quote_depth > 0 {
+            continue;
+        }
+        if let Some(fence) = parse_fence_opener(line) {
+            open_fence = Some(fence);
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
 fn is_thematic_break(line: &str) -> bool {
     is_thematic_break_at(line, 0)
 }
@@ -5854,13 +5977,8 @@ mod tests {
     }
 
     #[test]
-    fn streamed_unresolved_brackets_release_at_definition_or_size_limit() {
+    fn streamed_incremental_output_resumes_after_unresolved_brackets() {
         let renderer = TerminalRenderer::new();
-        // An unresolved bracket cannot be rendered literally yet: a later
-        // chunk may still define the label, and one-shot rendering resolves
-        // against the whole document. The buffer resumes when the definition
-        // arrives, when it reaches MAX_DEFERRED_BYTES, or when the caller
-        // flushes.
         for markdown in [
             "Use a[0] as an index.\n\nNext paragraph.\n\nFinal paragraph.\n",
             "Status: [WIP]\n\nNext paragraph.\n\nFinal paragraph.\n",
@@ -5878,12 +5996,22 @@ mod tests {
                     output.push_str(&rendered);
                 }
             }
+            for paragraph in ["Next paragraph.", "Final paragraph."] {
+                assert!(
+                    output.contains(paragraph),
+                    "streaming stalled on {paragraph:?} until flush for markdown: {markdown:?}"
+                );
+            }
             if let Some(rendered) = state.flush(&renderer) {
                 output.push_str(&rendered);
             }
             assert_eq!(output, expected, "markdown: {markdown:?}");
         }
+    }
 
+    #[test]
+    fn streamed_unresolved_brackets_release_at_definition_or_size_limit() {
+        let renderer = TerminalRenderer::new();
         // A definition releases the deferred buffer before the caller flushes.
         let markdown =
             "Use a[0] as an index.\n\nNext paragraph.\n\n[0]: /url\n\nFinal paragraph.\n";
