@@ -3225,10 +3225,13 @@ impl HtmlBlockKind {
 
 /// Returns the content after a footnote definition opener (`[^label]:`).
 fn footnote_definition_content(line: &str) -> Option<&str> {
-    let (indent_bytes, indent) = leading_whitespace(line, 0);
-    if indent > 3 {
-        return None;
-    }
+    footnote_definition_content_at(line, 0)
+}
+
+/// Variant of [`footnote_definition_content`] that measures indentation
+/// relative to an open container's content indent.
+fn footnote_definition_content_at(line: &str, base_indent: usize) -> Option<&str> {
+    let (indent_bytes, _) = relative_leading_whitespace(line, base_indent)?;
     let rest = &line[indent_bytes..];
     let after_open = rest.strip_prefix("[^")?;
     let (label, after_colon) = after_open.split_once("]:")?;
@@ -3241,6 +3244,11 @@ fn footnote_definition_content(line: &str) -> Option<&str> {
 /// Returns whether `line` starts a footnote definition.
 fn is_footnote_definition(line: &str) -> bool {
     footnote_definition_content(line).is_some()
+}
+
+/// Variant of [`is_footnote_definition`] relative to an open container.
+fn is_footnote_definition_at(line: &str, base_indent: usize) -> bool {
+    footnote_definition_content_at(line, base_indent).is_some()
 }
 
 /// Returns whether `line` is a footnote definition opener with no inline
@@ -3478,7 +3486,7 @@ fn starts_non_definition_block_with_list_item_at(
         || rest.starts_with('>')
         || is_atx_heading_at(line, base_indent)
         || is_thematic_break_at(line, base_indent)
-        || is_footnote_definition(line)
+        || is_footnote_definition_at(line, base_indent)
         || HtmlBlockKind::opens_on_at(line, false, base_indent).is_some()
 }
 
@@ -8449,6 +8457,28 @@ mod tests {
         let markdown = "- > \n  [z]: /c\n    - \ntext\n   \n  </div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         assert_eq!(expected, "\u{2022} \n\n-\ntext\n\n</div>");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_table_row_after_footnote_and_tab_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > \n    - nested\n    [^1]: x\n\t\t~~~\n\t\t~~~\n| a |\t|\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2022} \n\n  \u{2022} nested\nx\n~~~\n~~~\n| a |\t|"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
