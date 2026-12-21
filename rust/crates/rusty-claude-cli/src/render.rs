@@ -2547,6 +2547,11 @@ fn find_stream_safe_boundary_with_term(
                 }
                 if list_stack.is_empty() {
                     at_block_start = true;
+                    // The closed list item also ended any blockquote nested
+                    // inside it; a quoted list item's open paragraph must
+                    // not become a lazy continuation of this dedented line.
+                    quote_paragraph_open = false;
+                    quote_open_depth = 0;
                     if definition_stack.is_empty() && !boundaries_blocked {
                         if footnote_open {
                             deferred_boundary = None;
@@ -8785,6 +8790,28 @@ mod tests {
         let markdown = "1. - x\n   ---\n1. > \n  \n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         assert_eq!(expected, "1. \n  \u{2022} x\n2. \n\n---");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_indented_ordered_item_and_fence_after_quote_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. > x\n  > \t```\n\t\t1. y\n  \n    ```x\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "1. \n\u{2502} x\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
