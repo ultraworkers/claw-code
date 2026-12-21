@@ -2030,11 +2030,14 @@ fn find_stream_safe_boundary_with_term(
         let line_without_newline = content.trim_end_matches('\r');
         let preceded_by_blank = last_line_blank;
         last_line_blank = false;
-        pending_metadata_openers
-            .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
+        // The closing delimiter of a pending opener belongs to that metadata
+        // block, so it must not be treated as a boundary: measure the block
+        // before retiring the opener that this line closes.
         let boundaries_blocked = pending_metadata_openers
             .first()
             .is_some_and(|&(_, start)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
+        pending_metadata_openers
+            .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
         let was_after_reference_definition = after_reference_definition;
         after_reference_definition = false;
         let nested_fence_open = nested_fence_scan
@@ -8921,6 +8924,28 @@ mod tests {
         assert_eq!(
             expected,
             "\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_dash_after_nested_list_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n ```\n\n---"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
