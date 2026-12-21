@@ -1234,8 +1234,9 @@ pub struct MarkdownStreamState {
     // pending because a newer unresolved reference deferred it; they must not
     // keep blocking that buffer when newer references resolve. A release
     // triggered by new content only abandons labels seen once in the released
-    // chunk; repeated labels stay deferred until a definition arrives or the
-    // buffer hits MAX_DEFERRED_BYTES.
+    // chunk unless pending content still suggests a definition may follow;
+    // repeated labels stay deferred until a definition arrives or the buffer
+    // hits MAX_DEFERRED_BYTES.
     released_labels: Vec<String>,
     // Length of `pending` when resolution was deferred. A forced release waits
     // until a complete non-blank block after this prefix arrives so a
@@ -1330,11 +1331,11 @@ impl MarkdownStreamState {
 
     fn matching_deferred_definition_line<'a>(&self, line: &'a str) -> Option<&'a str> {
         let line = line.trim_end_matches('\r');
-        let (indent_bytes, indent) = leading_whitespace(line, 0);
-        if indent > 3 {
-            return None;
-        }
-        let rest = &line[indent_bytes..];
+        let line = line.trim_start();
+        // A definition-like line may sit inside a blockquote or indented
+        // container; the label is still plausible definition evidence.
+        let (_, rest) = strip_blockquote_markers(line, usize::MAX);
+        let rest = rest.trim_start();
         let after_open = rest.strip_prefix('[')?;
         let (label, after_close) = after_open.rsplit_once("]:")?;
         if label.is_empty() {
@@ -1372,7 +1373,8 @@ impl MarkdownStreamState {
         self.pending.push_str(delta);
         let mut forced_release = false;
         // A size-limit release abandons every deferred label; a release
-        // triggered by content only abandons labels that appear once.
+        // triggered by content only abandons labels without definition
+        // evidence that appear once.
         let mut release_all_labels = false;
         let mut deferred_split = None;
         if self.deferred {
@@ -1399,6 +1401,9 @@ impl MarkdownStreamState {
                         )
                 })
             {
+                // New non-blank content arrived with no definition-like line
+                // pending, so a later definition is no longer expected for
+                // ordinary bracket text.
                 forced_release = true;
             } else {
                 return None;
@@ -1460,10 +1465,9 @@ impl MarkdownStreamState {
             if release_all_labels {
                 self.released_labels.append(&mut self.deferred_labels);
             } else {
-                // A label that occurs more than once still awaits a single
-                // definition, and repeated references usually come before a
-                // definition that arrives in a later block. Keep those
-                // deferred; only one-off bracket text is abandoned now.
+                // Keep labels that still have pending definition evidence or
+                // occur more than once; abandon one-off ordinary bracket text
+                // so later streamed output is not stalled.
                 for label in std::mem::take(&mut self.deferred_labels) {
                     let occurrences = unresolved_references
                         .iter()
@@ -6006,6 +6010,52 @@ mod tests {
     }
 
     #[test]
+    fn streamed_unresolved_brackets_release_at_definition_or_size_limit() {
+        let renderer = TerminalRenderer::new();
+        // A definition releases the deferred buffer before the caller flushes.
+        let markdown =
+            "Use a[0] as an index.\n\nNext paragraph.\n\n[0]: /url\n\nFinal paragraph.\n";
+        let expected = renderer.render_markdown(markdown);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        assert!(
+            output.contains("Next paragraph."),
+            "a later definition must release the deferred buffer before flush"
+        );
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(output, expected, "markdown: {markdown:?}");
+
+        // The size limit releases the buffer even when no definition arrives.
+        let mut markdown = String::from("Use a[0] as an index.\n");
+        while markdown.len() <= MAX_DEFERRED_BYTES {
+            markdown.push_str("paragraph text\n\n");
+        }
+        let expected = renderer.render_markdown(&markdown);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        assert!(
+            !strip_ansi(&output).trim().is_empty(),
+            "unresolved bracket must not defer output past {MAX_DEFERRED_BYTES} bytes"
+        );
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(output, expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
     fn streamed_forward_reference_in_blockquote_before_definition_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         // Variants where the definition arrives while the deferral is still
@@ -9154,6 +9204,25 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_single_unresolved_reference_label_resolves_against_later_definition_at_end() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  [z]: /c\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n[x]: /a\n";
+        let expected = "\u{2022} \n\u{2502} y\n\u{2502} [x](/a): /d\n\ntext\n[z](/c): /g\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
+        assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
     }
 
     #[test]
