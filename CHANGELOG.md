@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.198] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now treats a reference definition as a lazy continuation anchor, so a nested list item after a blockquote, reference definition, and table renders with the same indentation as one-shot rendering (#3858)
+
 ## [0.1.197] - 2026-12-20
 
 ### Fixed
