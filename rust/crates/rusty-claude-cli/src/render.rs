@@ -2354,7 +2354,9 @@ fn find_stream_safe_boundary_with_term(
                 .unwrap_or(0);
             let lazy_continuation = deferred_boundary.is_none()
                 && !preceded_by_blank
-                && (paragraph_term_indent.is_some() || quote_paragraph_open)
+                && (paragraph_term_indent.is_some()
+                    || quote_paragraph_open
+                    || was_after_reference_definition)
                 && !starts_non_definition_block_after_paragraph_at(
                     line_without_newline,
                     surviving_container_indent,
@@ -8405,6 +8407,25 @@ mod tests {
             expected,
             "1. \n  \u{2022} x\n  \u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n2. y"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_nested_empty_list_after_quote_reference_and_table_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > \n  [z]: /c\n| a |\t|\n   \n   - \n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(expected, "\u{2022} \n\n| a |\t|\n\n  \u{2022}");
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
