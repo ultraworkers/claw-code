@@ -3264,13 +3264,14 @@ fn find_stream_safe_boundary_from(
             // line starts a new block inside the item (for example indented
             // code relative to the item's content indent). The same applies
             // to an item containing only an empty blockquote, a thematic
-            // break, or an ATX heading, which is a block of its own rather
-            // than paragraph text.
+            // break, an ATX heading, or an HTML block, which is a block of
+            // its own rather than paragraph text.
             || list_item.is_some_and(|(_, _, content)| {
                 let (_, rest) = strip_blockquote_markers(content, usize::MAX);
                 is_markdown_blank(rest)
                     || is_thematic_break(rest)
                     || is_atx_heading_at(rest, 0)
+                    || HtmlBlockKind::opens_on(rest, true).is_some()
             });
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
@@ -9779,6 +9780,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "   1.\t# h\n\t\t</pre>\n      1.\t# h\n   \t\t~~~\n    > ```<div>\n";
         let expected = "1. \n\nh\n\n</pre>\n\n\u{256d}\u{2500} text\n  1.\t# h\n\t~~~\n> ```<div>\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_ordered_item_blockquote_div_after_tilde_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  1. > <!--\n    \t</pre>\n    -\t# h\n      ~~~xz\n\t> <div>\n";
+        let expected = "1. \n\n\u{2502} <!--\n\n   </pre>\n\n\u{256d}\u{2500} text\n-\t# h\n  ~~~xz\n> <div>\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
