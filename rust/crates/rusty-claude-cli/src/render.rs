@@ -3110,7 +3110,12 @@ fn find_stream_safe_boundary_from(
                     depth: quote_depth,
                 });
                 in_quote_block = true;
-            } else if let Some(kind) = HtmlBlockKind::opens_on(quote_content, at_block_start) {
+            } else if let Some(kind) = HtmlBlockKind::opens_on(
+                quote_content,
+                // A newly opened blockquote level starts at a block start inside
+                // the quote even when the outer container is mid-paragraph.
+                at_block_start || quote_depth > quote_open_depth,
+            ) {
                 in_quote_block = true;
                 if !kind.closes_on(quote_rest) {
                     quote_block = Some(QuoteBlockState::Html {
@@ -9674,6 +9679,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = " -\ty\n    1. > ---\n \t```a\tb\n---\n";
         let expected = "\u{2022} y\n  1. \n\n\u{256d}\u{2500} a\tb\n\u{2570}\u{2500}\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_ordered_item_after_indented_tilde_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   - y\n\t\t> </pre>\n\t\t> - | a |\n\t1) \n      ~~~|---|\n \t1.\ty\n";
+        let expected = "\u{2022} y\n\n\u{2502} </pre>\n\u{2502} - | a |\n\n\u{256d}\u{2500} text\n1) \n  ~~~|---|\n1.\ty\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
