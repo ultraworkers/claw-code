@@ -692,6 +692,29 @@ OPENAI_API_KEY="${BULLMODEL_API_KEY:?Set BULLMODEL_API_KEY first}" \
 
 Claw strips `local/` before sending the request over `/v1/chat/completions`, so model IDs (such as `deepseek-v4.1-flash`, `gpt-5.4-mini`, or `claude-sonnet-5.5`) stay routed through `https://api.bullmodel.com/v1`. See the [BullModel docs](https://www.bullmodel.com/docs) and [model list](https://www.bullmodel.com/models) for setup details.
 
+## AIGROW
+
+[AIGROW](https://aigrow.gg/ai-api) is an independent reseller of prepaid API access to Claude, GPT, Gemini, Grok, Qwen, and Kimi models. It serves OpenAI Chat Completions at `https://aigrow.gg/v1`. The model list, with context windows and per-token prices, is public and needs no key:
+
+```bash
+curl -fsS --max-time 30 https://aigrow.gg/v1/models |
+  jq -r '.data[] | [.id, .context_window] | @tsv'
+```
+
+For a live, billable prompt, create a key in the [AIGROW dashboard](https://aigrow.gg/dashboard/api) (prepaid credit, no free tier) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://aigrow.gg/v1" \
+OPENAI_API_KEY="${AIGROW_API_KEY:?Set AIGROW_API_KEY first}" \
+  claw --model "local/gpt-6.2-sol" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+AIGROW ids have no vendor prefix (`gpt-6.2-sol`, `gemini-4-hydrogen`, `grok-4.7`). Keep `local/` in front of them: Claw removes it before sending the request, and the id reaches AIGROW unchanged.
+
+Claude models also answer on the Anthropic Messages API, so the native route works for them: set `ANTHROPIC_BASE_URL` to `https://aigrow.gg` (no `/v1`) and `ANTHROPIC_API_KEY` to the same key, then run `--model "claude-sonnet-5.5"`. Other models are not served on that route.
+
+See the [AIGROW setup guide](https://aigrow.gg/ai-api/guide) for keys and account setup.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
