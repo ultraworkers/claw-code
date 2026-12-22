@@ -2942,8 +2942,20 @@ fn find_stream_safe_boundary_from(
         }
 
         let fence_opener = if let Some((_, content_indent, content)) = list_item {
-            parse_fence_opener(content).map(|mut fence| {
-                fence.base_indent = content_indent;
+            // A nested list item can open a fence on the same line, for
+            // example `- - ```. Track the innermost content indent so the
+            // following lines stay inside the fence instead of reparsing as
+            // paragraph text and ending the containers early (#3319).
+            let mut nested_content = content;
+            let mut nested_content_indent = content_indent;
+            while let Some((_, next_content_indent, next_content)) =
+                list_item_content(nested_content)
+            {
+                nested_content = next_content;
+                nested_content_indent += next_content_indent;
+            }
+            parse_fence_opener(nested_content).map(|mut fence| {
+                fence.base_indent = nested_content_indent;
                 fence
             })
         } else if let Some((_, content_indent, content)) = definition_item {
@@ -9546,5 +9558,32 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_code_item_continuation_before_indented_div_keeps_single_text_block_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   - - ```\n\t\t[z]: /l\n \t1) # h\n\t ~~~x[z]: /l\n    <div>\n";
+        // The four-space indented `<div>` line lazily continues the block
+        // opened at the dedented `1) # h` line, so the streamed renderer must
+        // keep one text block instead of closing it before `<div>`.
+        let expected = "\u{2022} \n  \u{2022} \n\n\u{256d}\u{2500} code\n [z]: /l\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n1) # h\n ~~~x[z]: /l\n<div>\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
