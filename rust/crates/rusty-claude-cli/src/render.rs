@@ -2762,11 +2762,13 @@ fn find_stream_safe_boundary_from(
                     top.2 = true;
                 }
             } else {
+                let mut closed_item = false;
                 while list_stack
                     .last()
                     .is_some_and(|&(_, content, _)| content > indent)
                 {
                     list_stack.pop();
+                    closed_item = true;
                 }
                 if list_stack.is_empty() {
                     at_block_start = true;
@@ -2783,6 +2785,14 @@ fn find_stream_safe_boundary_from(
                         }
                     }
                 } else {
+                    if closed_item {
+                        // A blockquote nested in the closed inner item also
+                        // ended with it, even when an outer list item stays
+                        // open. Its open paragraph must not lazily continue
+                        // the dedented line.
+                        quote_paragraph_open = false;
+                        quote_open_depth = 0;
+                    }
                     if !boundaries_blocked {
                         deferred_boundary = None;
                     }
@@ -9857,6 +9867,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "   - > <div>\n      > - y\n \t1) # h\n\t ```|---|\n \t~~~x| a |\n";
         let expected = "\u{2022} \n\n\u{2502} <div>\n\u{2502} - y\n\n\u{256d}\u{2500} text\n1) # h\n ```|---|\n~~~x| a |\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_blockquote_heading_then_nested_fences_tilde_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  1. z\n      - > y\n      > \t# h\n \t1) z\n\t - - ```\n    ~~~x-->\n";
+        let expected = "1. z\n  \u{2022} \n\u{2502} y\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} # h\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n1) z\n - - ```\n~~~x-->\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
