@@ -10,6 +10,12 @@ fn env_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+fn env_guard() -> std::sync::MutexGuard<'static, ()> {
+    env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn temp_path(name: &str) -> PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -73,9 +79,7 @@ fn with_cwd<T>(cwd: &Path, f: impl FnOnce() -> T) -> T {
 
 #[test]
 fn direct_paths_allow_workspace_file_and_deny_absolute_outside_file() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = env_guard();
     let root = temp_path("direct");
     fs::create_dir_all(root.join("src")).expect("create workspace");
     fs::write(root.join("src/lib.rs"), "workspace\n").expect("write workspace file");
@@ -97,9 +101,7 @@ fn direct_paths_allow_workspace_file_and_deny_absolute_outside_file() {
 
 #[test]
 fn file_tool_direct_outside_path_is_denied_before_reading() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = env_guard();
     let root = temp_path("file-tool-direct");
     fs::create_dir_all(&root).expect("create workspace");
     let outside = temp_path("file-tool-secret.txt");
@@ -116,9 +118,7 @@ fn file_tool_direct_outside_path_is_denied_before_reading() {
 #[cfg(unix)]
 #[test]
 fn symlink_resolving_outside_workspace_is_denied_before_execution() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = env_guard();
     let root = temp_path("symlink");
     fs::create_dir_all(&root).expect("create workspace");
     let outside = temp_path("symlink-secret.txt");
@@ -135,9 +135,7 @@ fn symlink_resolving_outside_workspace_is_denied_before_execution() {
 
 #[test]
 fn shell_expansion_and_glob_parent_traversal_are_denied_before_execution() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = env_guard();
     let root = temp_path("expansion");
     fs::create_dir_all(&root).expect("create workspace");
 
@@ -160,9 +158,7 @@ fn shell_expansion_and_glob_parent_traversal_are_denied_before_execution() {
 
 #[test]
 fn nested_worktree_paths_are_allowed_but_parent_escape_is_denied() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = env_guard();
     let root = temp_path("worktree");
     let worktree = root.join("main").join("linked-worktree");
     fs::create_dir_all(worktree.join("src")).expect("create worktree");
@@ -180,6 +176,7 @@ fn nested_worktree_paths_are_allowed_but_parent_escape_is_denied() {
 
 #[test]
 fn windows_style_absolute_paths_are_denied_before_execution() {
+    let _guard = env_guard();
     for (name, command) in [
         (
             "windows drive backslash",
