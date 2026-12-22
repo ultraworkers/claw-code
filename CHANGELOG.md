@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.225] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown detects HTML block openers on nested list items such as "- - <!--" using the innermost nested content indent, keeping the continuation text block open like one-shot rendering (#3915)
+
 ## [0.1.224] - 2026-12-22
 
 ### Fixed
