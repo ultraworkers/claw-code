@@ -2102,6 +2102,10 @@ fn find_stream_safe_boundary_from(
     // GFM tables at the top level end a paragraph: an ordered list item that
     // cannot interrupt a paragraph can still start after a table.
     let mut top_level_table = false;
+    // A GFM table inside a list item is still a block of its own, so the
+    // header and delimiter lines end the item's paragraph and body rows stay
+    // literal until another block starts.
+    let mut container_table = false;
     // Metadata blocks end with a single newline in the one-shot renderer, so
     // keep the following block in the same chunk instead of inserting a
     // blank-line separator between them.
@@ -2389,6 +2393,18 @@ fn find_stream_safe_boundary_from(
                 // Table rows are literal table content until a blank line or
                 // another block starts. Keep the following line at a block
                 // start so list items are recognized after the table ends.
+                at_block_start = true;
+                paragraph_term_indent = None;
+                continue;
+            }
+        }
+
+        if container_table {
+            let (indent_bytes, _) = leading_whitespace(line_without_newline, 0);
+            let table_content = &line_without_newline[indent_bytes..];
+            if is_markdown_blank(table_content) || starts_non_definition_block(table_content) {
+                container_table = false;
+            } else {
                 at_block_start = true;
                 paragraph_term_indent = None;
                 continue;
@@ -3190,21 +3206,34 @@ fn find_stream_safe_boundary_from(
         }
         if !in_quote_block && quote_depth == 0 && is_table_delimiter_line(quote_rest) {
             let delimiter_cells = table_delimiter_cell_count(quote_rest);
-            let previous_is_header = index
+            let previous_line = index
                 .checked_sub(1)
                 .and_then(|previous| lines.get(previous))
                 .and_then(|line| line.strip_suffix('\n'))
-                .is_some_and(|line| {
-                    let line = line.trim_end_matches('\r');
-                    let (previous_depth, previous_rest) =
-                        strip_blockquote_markers(line, usize::MAX);
-                    previous_depth == 0
-                        && delimiter_cells.is_some_and(|cells| {
-                            table_header_cell_count(previous_rest) == Some(cells)
+                .map(|line| line.trim_end_matches('\r'));
+            let previous_is_header = previous_line.is_some_and(|line| {
+                let (previous_depth, previous_rest) = strip_blockquote_markers(line, usize::MAX);
+                previous_depth == 0
+                    && delimiter_cells
+                        .is_some_and(|cells| table_header_cell_count(previous_rest) == Some(cells))
+            });
+            let previous_is_container_header = previous_line.is_some_and(|line| {
+                let (previous_depth, previous_rest) = strip_blockquote_markers(line, usize::MAX);
+                previous_depth == 0
+                    && delimiter_cells.is_some_and(|cells| {
+                        list_item_content(previous_rest).is_some_and(|(_, _, content)| {
+                            let mut content = content;
+                            while let Some((_, _, nested)) = list_item_content(content) {
+                                content = nested;
+                            }
+                            table_header_cell_count(content) == Some(cells)
                         })
-                });
+                    })
+            });
             if previous_is_header && list_stack.is_empty() && definition_stack.is_empty() {
                 top_level_table = true;
+            } else if previous_is_container_header && !list_stack.is_empty() {
+                container_table = true;
             }
         }
         let in_quote_table = quote_table_depth.is_some_and(|depth| quote_depth >= depth);
@@ -3245,6 +3274,7 @@ fn find_stream_safe_boundary_from(
             && !in_quote_block
             && !in_quote_table
             && !top_level_table
+            && !container_table
             && !in_indented_code
             && !is_atx_heading_at(line_without_newline, container_indent)
             && !is_thematic_break_at(line_without_newline, container_indent)
@@ -3295,6 +3325,7 @@ fn find_stream_safe_boundary_from(
         at_block_start = in_quote_block
             || in_quote_table
             || top_level_table
+            || container_table
             || (quote_depth > 0 && !quote_line_continues)
             || is_atx_heading_at(line_without_newline, container_indent)
             || is_thematic_break_at(line_without_newline, container_indent)
@@ -9894,6 +9925,29 @@ mod tests {
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
             "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_table_quote_and_nested_fence_ordered_item_continuation_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   - |---|\n   \t\t|---|\n    >z\n\t - > x\n      ```xa\tb\n\t1. - <div>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2022} \n\u{2502} --- \u{2502}\n\u{2502}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2502}\n\n\u{256d}\u{2500} text\n>z\n - > x\n  ```xa\tb\n1. - <div>\n\u{2570}\u{2500}"
         );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
