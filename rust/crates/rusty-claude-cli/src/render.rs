@@ -2591,6 +2591,31 @@ fn find_stream_safe_boundary_from(
             } else {
                 list_stack.push((marker_indent, content_indent, !content.trim().is_empty()));
             }
+            // A list item can begin with another list item on the same line
+            // (`- - x`), so track the nested content indents as well.
+            let mut nested_content = content;
+            let mut nested_base_indent = content_indent;
+            while let Some((nested_marker_indent, nested_content_indent, nested_rest)) =
+                list_item_content(nested_content)
+            {
+                let nested_marker_indent = nested_base_indent + nested_marker_indent;
+                let nested_content_indent = nested_base_indent + nested_content_indent;
+                let has_content = !nested_rest.trim().is_empty();
+                if let Some(top) = list_stack
+                    .last_mut()
+                    .filter(|(marker, _, _)| *marker == nested_marker_indent)
+                {
+                    top.1 = nested_content_indent;
+                    top.2 = has_content;
+                } else {
+                    list_stack.push((nested_marker_indent, nested_content_indent, has_content));
+                }
+                if !has_content {
+                    break;
+                }
+                nested_content = nested_rest;
+                nested_base_indent = nested_content_indent;
+            }
             if !boundaries_blocked {
                 deferred_boundary = None;
             }
@@ -9258,6 +9283,29 @@ mod tests {
         let markdown = "> \t- x\n> x\n  > \t```\n\t\t1. y\n  \n    ```x\n";
         let expected = "\u{2502} \u{2022} x\n\u{2502} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}";
         assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_thematic_break_after_nested_dash_item_and_blank_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- \t- x\n   \n      ---\n   <div>\n1.\t- \n\t---\n  </div>\n1. - x\n   ---\n1. > \n  \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2022} \n  \u{2022} x\n\n   <div>\n1.\t- \n\t---\n  </div>\n1. - x\n   ---\n1. > \n\n---"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
