@@ -3370,6 +3370,10 @@ fn find_stream_safe_boundary_from(
             // inside a blockquote), or an HTML block, which is a block of its
             // own rather than paragraph text.
             || list_item.is_some_and(|(_, _, content)| {
+                let mut content = content;
+                while let Some((_, _, nested)) = list_item_content(content) {
+                    content = nested;
+                }
                 let (_, rest) = strip_blockquote_markers(content, usize::MAX);
                 is_markdown_blank(rest)
                     || is_thematic_break(rest)
@@ -10096,6 +10100,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "   - > ```\n      1) \n    > \t***\n\t ~~~|---|\n    1) \t\n";
         let expected = "\u{2022} \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n  1. \n\n\u{256d}\u{2500} text\n> \t***\n ~~~|---|\n1) \t\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_tilde_line_after_backtick_tab_continuation_keeps_single_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  1. - # h\n\t\t1.   \n\t- - y\n\t ```\t\n\t~~~xx\n";
+        let expected = "1. \n  \u{2022} \n\nh\n\n    1. \n\n\u{256d}\u{2500} text\n- - y\n ```\t\n~~~xx\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
