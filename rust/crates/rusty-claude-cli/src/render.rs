@@ -2653,6 +2653,7 @@ fn find_stream_safe_boundary_from(
                 .unwrap_or(0);
             let surviving_container_indent = surviving_list_indent.max(surviving_definition_indent);
             *marker_indent < surviving_container_indent.saturating_add(4)
+                && !is_thematic_break_at(line_without_newline, surviving_container_indent)
                 && !indented
                 && (at_block_start
                     || after_empty_list_markers
@@ -9994,5 +9995,29 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_backtick_info_line_continuation_keeps_single_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = " 1. - [x]: /a\n\t\t- - ---\n\t\t    |---|\nx\n\t ```x|---|\n text\n";
+        let expected = "1. \n  \u{2022} \n---\n\n\u{256d}\u{2500} text\n  |---|\n\u{2570}\u{2500}\n\nx\n```x|---|\ntext";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
