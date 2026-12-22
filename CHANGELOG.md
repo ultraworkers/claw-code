@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.219] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown now tracks nested list content indents for list items that begin with another list item on the same line, so an indented thematic break after a nested dash item and blank line no longer emits a spurious dash and rendering matches one-shot (#3903)
+
 ## [0.1.218] - 2026-12-22
 
 ### Fixed
