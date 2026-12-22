@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.238] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown deferred definition detection unwraps blockquote and list-item containers, so a trailing definition-like list item keeps pending shortcut references deferred and resolves them like one-shot rendering (#3943)
+
 ## [0.1.237] - 2026-12-22
 
 ### Fixed
