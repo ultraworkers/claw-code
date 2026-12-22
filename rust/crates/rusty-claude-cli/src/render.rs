@@ -4128,17 +4128,25 @@ fn list_item_content(line: &str) -> Option<(usize, usize, &str)> {
     };
     let after = &rest[marker_len..];
     let (spacing_bytes, spacing) = leading_whitespace(after, indent + marker_len);
-    // CommonMark: 5+ spaces after the marker collapse to one column of
-    // padding, so the remaining spaces belong to an indented code block.
-    let padding = if (1..=4).contains(&spacing) {
-        spacing
-    } else {
-        1
-    };
     let content = if spacing > 4 {
         after
     } else {
         &after[spacing_bytes..]
+    };
+    // CommonMark: 5+ spaces after the marker collapse to one column of
+    // padding, so the remaining spaces belong to an indented code block. An
+    // item whose first line is blank ignores its trailing whitespace, so the
+    // following lines are measured against one column of padding: `-   ` keeps
+    // the same content indent as `-`.
+    // CommonMark: 5+ spaces after the marker collapse to one column of
+    // padding, so the remaining spaces belong to an indented code block. An
+    // item whose first line is blank ignores its trailing whitespace, so the
+    // following lines are measured against one column of padding: `-   ` keeps
+    // the same content indent as `-`.
+    let padding = if is_markdown_blank(content) || spacing > 4 {
+        1
+    } else {
+        spacing
     };
     Some((indent, indent + marker_len + padding, content))
 }
@@ -9460,6 +9468,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n   \n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n\t```\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n   \n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n\t```\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_dash_item_after_indented_fence_and_leading_space_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  -   \n\t\t```| a |\n\t\t```\n \t-\t|---|\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2022} \n\n\u{256d}\u{2500} text\n```| a |\n```\n\u{2570}\u{2500}\n\n  \u{2022} |---|"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
