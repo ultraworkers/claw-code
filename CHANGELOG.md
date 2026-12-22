@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.234] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown treats a list item whose content opens an HTML block like an empty item for paragraph continuation, so a blockquote HTML line after a tilde line stays in one text block like one-shot rendering (#3935)
+- Serialized process-env mutations in tools tests with `env_guard` to stop Windows `STATUS_STACK_BUFFER_OVERRUN` crashes (#3934)
+
 ## [0.1.233] - 2026-12-22
 
 ### Fixed
