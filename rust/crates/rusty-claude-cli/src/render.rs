@@ -2637,6 +2637,7 @@ fn find_stream_safe_boundary_from(
                     || open_list_content_indent
                         .is_some_and(|content_indent| *marker_indent < content_indent))
         });
+        let mut list_item_quote_block: Option<QuoteBlockState> = None;
         if let Some((marker_indent, content_indent, content)) = list_item {
             if !line_in_quote {
                 let (content_quote_depth, content_quote_rest, content_quote_column) =
@@ -2649,6 +2650,32 @@ fn find_stream_safe_boundary_from(
                         false,
                     );
                     quote_open_depth = content_quote_depth;
+                    // A list item whose blockquote content starts an HTML or
+                    // fenced block keeps that block open for following quoted
+                    // lines; otherwise those lines could look like a new
+                    // paragraph and let an unquoted line lazily continue it.
+                    let (quote_indent_bytes, quote_indent) =
+                        leading_whitespace(content_quote_rest, content_quote_column);
+                    let quote_content = if quote_indent <= 3 {
+                        &content_quote_rest[quote_indent_bytes..]
+                    } else {
+                        content_quote_rest
+                    };
+                    if let Some(opener) =
+                        parse_fence_opener_at_from(content_quote_rest, 0, content_quote_column)
+                    {
+                        list_item_quote_block = Some(QuoteBlockState::Fence {
+                            opener,
+                            depth: content_quote_depth,
+                        });
+                    } else if let Some(kind) = HtmlBlockKind::opens_on(quote_content, true) {
+                        if !kind.closes_on(content_quote_rest) {
+                            list_item_quote_block = Some(QuoteBlockState::Html {
+                                kind,
+                                depth: content_quote_depth,
+                            });
+                        }
+                    }
                 } else {
                     quote_paragraph_open = false;
                 }
@@ -3128,6 +3155,9 @@ fn find_stream_safe_boundary_from(
                     });
                 }
             }
+        }
+        if quote_block.is_none() {
+            quote_block = list_item_quote_block;
         }
         if let Some(depth) = quote_table_depth {
             if quote_depth < depth || (quote_depth > 0 && is_markdown_blank(quote_rest)) {
@@ -9803,6 +9833,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "  1. > <!--\n    \t</pre>\n    -\t# h\n      ~~~xz\n\t> <div>\n";
         let expected = "1. \n\n\u{2502} <!--\n\n   </pre>\n\n\u{256d}\u{2500} text\n-\t# h\n  ~~~xz\n> <div>\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_blockquote_list_items_tilde_line_after_indented_backticks_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   - > <div>\n      > - y\n \t1) # h\n\t ```|---|\n \t~~~x| a |\n";
+        let expected = "\u{2022} \n\n\u{2502} <div>\n\u{2502} - y\n\n\u{256d}\u{2500} text\n1) # h\n ```|---|\n~~~x| a |\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
