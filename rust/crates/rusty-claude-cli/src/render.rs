@@ -4138,11 +4138,6 @@ fn list_item_content(line: &str) -> Option<(usize, usize, &str)> {
     // item whose first line is blank ignores its trailing whitespace, so the
     // following lines are measured against one column of padding: `-   ` keeps
     // the same content indent as `-`.
-    // CommonMark: 5+ spaces after the marker collapse to one column of
-    // padding, so the remaining spaces belong to an indented code block. An
-    // item whose first line is blank ignores its trailing whitespace, so the
-    // following lines are measured against one column of padding: `-   ` keeps
-    // the same content indent as `-`.
     let padding = if is_markdown_blank(content) || spacing > 4 {
         1
     } else {
