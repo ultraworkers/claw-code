@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.242] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown list-item block-content detection descends nested list-item content before checking for blank, thematic break, heading, fence, or HTML block starts, so a tilde fence-like continuation line stays in the prior text block and streamed matches one-shot rendering (#3951)
+
 ## [0.1.241] - 2026-12-22
 
 ### Fixed
