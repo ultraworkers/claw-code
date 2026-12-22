@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.222] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown now keeps the stream hold while a fence opened on a continuation line inside a list or definition container stays open, so repeated nested quote fences widen the trailing fence opener to match one-shot rendering (#3909)
+
 ## [0.1.221] - 2026-12-22
 
 ### Fixed
