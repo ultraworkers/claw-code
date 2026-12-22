@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.223] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown keeps blockquote list-item continuation paragraphs open only when the list item content does not start a nested block such as an HTML or fenced code block, so a tilde line after a whitespace-only blank stays in one text block like one-shot rendering (#3911)
+
 ## [0.1.222] - 2026-12-22
 
 ### Fixed
