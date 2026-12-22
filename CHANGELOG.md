@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.239] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection no longer treats a thematic break inside a list/definition container as a block boundary, so indented fence-like paragraph continuations stay in one text block and streamed matches one-shot rendering (#3945)
+
 ## [0.1.238] - 2026-12-22
 
 ### Fixed
