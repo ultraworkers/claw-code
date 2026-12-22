@@ -2423,6 +2423,7 @@ fn find_stream_safe_boundary_from(
         }
 
         if is_markdown_blank(line_without_newline) {
+            let open_quote_before_blank = quote_open_depth > 0 || quote_paragraph_open;
             quote_block = None;
             quote_paragraph_open = false;
             quote_open_depth = 0;
@@ -2440,16 +2441,34 @@ fn find_stream_safe_boundary_from(
             let after_empty_list_item = list_stack
                 .last()
                 .is_some_and(|&(_, _, has_content)| !has_content);
+            // A whitespace-only blank line after an open blockquote paragraph
+            // can belong to an indented code block whose opener was tracked
+            // under stale quote state (for example after a blockquote list
+            // item). Wait until the next non-blank line is known: an indented
+            // continuation keeps the blank line inside that code block, while
+            // any other block makes the blank line a safe boundary.
+            let defer_blank_before_indented_code = open_quote_before_blank
+                && !line_without_newline.is_empty()
+                && lines[index + 1..]
+                    .iter()
+                    .find_map(|next| {
+                        let content = next.strip_suffix('\n')?;
+                        let content = content.trim_end_matches('\r');
+                        (!is_markdown_blank(content)).then_some(content)
+                    })
+                    .is_none_or(|next| leading_whitespace(next, 0).1 >= 4);
             if !in_indented_code
                 && (line_indent < 4 || after_empty_list_item)
                 && !nested_fence_blocks
                 && !boundaries_blocked
             {
                 if list_stack.is_empty() && definition_stack.is_empty() {
-                    last_boundary = Some(line_end);
-                    // A blank line at the footnote container's top ends an
-                    // old-style footnote before the next non-blank line.
-                    footnote_open = false;
+                    if !defer_blank_before_indented_code {
+                        last_boundary = Some(line_end);
+                        // A blank line at the footnote container's top ends an
+                        // old-style footnote before the next non-blank line.
+                        footnote_open = false;
+                    }
                 } else {
                     deferred_boundary = Some(line_end);
                 }
@@ -10003,6 +10022,54 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = " 1. - [x]: /a\n\t\t- - ---\n\t\t    |---|\nx\n\t ```x|---|\n text\n";
         let expected = "1. \n  \u{2022} \n---\n\n\u{256d}\u{2500} text\n  |---|\n\u{2570}\u{2500}\n\nx\n```x|---|\ntext";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_blank_line_before_ordered_tilde_item_keeps_single_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   > - z\n  > \t---\n          z\n  \n \t1.\t~~~\n";
+        let expected = "\u{2502} \u{2022} \n\n\u{2502} z\n\n\u{256d}\u{2500} text\n      z\n\n1.\t~~~\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_blank_line_before_indented_definition_keeps_single_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   > - ```\n\t> \t[x]: /a\n \t-\t[z]: /l\n  \n\t[x]: /a\n";
+        let expected = "\u{2502} \u{2022} \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502}  [x]: /a\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n-\t[z]: /l\n\n[x]: /a\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
