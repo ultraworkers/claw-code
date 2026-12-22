@@ -2936,7 +2936,25 @@ fn find_stream_safe_boundary_from(
                     .flatten()
             } else {
                 None
-            };
+            }
+            .or_else(|| {
+                list_item
+                    .or(definition_item)
+                    .and_then(|(_, _, mut content)| {
+                        while let Some((_, _, nested)) = list_item_content(content) {
+                            content = nested;
+                        }
+                        let (quote_depth, quote_rest, quote_column) =
+                            strip_blockquote_markers_with_column(content, usize::MAX);
+                        if quote_depth > 0 {
+                            (leading_whitespace(quote_rest, quote_column).1 == 0)
+                                .then(|| metadata_block_opener(quote_rest))
+                                .flatten()
+                        } else {
+                            metadata_block_opener(content)
+                        }
+                    })
+            });
             if let Some(marker) = metadata_marker {
                 let next_line = lines.get(index + 1).and_then(|next| {
                     next.strip_suffix('\n')
@@ -9632,6 +9650,30 @@ mod tests {
         let markdown = "  1. ***\n\t\t1) \n \t><!--\n      ```---\n \t># h\n";
         let expected =
             "1. \n---\n\n  1. \n\n\u{256d}\u{2500} text\n><!--\n  ```---\n># h\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_blockquote_thematic_break_in_ordered_item_after_tab_dash_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = " -\ty\n    1. > ---\n \t```a\tb\n---\n";
+        let expected = "\u{2022} y\n  1. \n\n\u{256d}\u{2500} a\tb\n\u{2570}\u{2500}\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
