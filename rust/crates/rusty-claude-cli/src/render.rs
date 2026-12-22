@@ -1290,6 +1290,24 @@ fn is_reference_definition_chunk(markdown: &str) -> bool {
     parser.next().is_none()
 }
 
+/// Returns whether the first block of `markdown` is a run of link reference
+/// definitions. A definition can only be the leading block: once visible
+/// content starts, a later definition-like line is ordinary text. Definitions
+/// end within three lines (label, destination, title), so the scan is bounded.
+fn starts_with_reference_definition_block(markdown: &str) -> bool {
+    let mut end = 0usize;
+    for line in markdown.split_inclusive('\n').take(3) {
+        if !line.ends_with('\n') {
+            break;
+        }
+        end += line.len();
+        if is_reference_definition_chunk(&markdown[..end]) {
+            return true;
+        }
+    }
+    false
+}
+
 impl MarkdownStreamState {
     fn matching_definition_boundary(&self, markdown: &str) -> Option<usize> {
         let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
@@ -1423,7 +1441,7 @@ impl MarkdownStreamState {
         let ready = self.pending[..split].to_string();
         self.pending.drain(..split);
         let ends_with_blank = ends_with_blank_line(&ready);
-        if self.paragraph_open_at_end && is_reference_definition_chunk(&ready) {
+        if self.paragraph_open_at_end && starts_with_reference_definition_block(&ready) {
             let mut rendered = renderer.render_paragraph_continuation(
                 &ready,
                 &self.nested_fences,
@@ -1568,7 +1586,7 @@ impl MarkdownStreamState {
         } else {
             let pending = std::mem::take(&mut self.pending);
             let ends_with_blank = ends_with_blank_line(&pending);
-            if self.paragraph_open_at_end && is_reference_definition_chunk(&pending) {
+            if self.paragraph_open_at_end && starts_with_reference_definition_block(&pending) {
                 let mut rendered = renderer.render_paragraph_continuation(
                     &pending,
                     &self.nested_fences,
@@ -6787,6 +6805,25 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_reference_like_line_after_fenced_continuation_is_literal_text_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = " 1) # h\n\t1. - ```\n    ```# h\n\t ```x<!--\n      ```\n    text\n [z]: /l\n\t\t1. # h\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
     }
 
     #[test]
