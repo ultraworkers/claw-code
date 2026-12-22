@@ -3050,9 +3050,12 @@ fn find_stream_safe_boundary_from(
                 .chain(definition_stack.last().copied())
                 .filter(|&content| line_indent >= content)
                 .max();
+            // A line after a line that opens only empty list items is still
+            // at the start of a block inside the enclosing item, so an HTML
+            // block can start there even though the list item itself is open.
             HtmlBlockKind::opens_on_at(
                 line_without_newline,
-                at_block_start,
+                at_block_start || after_empty_list_markers,
                 opener_container_indent.unwrap_or(0),
             )
             .map(|kind| (kind, opener_container_indent))
@@ -9742,5 +9745,29 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_dash_items_tilde_fence_like_line_after_indented_backticks_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   - - \t\n\t     </pre>\n\t1. - \t\n\t ```x\t\n    ~~~```\n";
+        let expected = "\u{2022} \n  \u{2022} \n\n  </pre>\n\n\u{256d}\u{2500} text\n1. - \t\n ```x\t\n~~~```\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
