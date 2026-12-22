@@ -1348,12 +1348,23 @@ impl MarkdownStreamState {
     }
 
     fn matching_deferred_definition_line<'a>(&self, line: &'a str) -> Option<&'a str> {
-        let line = line.trim_end_matches('\r');
-        let line = line.trim_start();
-        // A definition-like line may sit inside a blockquote or indented
+        let mut rest = line.trim_end_matches('\r').trim_start();
+        // A definition-like line may sit inside a blockquote or list
         // container; the label is still plausible definition evidence.
-        let (_, rest) = strip_blockquote_markers(line, usize::MAX);
-        let rest = rest.trim_start();
+        loop {
+            let (quote_depth, after_quote) = strip_blockquote_markers(rest, usize::MAX);
+            let after_quote = after_quote.trim_start();
+            if quote_depth > 0 {
+                rest = after_quote;
+                continue;
+            }
+            if let Some((_, _, content)) = list_item_content(after_quote) {
+                rest = content.trim_start();
+                continue;
+            }
+            rest = after_quote;
+            break;
+        }
         let after_open = rest.strip_prefix('[')?;
         let (label, after_close) = after_open.rsplit_once("]:")?;
         if label.is_empty() {
@@ -9960,5 +9971,28 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_inside_blockquote_list_item_with_trailing_ordered_definition_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  - # h\n\t1.\t```\n   - - |---|\n \t> - [x]: /a\n\t ```| a |\n    ```a\tb\n   1. - ~~~\n\t >|---|\n1. [x]: /a\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert!(
+            expected.contains("> - [x](/a): /a"),
+            "expected resolved shortcut reference in {expected:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
     }
 }
