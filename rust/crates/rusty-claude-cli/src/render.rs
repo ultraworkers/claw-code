@@ -3481,11 +3481,19 @@ fn blockquote_line_continues_paragraph_at(
         return paragraph_open;
     }
     let content = &rest[indent_bytes..];
-    !(is_atx_heading(content)
+    if is_atx_heading(content)
         || is_thematic_break(content)
         || is_setext_underline(content)
         || parse_fence_opener(content).is_some()
-        || HtmlBlockKind::opens_on(content, true).is_some())
+        || HtmlBlockKind::opens_on(content, true).is_some()
+    {
+        return false;
+    }
+    // A list item inside the blockquote only leaves a paragraph open for lazy
+    // continuation when its content does not start a nested block (such as an
+    // HTML block or fenced code block).
+    !list_item_content(content)
+        .is_some_and(|_| list_item_paragraph_term_indent(content, 0).is_none())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3918,7 +3926,9 @@ fn list_item_paragraph_term_indent(content: &str, base_indent: usize) -> Option<
             base_indent + nested_content_indent,
         );
     }
-    (!starts_non_definition_block_with_list_item_at(content, false, 0)).then_some(base_indent)
+    (!starts_non_definition_block_with_list_item_at(content, false, 0)
+        && HtmlBlockKind::opens_on(content, true).is_none())
+    .then_some(base_indent)
 }
 
 fn starts_non_definition_block_with_list_item_at(
@@ -9449,6 +9459,24 @@ mod tests {
     fn streamed_repeated_nested_quote_fences_widen_trailing_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n   \n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n\t```\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n   \n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n\t```\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_blockquote_list_tilde_line_after_whitespace_blank_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> - </pre>\n    > ~~~a\tb\n   \n\t ~~~x| a |\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
