@@ -3218,10 +3218,11 @@ fn find_stream_safe_boundary_from(
             // An empty list item has no paragraph to continue, so the next
             // line starts a new block inside the item (for example indented
             // code relative to the item's content indent). The same applies
-            // to an item containing only an empty blockquote.
+            // to an item containing only an empty blockquote or a thematic
+            // break, which is a block of its own rather than paragraph text.
             || list_item.is_some_and(|(_, _, content)| {
                 let (_, rest) = strip_blockquote_markers(content, usize::MAX);
-                is_markdown_blank(rest)
+                is_markdown_blank(rest) || is_thematic_break(rest)
             });
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
@@ -9569,6 +9570,31 @@ mod tests {
         // opened at the dedented `1) # h` line, so the streamed renderer must
         // keep one text block instead of closing it before `<div>`.
         let expected = "\u{2022} \n  \u{2022} \n\n\u{256d}\u{2500} code\n [z]: /l\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n1) # h\n ~~~x[z]: /l\n<div>\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_ordered_item_html_comment_continuation_after_indented_backticks_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  1. ***\n\t\t1) \n \t><!--\n      ```---\n \t># h\n";
+        let expected =
+            "1. \n---\n\n  1. \n\n\u{256d}\u{2500} text\n><!--\n  ```---\n># h\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
