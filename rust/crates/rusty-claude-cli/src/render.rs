@@ -2972,7 +2972,20 @@ fn find_stream_safe_boundary_from(
         }
 
         let html_opener = if let Some((_, content_indent, content)) = list_item {
-            HtmlBlockKind::opens_on(content, true).map(|kind| (kind, Some(content_indent)))
+            // A nested list item can start an HTML block on the same line, for
+            // example `- - <!--`. Track the innermost content indent so the
+            // following lines stay inside the HTML block until the container
+            // ends.
+            let mut nested_content = content;
+            let mut nested_content_indent = content_indent;
+            while let Some((_, next_content_indent, next_content)) =
+                list_item_content(nested_content)
+            {
+                nested_content = next_content;
+                nested_content_indent += next_content_indent;
+            }
+            HtmlBlockKind::opens_on(nested_content, true)
+                .map(|kind| (kind, Some(nested_content_indent)))
         } else if let Some((_, content_indent, content)) = definition_item {
             HtmlBlockKind::opens_on(content, true).map(|kind| (kind, Some(content_indent)))
         } else {
@@ -9503,6 +9516,24 @@ mod tests {
     fn streamed_blockquote_list_tilde_line_after_whitespace_blank_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "> - </pre>\n    > ~~~a\tb\n   \n\t ~~~x| a |\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_ordered_item_fence_lines_after_html_block_blank_keep_single_text_block_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  1. - <!--\n          text\n \t- - y\n\t    \t\n\t > ```\t\n\t\t~~~| a |\n \t> ```y\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
