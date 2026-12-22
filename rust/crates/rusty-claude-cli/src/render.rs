@@ -2725,13 +2725,20 @@ fn find_stream_safe_boundary_from(
                 line_without_newline,
                 container_indent,
             );
+        // A quoted line that lazily continues the open paragraph of a list
+        // item keeps that item open, so its content indent must survive: a
+        // following fence opener indented to it is still inside the item.
+        let quote_continues_list_item_paragraph = quote_paragraph_open
+            && blockquote_line_continues_paragraph_at(quote_depth, quote_rest, quote_column, true);
         if !quote_lazy_continuation
+            && !quote_continues_list_item_paragraph
             && (quote_depth == 0
                 || quote_list_content_indent.is_some_and(|(depth, _)| depth != quote_depth))
         {
             quote_list_content_indent = None;
         }
         if !quote_lazy_continuation
+            && !quote_continues_list_item_paragraph
             && quote_list_content_indent
                 .is_some_and(|(_, content_indent)| quote_indent < content_indent)
         {
@@ -9242,5 +9249,25 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_indented_ordered_item_and_fence_after_quote_list_and_double_tab_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> \t- x\n> x\n  > \t```\n\t\t1. y\n  \n    ```x\n";
+        let expected = "\u{2502} \u{2022} x\n\u{2502} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}";
+        assert_eq!(strip_ansi(&renderer.render_markdown(markdown)), expected);
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
     }
 }
