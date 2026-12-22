@@ -35,6 +35,19 @@ use runtime::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+#[cfg(test)]
+pub(crate) fn env_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+#[cfg(test)]
+pub(crate) fn env_guard() -> std::sync::MutexGuard<'static, ()> {
+    env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Global task registry shared across tool invocations within a session.
 fn global_lsp_registry() -> &'static LspRegistry {
     use std::sync::OnceLock;
@@ -7391,18 +7404,19 @@ mod tests {
     use std::net::{SocketAddr, TcpListener};
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
 
     use super::{
         absorb_tool_result_message, agent_permission_policy, allowed_tools_for_subagent,
         build_agent_system_prompt, classify_lane_failure, convert_message, derive_agent_state,
-        execute_agent_with_spawn, execute_tool, extract_recovery_outcome, final_assistant_text,
-        global_cron_registry, maybe_commit_provenance, mvp_tool_specs, parse_skill_description,
-        parse_skill_name, permission_mode_from_plugin, persist_agent_terminal_state,
-        push_output_block, run_task_packet, AgentInput, AgentJob, GlobalToolRegistry,
-        LaneEventName, LaneFailureClass, ProviderRuntimeClient, SubagentToolExecutor,
+        env_guard, execute_agent_with_spawn, execute_tool, extract_recovery_outcome,
+        final_assistant_text, global_cron_registry, maybe_commit_provenance, mvp_tool_specs,
+        parse_skill_description, parse_skill_name, permission_mode_from_plugin,
+        persist_agent_terminal_state, push_output_block, run_task_packet, AgentInput, AgentJob,
+        GlobalToolRegistry, LaneEventName, LaneFailureClass, ProviderRuntimeClient,
+        SubagentToolExecutor,
     };
     use api::{InputContentBlock, InputMessage, OutputContentBlock};
     use runtime::ProviderFallbackConfig;
@@ -7412,17 +7426,6 @@ mod tests {
         RuntimeError, Session, TaskPacket, ToolExecutor,
     };
     use serde_json::json;
-
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
-
-    fn env_guard() -> std::sync::MutexGuard<'static, ()> {
-        env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
 
     #[test]
     fn env_guard_recovers_after_poisoning() {
@@ -7483,6 +7486,7 @@ mod tests {
 
     #[test]
     fn exposes_mvp_tools() {
+        let _guard = env_guard();
         let names = mvp_tool_specs()
             .into_iter()
             .map(|spec| spec.name)
@@ -7512,6 +7516,7 @@ mod tests {
 
     #[test]
     fn git_show_schema_exposes_format_enum() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "GitShow")
@@ -7524,9 +7529,7 @@ mod tests {
 
     #[test]
     fn given_grep_search_when_using_i_then_matches_case_insensitively() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         for (flag, enabled, expected) in [("-i", true, 1), ("i", false, 0), ("i", true, 1)] {
             let input = json!({
@@ -7542,9 +7545,7 @@ mod tests {
 
     #[test]
     fn given_grep_paths_then_only_requested_files_are_searched_once() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         let mut input = json!({"paths": ["src"], "pattern": r"^\[package\]"});
         let search = |input: &serde_json::Value| {
@@ -7568,6 +7569,7 @@ mod tests {
 
     #[test]
     fn given_grep_search_schema_then_glob_exclude_is_an_optional_string_array() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "grep_search")
@@ -7580,9 +7582,7 @@ mod tests {
 
     #[test]
     fn given_glob_exclude_when_grep_search_then_any_matching_pattern_skips_file() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         let mut input = json!({
             "path": "Cargo.toml",
@@ -7611,9 +7611,7 @@ mod tests {
 
     #[test]
     fn given_grep_content_when_context_omitted_then_shows_two_lines_each_side() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         let input = json!({
             "path": "Cargo.toml",
@@ -7638,9 +7636,7 @@ mod tests {
 
     #[test]
     fn given_grep_truncation_when_limited_then_keeps_requested_ends() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         let mut input = json!({
             "path": "Cargo.toml", "pattern": ".", "context": 0,
@@ -7671,9 +7667,7 @@ mod tests {
 
     #[test]
     fn given_grep_search_when_using_limit_then_caps_content_lines() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         for key in ["head_limit", "limit"] {
             let input = json!({
@@ -7691,9 +7685,7 @@ mod tests {
 
     #[test]
     fn given_grep_search_file_type_then_filters_by_extension() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         for key in ["type", "file_type"] {
             for (extension, expected) in [("toml", 1), ("rs", 0)] {
@@ -7712,6 +7704,7 @@ mod tests {
 
     #[test]
     fn grep_search_schema_exposes_file_type() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "grep_search")
@@ -7724,6 +7717,7 @@ mod tests {
 
     #[test]
     fn grep_search_schema_exposes_limit() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "grep_search")
@@ -7734,6 +7728,7 @@ mod tests {
 
     #[test]
     fn grep_search_schema_exposes_case_flags() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "grep_search")
@@ -7745,6 +7740,7 @@ mod tests {
 
     #[test]
     fn read_file_schema_exposes_selector() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "read_file")
@@ -7827,12 +7823,14 @@ mod tests {
 
     #[test]
     fn rejects_unknown_tool_names() {
+        let _guard = env_guard();
         let error = execute_tool("nope", &json!({})).expect_err("tool should be rejected");
         assert!(error.contains("unsupported tool"));
     }
 
     #[test]
     fn worker_tools_gate_prompt_delivery_until_ready_and_support_auto_trust() {
+        let _guard = env_guard();
         let created = execute_tool(
             "WorkerCreate",
             &json!({
@@ -7917,6 +7915,7 @@ mod tests {
 
     #[test]
     fn worker_create_merges_config_trusted_roots_without_per_call_override() {
+        let _guard = env_guard();
         use std::fs;
         // Write a .claw/settings.json in a temp dir with trustedRoots
         let worktree = temp_path("config-trust-worktree");
@@ -7950,6 +7949,7 @@ mod tests {
 
     #[test]
     fn worker_create_merges_config_trusted_roots_with_per_call_roots() {
+        let _guard = env_guard();
         use std::fs;
 
         let worktree = temp_path("config-and-call-trust-worktree");
@@ -7989,6 +7989,7 @@ mod tests {
 
     #[test]
     fn worker_terminate_sets_finished_status() {
+        let _guard = env_guard();
         // Create a worker in running state
         let created = execute_tool(
             "WorkerCreate",
@@ -8014,6 +8015,7 @@ mod tests {
 
     #[test]
     fn worker_restart_resets_to_spawning() {
+        let _guard = env_guard();
         // Create and advance worker to ready_for_prompt
         let created = execute_tool(
             "WorkerCreate",
@@ -8050,6 +8052,7 @@ mod tests {
 
     #[test]
     fn worker_get_returns_worker_state() {
+        let _guard = env_guard();
         let created = execute_tool(
             "WorkerCreate",
             &json!({"cwd": "/tmp/worker-get-test", "trusted_roots": ["/tmp"]}),
@@ -8068,6 +8071,7 @@ mod tests {
 
     #[test]
     fn worker_get_on_unknown_id_returns_error() {
+        let _guard = env_guard();
         let result = execute_tool(
             "WorkerGet",
             &json!({"worker_id": "worker_nonexistent_get_00000000"}),
@@ -8084,6 +8088,7 @@ mod tests {
 
     #[test]
     fn worker_await_ready_on_spawning_worker_returns_not_ready() {
+        let _guard = env_guard();
         let created = execute_tool(
             "WorkerCreate",
             &json!({"cwd": "/tmp/worker-await-not-ready"}),
@@ -8105,6 +8110,7 @@ mod tests {
 
     #[test]
     fn worker_send_prompt_on_non_ready_worker_returns_error() {
+        let _guard = env_guard();
         let created = execute_tool(
             "WorkerCreate",
             &json!({"cwd": "/tmp/worker-send-not-ready"}),
@@ -8125,6 +8131,7 @@ mod tests {
 
     #[test]
     fn recovery_loop_state_file_reflects_transitions() {
+        let _guard = env_guard();
         // End-to-end proof: .claw/worker-state.json reflects every transition
         // through the stall-detect -> resolve-trust -> ready loop.
         use std::fs;
@@ -8210,6 +8217,7 @@ mod tests {
 
     #[test]
     fn stall_detect_and_resolve_trust_end_to_end() {
+        let _guard = env_guard();
         // 1. Create worker WITHOUT trusted_roots so trust won't auto-resolve
         let created = execute_tool("WorkerCreate", &json!({"cwd": "/no/trusted/root/here"}))
             .expect("WorkerCreate should succeed");
@@ -8263,6 +8271,7 @@ mod tests {
 
     #[test]
     fn stall_detect_and_restart_recovery_end_to_end() {
+        let _guard = env_guard();
         // Worker stalls at trust_required, clawhip restarts instead of resolving
         let created = execute_tool(
             "WorkerCreate",
@@ -8303,6 +8312,7 @@ mod tests {
 
     #[test]
     fn worker_terminate_on_unknown_id_returns_error() {
+        let _guard = env_guard();
         let result = execute_tool(
             "WorkerTerminate",
             &json!({"worker_id": "worker_nonexistent_00000000"}),
@@ -8316,6 +8326,7 @@ mod tests {
 
     #[test]
     fn worker_restart_on_unknown_id_returns_error() {
+        let _guard = env_guard();
         let result = execute_tool(
             "WorkerRestart",
             &json!({"worker_id": "worker_nonexistent_00000001"}),
@@ -8329,6 +8340,7 @@ mod tests {
 
     #[test]
     fn worker_observe_completion_success_finish_sets_finished_status() {
+        let _guard = env_guard();
         let created = execute_tool(
             "WorkerCreate",
             &json!({"cwd": "/tmp/observe-completion-test", "trusted_roots": ["/tmp"]}),
@@ -8353,6 +8365,7 @@ mod tests {
 
     #[test]
     fn worker_observe_completion_degraded_provider_sets_failed_status() {
+        let _guard = env_guard();
         let created = execute_tool(
             "WorkerCreate",
             &json!({"cwd": "/tmp/observe-degraded-test", "trusted_roots": ["/tmp"]}),
@@ -8386,6 +8399,7 @@ mod tests {
 
     #[test]
     fn worker_tools_detect_misdelivery_and_arm_prompt_replay() {
+        let _guard = env_guard();
         let created = execute_tool(
             "WorkerCreate",
             &json!({
@@ -8453,6 +8467,7 @@ mod tests {
 
     #[test]
     fn global_tool_registry_denies_blocked_tool_before_dispatch() {
+        let _guard = env_guard();
         // given
         let policy = permission_policy_for_mode(PermissionMode::ReadOnly);
         let registry = GlobalToolRegistry::builtin().with_enforcer(PermissionEnforcer::new(policy));
@@ -8474,6 +8489,7 @@ mod tests {
 
     #[test]
     fn subagent_tool_executor_denies_blocked_tool_before_dispatch() {
+        let _guard = env_guard();
         // given
         let policy = permission_policy_for_mode(PermissionMode::ReadOnly);
         let mut executor = SubagentToolExecutor::new(BTreeSet::from([String::from("write_file")]))
@@ -8499,6 +8515,7 @@ mod tests {
 
     #[test]
     fn permission_mode_from_plugin_rejects_invalid_inputs() {
+        let _guard = env_guard();
         let unknown_permission = permission_mode_from_plugin("admin")
             .expect_err("unknown plugin permission should fail");
         assert!(unknown_permission.contains("unsupported plugin permission: admin"));
@@ -8510,6 +8527,7 @@ mod tests {
 
     #[test]
     fn allowed_tools_rejects_empty_token_lists() {
+        let _guard = env_guard();
         let registry = GlobalToolRegistry::builtin();
 
         for raw in ["", ",,", "   "] {
@@ -8525,6 +8543,7 @@ mod tests {
 
     #[test]
     fn allowed_tools_normalize_to_canonical_snake_case_and_aliases_432() {
+        let _guard = env_guard();
         let registry = GlobalToolRegistry::builtin();
         let allowed = registry
             .normalize_allowed_tools(&["Read,WebFetch,MCP".to_string()])
@@ -8548,6 +8567,7 @@ mod tests {
 
     #[test]
     fn runtime_tools_extend_registry_definitions_permissions_and_search() {
+        let _guard = env_guard();
         let registry = GlobalToolRegistry::builtin()
             .with_runtime_tools(vec![super::RuntimeToolDefinition {
                 name: "mcp__demo__echo".to_string(),
@@ -8616,9 +8636,7 @@ mod tests {
     fn web_fetch_returns_prompt_aware_summary() {
         // Building the HTTP client reads process proxy environment variables;
         // serialize with tests that mutate the process environment.
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.starts_with("GET /page "));
             HttpResponse::html(
@@ -8661,9 +8679,7 @@ mod tests {
     fn web_fetch_supports_plain_text_and_rejects_invalid_url() {
         // Building the HTTP client reads process proxy environment variables;
         // serialize with tests that mutate the process environment.
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.starts_with("GET /plain "));
             HttpResponse::text(200, "OK", "plain text response")
@@ -8703,9 +8719,7 @@ mod tests {
         // sets CLAWD_WEB_SEARCH_BASE_URL. Without the lock, parallel test
         // runners can interleave the set/remove calls and cause assertion
         // failures on the wrong port.
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.contains("GET /search?q=rust+web+search "));
             HttpResponse::html(
@@ -8750,9 +8764,7 @@ mod tests {
 
     #[test]
     fn web_search_handles_generic_links_and_invalid_base_url() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.contains("GET /fallback?q=generic+links "));
             HttpResponse::html(
@@ -8802,9 +8814,7 @@ mod tests {
     #[test]
     fn web_search_decodes_absolute_duckduckgo_redirect_urls() {
         // given
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.contains("GET /search?q=duckduckgo+redirects "));
             HttpResponse::html(
@@ -8848,9 +8858,7 @@ mod tests {
     #[test]
     fn web_search_decodes_protocol_relative_duckduckgo_redirect_urls() {
         // given
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.contains("GET /search?q=duckduckgo+protocol+relative "));
             HttpResponse::html(
@@ -8893,9 +8901,7 @@ mod tests {
 
     #[test]
     fn web_search_returns_error_on_non_2xx_response() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.contains("GET /search?q=test"));
             // Simulate rate-limited/blocked response (HTTP 429)
@@ -8920,9 +8926,7 @@ mod tests {
 
     #[test]
     fn web_search_rejects_duckduckgo_202_challenge_page() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.contains("GET /html/?q=challenge "));
             HttpResponse::html(
@@ -8954,9 +8958,7 @@ mod tests {
 
     #[test]
     fn web_search_generic_fallback_drops_search_engine_links() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let server = TestServer::spawn(Arc::new(|request_line: &str| {
             assert!(request_line.contains("GET /search?q=chrome+links "));
             HttpResponse::html(
@@ -8999,6 +9001,7 @@ mod tests {
 
     #[test]
     fn pending_tools_preserve_multiple_streaming_tool_calls_by_index() {
+        let _guard = env_guard();
         let mut events = Vec::new();
         let mut pending_tools = BTreeMap::new();
         let mut pending_thinking = BTreeMap::new();
@@ -9059,9 +9062,7 @@ mod tests {
 
     #[test]
     fn todo_write_persists_and_returns_previous_state() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let path = temp_path("todos.json");
         std::env::set_var("CLAWD_TODO_STORE", &path);
 
@@ -9106,9 +9107,7 @@ mod tests {
 
     #[test]
     fn todo_write_rejects_invalid_payloads_and_sets_verification_nudge() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let path = temp_path("todos-errors.json");
         std::env::set_var("CLAWD_TODO_STORE", &path);
 
@@ -9264,6 +9263,7 @@ mod tests {
 
     #[test]
     fn skill_frontmatter_values_keep_inner_quotes_and_ignore_the_body() {
+        let _guard = env_guard();
         let contents = "---\nname: \"review-pr\"\ndescription: \"Run 'make check' before review\"\n---\n# Review\n";
         assert_eq!(parse_skill_name(contents).as_deref(), Some("review-pr"));
         assert_eq!(
@@ -9588,6 +9588,7 @@ mod tests {
 
     #[test]
     fn given_required_web_fetch_when_searching_then_only_web_fetch_matches() {
+        let _guard = env_guard();
         let registry = GlobalToolRegistry::builtin();
         let result = registry.search("+web_fetch web_search", 5, None, None);
         assert_eq!(result.matches, ["WebFetch"]);
@@ -9597,6 +9598,7 @@ mod tests {
 
     #[test]
     fn tool_search_supports_keyword_and_select_queries() {
+        let _guard = env_guard();
         let keyword = execute_tool(
             "ToolSearch",
             &json!({"query": "web current", "max_results": 3}),
@@ -9630,9 +9632,7 @@ mod tests {
 
     #[test]
     fn agent_persists_handoff_metadata() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let dir = temp_path("agent-store");
         std::env::set_var("CLAWD_AGENT_STORE", &dir);
         let captured = Arc::new(Mutex::new(None::<AgentJob>));
@@ -9713,9 +9713,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn agent_fake_runner_can_persist_completion_and_failure() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let dir = temp_path("agent-runner");
         std::env::set_var("CLAWD_AGENT_STORE", &dir);
 
@@ -10153,6 +10151,7 @@ mod tests {
 
     #[test]
     fn agent_state_classification_covers_finished_and_specific_blockers() {
+        let _guard = env_guard();
         assert_eq!(derive_agent_state("running", None, None, None), "working");
         assert_eq!(
             derive_agent_state("completed", Some("done"), None, None),
@@ -10192,6 +10191,7 @@ mod tests {
 
     #[test]
     fn commit_provenance_is_extracted_from_agent_results() {
+        let _guard = env_guard();
         let provenance = maybe_commit_provenance(Some("landed as commit deadbee with clean push"))
             .expect("commit provenance");
         assert_eq!(provenance.commit, "deadbee");
@@ -10200,6 +10200,7 @@ mod tests {
     }
     #[test]
     fn lane_failure_taxonomy_normalizes_common_blockers() {
+        let _guard = env_guard();
         let cases = [
             (
                 "prompt delivery failed in tmux pane",
@@ -10246,6 +10247,7 @@ mod tests {
 
     #[test]
     fn lane_event_schema_serializes_to_canonical_names() {
+        let _guard = env_guard();
         let cases = [
             (LaneEventName::Started, "lane.started"),
             (LaneEventName::Ready, "lane.ready"),
@@ -10278,6 +10280,7 @@ mod tests {
 
     #[test]
     fn agent_tool_subset_mapping_is_expected() {
+        let _guard = env_guard();
         let general = allowed_tools_for_subagent("general-purpose");
         assert!(general.contains("bash"));
         assert!(general.contains("write_file"));
@@ -10357,9 +10360,7 @@ mod tests {
 
     #[test]
     fn subagent_runtime_executes_tool_loop_with_isolated_session() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("subagent-runtime");
         std::fs::create_dir_all(&root).expect("create root");
         let path = root.join("subagent-input.txt");
@@ -10403,6 +10404,7 @@ mod tests {
 
     #[test]
     fn agent_rejects_blank_required_fields() {
+        let _guard = env_guard();
         let missing_description = execute_tool(
             "Agent",
             &json!({
@@ -10426,6 +10428,7 @@ mod tests {
 
     #[test]
     fn notebook_edit_replaces_inserts_and_deletes_cells() {
+        let _guard = env_guard();
         let path = temp_path("notebook.ipynb");
         std::fs::write(
             &path,
@@ -10518,6 +10521,7 @@ mod tests {
 
     #[test]
     fn notebook_edit_replace_switches_cell_type_and_rejects_unknown_ids() {
+        let _guard = env_guard();
         let path = temp_path("retype.ipynb");
         std::fs::write(
             &path,
@@ -10606,6 +10610,7 @@ mod tests {
 
     #[test]
     fn notebook_edit_rejects_invalid_inputs() {
+        let _guard = env_guard();
         let text_path = temp_path("notebook.txt");
         fs::write(&text_path, "not a notebook").expect("write text file");
         let wrong_extension = execute_tool(
@@ -10650,6 +10655,7 @@ mod tests {
 
     #[test]
     fn bash_tool_reports_success_exit_failure_timeout_and_background() {
+        let _guard = env_guard();
         let success = execute_tool("bash", &json!({ "command": "printf 'hello'" }))
             .expect("bash should succeed");
         let success_output: serde_json::Value = serde_json::from_str(&success).expect("json");
@@ -10687,6 +10693,7 @@ mod tests {
 
     #[test]
     fn bash_tool_classifies_test_timeout_as_hung_with_provenance() {
+        let _guard = env_guard();
         let timeout = execute_tool(
             "bash",
             &json!({ "command": "sleep 1 # cargo test slow_case", "timeout": 10 }),
@@ -10704,9 +10711,7 @@ mod tests {
 
     #[test]
     fn bash_workspace_tests_are_blocked_when_branch_is_behind_main() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("workspace-test-preflight");
         let original_dir = std::env::current_dir().expect("cwd");
         init_git_repo(&root);
@@ -10754,9 +10759,7 @@ mod tests {
 
     #[test]
     fn bash_targeted_tests_skip_branch_preflight() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("targeted-test-no-preflight");
         let original_dir = std::env::current_dir().expect("cwd");
         init_git_repo(&root);
@@ -10788,6 +10791,7 @@ mod tests {
 
     #[test]
     fn edit_file_schema_exposes_documented_fields() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "edit_file")
@@ -10801,6 +10805,7 @@ mod tests {
 
     #[test]
     fn edit_file_rejects_missing_or_duplicate_text_fields() {
+        let _guard = env_guard();
         for input in [
             json!({"path": "file", "old_text": "a"}),
             json!({"path": "file", "new_text": "b"}),
@@ -10813,9 +10818,7 @@ mod tests {
 
     #[test]
     fn file_tools_cover_read_write_and_edit_behaviors() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("fs-suite");
         fs::create_dir_all(&root).expect("create root");
         let original_dir = std::env::current_dir().expect("cwd");
@@ -10940,9 +10943,7 @@ mod tests {
 
     #[test]
     fn given_glob_search_paths_then_limit_applies_to_unique_matches() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let search = |limit| {
             let input = json!({"paths": ["Cargo.toml", "src/{lib,missing}.rs", "src/lib.rs"], "limit": limit});
             serde_json::from_str::<serde_json::Value>(&execute_tool("glob_search", &input).unwrap())
@@ -10966,6 +10967,7 @@ mod tests {
 
     #[test]
     fn given_glob_search_schema_then_limit_is_a_positive_integer() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "glob_search")
@@ -10977,9 +10979,7 @@ mod tests {
 
     #[test]
     fn given_glob_search_limit_then_only_omitted_matches_signal_truncation() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let path = std::env::current_dir()
             .unwrap()
             .join(temp_path("glob-limit").file_name().unwrap());
@@ -11005,6 +11005,7 @@ mod tests {
 
     #[test]
     fn given_glob_search_schema_then_hidden_is_optional_boolean() {
+        let _guard = env_guard();
         let spec = mvp_tool_specs()
             .into_iter()
             .find(|spec| spec.name == "glob_search")
@@ -11019,9 +11020,7 @@ mod tests {
 
     #[test]
     fn given_hidden_entries_when_glob_search_then_hidden_controls_traversal() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let path = std::env::current_dir()
             .unwrap()
             .join(temp_path("hidden").file_name().unwrap());
@@ -11049,9 +11048,7 @@ mod tests {
 
     #[test]
     fn glob_and_grep_tools_cover_success_and_errors() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("search-suite");
         fs::create_dir_all(root.join("nested")).expect("create root");
         let original_dir = std::env::current_dir().expect("cwd");
@@ -11123,9 +11120,7 @@ mod tests {
 
     #[test]
     fn file_tools_reject_paths_outside_current_workspace() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("workspace-scope");
         let outside = temp_path("workspace-scope-outside");
         fs::create_dir_all(&root).expect("create root");
@@ -11171,9 +11166,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn file_tools_reject_symlink_escape_from_current_workspace() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("workspace-symlink-scope");
         let outside = temp_path("workspace-symlink-outside");
         fs::create_dir_all(&root).expect("create root");
@@ -11195,6 +11188,7 @@ mod tests {
 
     #[test]
     fn sleep_waits_and_reports_duration() {
+        let _guard = env_guard();
         let started = std::time::Instant::now();
         let result =
             execute_tool("Sleep", &json!({"duration_ms": 20})).expect("Sleep should succeed");
@@ -11210,6 +11204,7 @@ mod tests {
 
     #[test]
     fn given_excessive_duration_when_sleep_then_rejects_with_error() {
+        let _guard = env_guard();
         let result = execute_tool("Sleep", &json!({"duration_ms": 999_999_999_u64}));
         let error = result.expect_err("excessive sleep should fail");
         assert!(error.contains("exceeds maximum allowed sleep"));
@@ -11217,6 +11212,7 @@ mod tests {
 
     #[test]
     fn given_zero_duration_when_sleep_then_succeeds() {
+        let _guard = env_guard();
         let result =
             execute_tool("Sleep", &json!({"duration_ms": 0})).expect("0ms sleep should succeed");
         let output: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -11225,6 +11221,7 @@ mod tests {
 
     #[test]
     fn brief_returns_sent_message_and_attachment_metadata() {
+        let _guard = env_guard();
         let attachment = std::env::temp_dir().join(format!(
             "clawd-brief-{}.png",
             std::time::SystemTime::now()
@@ -11253,9 +11250,7 @@ mod tests {
 
     #[test]
     fn config_reads_and_writes_supported_values() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = std::env::temp_dir().join(format!(
             "clawd-config-{}",
             std::time::SystemTime::now()
@@ -11319,9 +11314,7 @@ mod tests {
 
     #[test]
     fn enter_and_exit_plan_mode_round_trip_existing_local_override() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = std::env::temp_dir().join(format!(
             "clawd-plan-mode-{}",
             std::time::SystemTime::now()
@@ -11392,9 +11385,7 @@ mod tests {
 
     #[test]
     fn exit_plan_mode_clears_override_when_enter_created_it_from_empty_local_state() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = std::env::temp_dir().join(format!(
             "clawd-plan-mode-empty-{}",
             std::time::SystemTime::now()
@@ -11453,6 +11444,7 @@ mod tests {
 
     #[test]
     fn structured_output_echoes_input_payload() {
+        let _guard = env_guard();
         let result = execute_tool("StructuredOutput", &json!({"ok": true, "items": [1, 2, 3]}))
             .expect("StructuredOutput should succeed");
         let output: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -11463,6 +11455,7 @@ mod tests {
 
     #[test]
     fn given_empty_payload_when_structured_output_then_rejects_with_error() {
+        let _guard = env_guard();
         let result = execute_tool("StructuredOutput", &json!({}));
         let error = result.expect_err("empty payload should fail");
         assert!(error.contains("must not be empty"));
@@ -11470,6 +11463,7 @@ mod tests {
 
     #[test]
     fn repl_executes_python_code() {
+        let _guard = env_guard();
         let result = execute_tool(
             "REPL",
             &json!({"language": "python", "code": "print(1 + 1)", "timeout_ms": 10_000}),
@@ -11483,6 +11477,7 @@ mod tests {
 
     #[test]
     fn given_empty_code_when_repl_then_rejects_with_error() {
+        let _guard = env_guard();
         let result = execute_tool("REPL", &json!({"language": "python", "code": "   "}));
 
         let error = result.expect_err("empty REPL code should fail");
@@ -11491,6 +11486,7 @@ mod tests {
 
     #[test]
     fn given_unsupported_language_when_repl_then_rejects_with_error() {
+        let _guard = env_guard();
         let result = execute_tool("REPL", &json!({"language": "ruby", "code": "puts 1"}));
 
         let error = result.expect_err("unsupported REPL language should fail");
@@ -11499,6 +11495,7 @@ mod tests {
 
     #[test]
     fn given_timeout_ms_when_repl_blocks_then_returns_timeout_error() {
+        let _guard = env_guard();
         let result = execute_tool(
             "REPL",
             &json!({
@@ -11514,6 +11511,7 @@ mod tests {
 
     #[test]
     fn powershell_path_lookup_ignores_unicode_lowercase_length_changes() {
+        let _guard = env_guard();
         // `İ` is 2 bytes but lowercases to 3, so a lowercased copy of the command
         // used to put `-path` later than it is in the original string and the
         // parent-directory path after it was cut down to `./secret`.
@@ -11534,9 +11532,7 @@ mod tests {
 
     #[test]
     fn powershell_runs_via_stub_shell() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let dir = std::env::temp_dir().join(format!(
             "clawd-pwsh-bin-{}",
             std::time::SystemTime::now()
@@ -11599,9 +11595,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn powershell_errors_when_shell_is_missing() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let original_path = std::env::var("PATH").unwrap_or_default();
         let empty_dir = std::env::temp_dir().join(format!(
             "clawd-empty-bin-{}",
@@ -11650,6 +11644,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_only_enforcer_when_bash_then_denied() {
+        let _guard = env_guard();
         let registry = read_only_registry();
         // Use a command that requires DangerFullAccess (rm) to ensure it's blocked in read-only mode
         let err = registry
@@ -11663,6 +11658,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_workspace_write_enforcer_when_web_tools_then_denied() {
+        let _guard = env_guard();
         let registry = workspace_write_registry();
         for (tool, input) in [
             (
@@ -11683,6 +11679,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_workspace_write_enforcer_when_bash_uses_shell_expansion_then_denied() {
+        let _guard = env_guard();
         let registry = workspace_write_registry();
         let err = registry
             .execute("bash", &json!({ "command": "cat $HOME/.ssh/config" }))
@@ -11695,6 +11692,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_workspace_write_enforcer_when_bash_uses_windows_absolute_path_then_denied() {
+        let _guard = env_guard();
         let registry = workspace_write_registry();
         let err = registry
             .execute(
@@ -11711,9 +11709,7 @@ printf 'pwsh:%s' "$1"
     #[test]
     #[cfg(unix)]
     fn given_workspace_write_enforcer_when_bash_reads_symlink_escape_then_denied() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("bash-symlink-scope");
         let outside = temp_path("bash-symlink-outside");
         fs::create_dir_all(&root).expect("create root");
@@ -11740,6 +11736,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_only_enforcer_when_write_file_then_denied() {
+        let _guard = env_guard();
         let registry = read_only_registry();
         let err = registry
             .execute(
@@ -11755,6 +11752,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_only_enforcer_when_edit_file_then_denied() {
+        let _guard = env_guard();
         let registry = read_only_registry();
         let err = registry
             .execute(
@@ -11770,9 +11768,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_only_enforcer_when_read_file_then_not_permission_denied() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("perm-read");
         fs::create_dir_all(&root).expect("create root");
         let file = root.join("readable.txt");
@@ -11790,9 +11786,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_file_max_summary_bytes_then_cap_page_at_utf8_boundary() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         use std::io::Write as _;
         let path = format!("read-byte-budget-{}.txt", std::process::id());
@@ -11840,9 +11834,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_file_max_summary_lines_then_cap_paginated_reads() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = read_only_registry();
         let read = |offset: usize, limit: Option<usize>| {
             let result = registry.execute(
@@ -11889,9 +11881,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_only_enforcer_when_read_file_with_selector_then_succeeds() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let root = temp_path("perm-read-selector");
         fs::create_dir_all(&root).expect("create root");
         let file = root.join("multi-line.txt");
@@ -11935,6 +11925,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_read_only_enforcer_when_glob_search_then_not_permission_denied() {
+        let _guard = env_guard();
         let registry = read_only_registry();
         let result = registry.execute("glob_search", &json!({ "pattern": "*.rs" }));
         assert!(
@@ -11945,9 +11936,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn given_no_enforcer_when_bash_then_executes_normally() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let registry = super::GlobalToolRegistry::builtin();
         let result = registry
             .execute("bash", &json!({ "command": "printf 'ok'" }))
@@ -11959,9 +11948,7 @@ printf 'pwsh:%s' "$1"
     #[test]
     fn provider_runtime_client_chain_uses_only_primary_when_no_fallbacks_configured() {
         // given
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let original_anthropic = std::env::var_os("ANTHROPIC_API_KEY");
         std::env::set_var("ANTHROPIC_API_KEY", "anthropic-test-key");
         let fallback_config = ProviderFallbackConfig::default();
@@ -11987,9 +11974,7 @@ printf 'pwsh:%s' "$1"
     #[test]
     fn provider_runtime_client_chain_appends_configured_fallbacks_in_order() {
         // given
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let original_anthropic = std::env::var_os("ANTHROPIC_API_KEY");
         let original_xai = std::env::var_os("XAI_API_KEY");
         std::env::set_var("ANTHROPIC_API_KEY", "anthropic-test-key");
@@ -12026,9 +12011,7 @@ printf 'pwsh:%s' "$1"
     #[test]
     fn provider_runtime_client_chain_primary_override_replaces_constructor_model() {
         // given
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let original_anthropic = std::env::var_os("ANTHROPIC_API_KEY");
         let original_xai = std::env::var_os("XAI_API_KEY");
         std::env::set_var("ANTHROPIC_API_KEY", "anthropic-test-key");
@@ -12064,9 +12047,7 @@ printf 'pwsh:%s' "$1"
     #[test]
     fn provider_runtime_client_chain_skips_fallbacks_missing_credentials() {
         // given
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
         let original_anthropic = std::env::var_os("ANTHROPIC_API_KEY");
         let original_xai = std::env::var_os("XAI_API_KEY");
         std::env::set_var("ANTHROPIC_API_KEY", "anthropic-test-key");
@@ -12103,6 +12084,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn run_task_packet_creates_packet_backed_task() {
+        let _guard = env_guard();
         use runtime::task_packet::TaskScope;
         let result = run_task_packet(TaskPacket {
             objective: "Ship packetized runtime task".to_string(),
@@ -12268,6 +12250,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn subagent_parallel_tool_results_share_one_message() {
+        let _guard = env_guard();
         let messages = vec![
             ConversationMessage::user_text("go"),
             ConversationMessage::assistant(vec![
@@ -12302,6 +12285,7 @@ printf 'pwsh:%s' "$1"
 
     #[test]
     fn subagent_merge_requires_both_sides_to_be_tool_results() {
+        let _guard = env_guard();
         let merged = absorb_tool_result_message(
             vec![InputMessage {
                 role: "user".to_string(),
@@ -12333,7 +12317,7 @@ printf 'pwsh:%s' "$1"
         // `ProviderRuntimeClient::stream`, and that conversion is private, so the
         // contract has to be checked on the bytes that leave the process: drive the
         // client against the mock service and assert on the captured body.
-        let _lock = env_guard();
+        let _guard = env_guard();
         // The service must keep serving while this thread blocks inside
         // `stream()`, so its runtime needs worker threads rather than
         // `new_current_thread`.
@@ -12458,9 +12442,7 @@ printf 'pwsh:%s' "$1"
     fn remote_trigger_truncates_multibyte_char_at_boundary() {
         // Client::new reads proxy settings. Serialize with the other HTTP tests
         // so process environment changes cannot overlap client initialization.
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = env_guard();
 
         // This test verifies that run_remote_trigger safely truncates a body
         // when a multibyte UTF-8 character spans the 8192-byte boundary.

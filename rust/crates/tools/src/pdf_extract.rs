@@ -521,6 +521,7 @@ mod tests {
 
     #[test]
     fn extracts_text_from_file_on_disk() {
+        let _guard = crate::env_guard();
         // given
         let pdf_bytes = build_simple_pdf("Disk Test");
         let dir = std::env::temp_dir().join("clawd-pdf-extract-test");
@@ -563,6 +564,7 @@ mod tests {
 
     #[test]
     fn maybe_extract_pdf_from_prompt_extracts_existing_file() {
+        let _guard = crate::env_guard();
         // given
         let pdf_bytes = build_simple_pdf("Auto Extracted");
         let dir = std::env::temp_dir().join("clawd-pdf-auto-extract-test");
