@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.240] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection defers a whitespace-only blank line after an open blockquote paragraph until the next non-blank line is known, keeping indented continuations inside the prior text block so streamed matches one-shot rendering (#3947)
+
 ## [0.1.239] - 2026-12-22
 
 ### Fixed
