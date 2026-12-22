@@ -1676,6 +1676,7 @@ struct NestedFenceFrame {
     fence: FenceLine,
     line_idx: Option<usize>,
     inner_max: usize,
+    from_container_continuation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1691,6 +1692,7 @@ struct ChunkFenceScan {
     rewrites: Vec<Option<FenceRewrite>>,
     open_after_line: Vec<bool>,
     needs_opener_rewrite_after_line: Vec<bool>,
+    open_fence_from_container_continuation: Vec<bool>,
 }
 
 struct NestedFenceScan {
@@ -1702,6 +1704,10 @@ struct NestedFenceScan {
     // Whether an open frame would widen its earlier opener when it closes.
     // Splitting here would emit that opener before the rewrite is known.
     needs_opener_rewrite_after_line: Vec<bool>,
+    // A fence opened on a continuation line inside a list or definition
+    // container can still be widened by later indented fences, so ending the
+    // container must not release the stream hold for it.
+    open_fence_from_container_continuation: Vec<bool>,
 }
 
 impl NestedFenceState {
@@ -1717,12 +1723,19 @@ impl NestedFenceState {
         false
     }
 
+    fn open_stack_from_container_continuation(&self) -> bool {
+        self.stack
+            .iter()
+            .any(|frame| frame.from_container_continuation)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn scan_lines(&mut self, lines: &[&str]) -> ChunkFenceScan {
         let mut fence_info: Vec<Option<FenceLine>> = vec![None; lines.len()];
         let mut rewrites: Vec<Option<FenceRewrite>> = vec![None; lines.len()];
         let mut open_after_line = vec![false; lines.len()];
         let mut needs_opener_rewrite_after_line = vec![false; lines.len()];
+        let mut open_fence_from_container_continuation = vec![false; lines.len()];
 
         for (i, line) in lines.iter().enumerate() {
             let trimmed = fence_line_without_ending(line);
@@ -1763,11 +1776,14 @@ impl NestedFenceState {
                             fence: fl,
                             line_idx: Some(i),
                             inner_max: 0,
+                            from_container_continuation: false,
                         });
                     }
                 }
                 open_after_line[i] = !self.stack.is_empty();
                 needs_opener_rewrite_after_line[i] = self.open_stack_needs_opener_rewrite();
+                open_fence_from_container_continuation[i] =
+                    self.open_stack_from_container_continuation();
                 continue;
             }
 
@@ -1777,6 +1793,8 @@ impl NestedFenceState {
                 }
                 open_after_line[i] = !self.stack.is_empty();
                 needs_opener_rewrite_after_line[i] = self.open_stack_needs_opener_rewrite();
+                open_fence_from_container_continuation[i] =
+                    self.open_stack_from_container_continuation();
                 continue;
             }
 
@@ -1859,11 +1877,17 @@ impl NestedFenceState {
                     fence: opener,
                     line_idx: Some(i),
                     inner_max: 0,
+                    from_container_continuation: list_item.is_none()
+                        && definition_item.is_none()
+                        && (!self.list_stack.is_empty()
+                            || self.definition_content_indent.is_some()),
                 });
                 self.deferred = false;
             }
             open_after_line[i] = !self.stack.is_empty();
             needs_opener_rewrite_after_line[i] = self.open_stack_needs_opener_rewrite();
+            open_fence_from_container_continuation[i] =
+                self.open_stack_from_container_continuation();
         }
 
         for frame in &mut self.stack {
@@ -1875,6 +1899,7 @@ impl NestedFenceState {
             rewrites,
             open_after_line,
             needs_opener_rewrite_after_line,
+            open_fence_from_container_continuation,
         }
     }
 }
@@ -1900,6 +1925,7 @@ fn scan_nested_fences(markdown: &str) -> NestedFenceScan {
         fence_info: scan.fence_info,
         open_after_line: scan.open_after_line,
         needs_opener_rewrite_after_line: scan.needs_opener_rewrite_after_line,
+        open_fence_from_container_continuation: scan.open_fence_from_container_continuation,
     }
 }
 
@@ -2136,11 +2162,17 @@ fn find_stream_safe_boundary_from(
             .get(index)
             .copied()
             .unwrap_or(false);
+        let nested_fence_from_container_continuation = nested_fence_scan
+            .open_fence_from_container_continuation
+            .get(index)
+            .copied()
+            .unwrap_or(false);
         if !nested_fence_open || nested_fence_line {
             nested_fence_container_ended = false;
             nested_fence_hold_released = false;
         } else if nested_fence_container_ended
             && !nested_fence_hold_released
+            && !nested_fence_from_container_continuation
             && !is_markdown_blank(line_without_newline)
         {
             nested_fence_hold_released = true;
@@ -2255,6 +2287,7 @@ fn find_stream_safe_boundary_from(
                 if nested_fence_open {
                     nested_fence_container_ended = true;
                     if !nested_fence_hold_released
+                        && !nested_fence_from_container_continuation
                         && !is_markdown_blank(line_without_newline)
                         && !nested_fence_line
                     {
@@ -2305,6 +2338,7 @@ fn find_stream_safe_boundary_from(
             if nested_fence_open {
                 nested_fence_container_ended = true;
                 if !nested_fence_hold_released
+                    && !nested_fence_from_container_continuation
                     && !is_markdown_blank(line_without_newline)
                     && !nested_fence_line
                 {
@@ -9397,6 +9431,24 @@ mod tests {
     fn streamed_repeated_nested_quote_fences_normalize_earlier_opener_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "- \t- x\n   \n      ---\n   <div>\n1.\t- \n\t---\n  </div>\n1. - x\n   ---\n1. > \n  \n---\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n   \n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n\t```\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_repeated_nested_quote_fences_widen_trailing_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n   \n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n\t```\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n\t```\n---\n\t\t\n  - \n    ~~~\n    x\n  [z]: /l\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n   \n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n\t```\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n-\t> \n    ~~~\n1. - x\n   ---\n\t```\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
