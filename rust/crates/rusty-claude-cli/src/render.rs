@@ -2041,17 +2041,20 @@ fn is_metadata_block_closing(line: &str, marker: char) -> bool {
 /// Returns the byte offset just past the line(s) consumed by a link
 /// reference definition starting at the beginning of `markdown`, or `None`.
 fn reference_definition_line_end(markdown: &str) -> Option<usize> {
-    let (indent_bytes, indent) = leading_whitespace(markdown, 0);
-    if indent > 3 || !markdown[indent_bytes..].starts_with('[') {
-        return None;
-    }
+    reference_definition_line_end_at(markdown, 0)
+}
+
+/// Parses `markdown` with `base_indent` columns of container indentation
+/// already removed and returns the byte offset just past the definition's
+/// final line, or `None` when the first line starts no definition.
+fn parsed_reference_definition_line_end(markdown: &str, definition_start: usize) -> Option<usize> {
     let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
     let parser = Parser::new_ext(markdown, options);
     let definitions = parser.reference_definitions();
     let span_end = definitions
         .iter()
         .filter(|(_, definition)| {
-            definition.span.start == indent_bytes
+            definition.span.start == definition_start
                 && definition.span.end > definition.span.start
                 && definition.span.end <= markdown.len()
         })
@@ -2064,6 +2067,53 @@ fn reference_definition_line_end(markdown: &str) -> Option<usize> {
             .find('\n')
             .map_or(markdown.len(), |offset| span_end + offset + 1)
     })
+}
+
+/// Variant of [`reference_definition_line_end`] for a line inside a list or
+/// definition container whose content starts at column `base_indent`.
+/// `CommonMark` measures reference-definition indentation relative to the
+/// containing block, so a tab-indented definition inside a list item is
+/// still a definition even though it spans four columns from the margin.
+fn reference_definition_line_end_at(markdown: &str, base_indent: usize) -> Option<usize> {
+    let (indent_bytes, indent) = leading_whitespace(markdown, 0);
+    let effective_base = base_indent.min(indent);
+    if indent - effective_base > 3 || !markdown[indent_bytes..].starts_with('[') {
+        return None;
+    }
+    if effective_base == 0 {
+        return parsed_reference_definition_line_end(markdown, indent_bytes);
+    }
+    let mut adjusted = String::with_capacity(markdown.len());
+    let mut line_ends = Vec::new();
+    let mut original_end = 0usize;
+    for (index, line) in markdown.split_inclusive('\n').enumerate() {
+        original_end += line.len();
+        let line_without_newline = line.strip_suffix('\n').unwrap_or(line);
+        let line_without_ending = line_without_newline.trim_end_matches('\r');
+        let ending = &line[line_without_ending.len()..];
+        if is_markdown_blank(line_without_ending) {
+            adjusted.push_str(ending);
+        } else {
+            let (line_indent_bytes, line_indent) = leading_whitespace(line_without_ending, 0);
+            if index > 0 && line_indent < effective_base {
+                break;
+            }
+            let residual = line_indent.saturating_sub(effective_base);
+            for _ in 0..residual {
+                adjusted.push(' ');
+            }
+            adjusted.push_str(&line_without_ending[line_indent_bytes..]);
+            adjusted.push_str(ending);
+        }
+        line_ends.push((adjusted.len(), original_end));
+    }
+    let (adjusted_indent_bytes, _) = leading_whitespace(&adjusted, 0);
+    let adjusted_end = parsed_reference_definition_line_end(&adjusted, adjusted_indent_bytes)?;
+    line_ends
+        .iter()
+        .find(|(adjusted_line_end, _)| *adjusted_line_end >= adjusted_end)
+        .map(|(_, original_line_end)| *original_line_end)
+        .or(Some(original_end))
 }
 
 /// Find a safe boundary for streaming markdown rendering.
@@ -3330,7 +3380,9 @@ fn find_stream_safe_boundary_from(
             && list_item.is_none()
             && definition_item.is_none()
         {
-            if let Some(consumed) = reference_definition_line_end(&markdown[line_start..]) {
+            if let Some(consumed) =
+                reference_definition_line_end_at(&markdown[line_start..], container_indent)
+            {
                 reference_definition_until = line_start + consumed;
                 paragraph_term_indent = None;
                 quote_paragraph_open = false;
@@ -10422,6 +10474,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > \n  [z]: /c\n\t\t~~~\ntext  \n\t\t1. y\n  \n    ```x\n";
         let expected = "\u{2022} \n\n~~~\ntext\n1. y\n\n\u{256d}\u{2500} x\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_tab_indented_reference_definition_after_html_block_is_suppressed_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. >\n    [ref]: /u\n    - \n</pre>\n\n\t[x]: /d\n";
+        let expected = "1. \n\n-\n</pre>";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
