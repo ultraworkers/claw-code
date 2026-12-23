@@ -3495,8 +3495,17 @@ fn find_stream_safe_boundary_from_with_fences(
             && list_item.is_none()
             && definition_item.is_none()
         {
+            // A reference definition keeps a paragraph open for lazy
+            // continuation, so a following indented definition line (for
+            // example tab-indented after `[x]: /a`) is still a definition in
+            // pulldown-cmark rather than indented code.
+            let definition_base_indent = if was_after_reference_definition {
+                leading_whitespace(line_without_newline, 0).1
+            } else {
+                container_indent
+            };
             if let Some(consumed) =
-                reference_definition_line_end_at(&markdown[line_start..], container_indent)
+                reference_definition_line_end_at(&markdown[line_start..], definition_base_indent)
             {
                 reference_definition_until = line_start + consumed;
                 paragraph_term_indent = None;
@@ -10812,5 +10821,28 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), one_shot, "streamed: {reproducer:?}");
+    }
+
+    #[test]
+    fn streamed_thematic_break_after_nested_list_item_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  [z]: /c\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n[x]: /a\n\t[z]: /h\n   - \n</pre>\n1. - x\n   ---\n1. > \n  \n---\n";
+        let expected = "\u{2022} \n\u{2502} y\n\u{2502} [x](/a): /d\n\ntext\n[z](/c): /g\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}\n\n-\n</pre>\n\n1. \n  \u{2022} x\n2. \n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
