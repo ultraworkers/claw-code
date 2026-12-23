@@ -2340,9 +2340,7 @@ fn find_stream_safe_boundary_from(
                 in_indented_code = false;
             } else {
                 if let Some(fence) = parse_fence_opener_at(line_without_newline, top.base_indent) {
-                    if fence.has_info || !line_closes_fence(line_without_newline, top) {
-                        open_fences.push(fence);
-                    } else {
+                    if !fence.has_info && line_closes_fence(line_without_newline, top) {
                         open_fences.pop();
                         if open_fences.is_empty() {
                             if !nested_fence_blocks && !boundaries_blocked {
@@ -2357,6 +2355,13 @@ fn find_stream_safe_boundary_from(
                             }
                             at_block_start = true;
                         }
+                    } else if nested_fence_line {
+                        // Only track nested fence-like lines that the
+                        // normalization scan also treats as openers; a
+                        // fence-like content line inside a fence the scan
+                        // does not track must not close the outer fence
+                        // early.
+                        open_fences.push(fence);
                     }
                 }
                 paragraph_term_indent = None;
@@ -10226,6 +10231,27 @@ mod tests {
         }
         assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
+    #[test]
+    fn streamed_indented_tilde_line_after_fence_sequence_keeps_code_content_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1.\t```\n```x***\n```x\n   ``````\n   ```  \n \t> ~~~</pre>\n";
+        let expected = "1. \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} x***\n```x\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n > ~~~</pre>\n\u{2570}\u{2500}";
+        let one_shot = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(one_shot, expected, "one-shot: {markdown:?}");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
     #[test]
     fn streamed_indented_backtick_line_after_blockquote_list_blank_keeps_single_text_block_matches_one_shot_rendering(
     ) {
