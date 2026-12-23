@@ -2248,6 +2248,11 @@ fn find_stream_safe_boundary_from(
             // visible block arrives.
             if let Some(consumed) = reference_definition_line_end(&markdown[line_start..]) {
                 reference_definition_until = line_start + consumed;
+                // A reference definition acts as paragraph content for lazy
+                // continuations; a following type-7 HTML block or list marker
+                // must see the state a normal definition produces.
+                at_block_start = false;
+                after_reference_definition = true;
                 continue;
             }
             if is_empty_footnote_definition(line_without_newline) {
@@ -10342,6 +10347,29 @@ mod tests {
         let markdown =
             "   - > [x]: /a\n      > - | a |\n      > \t***\n    1. - -->\n     ```\n \t```~~~\n";
         let expected = "\u{2022} \n\u{2502}   \u{2022} | a |\n\u{2502} ---\n\n\u{256d}\u{2500} text\n1. - -->\n ```\n```~~~\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_thematic_break_after_empty_list_item_renders_like_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "\t```\n---\n\t```\n---\n  [z]: /c\n</pre>\n1.\t- \n\t---\n  </div>\n1. - x\n   ---\n1. > \n  \n---\n";
+        let expected = "\u{256d}\u{2500} text\n```\n\u{2570}\u{2500}\n\n\t```\n</pre>\n\n1. \n  \u{2022} \n\n  </div>\n1. - x\n   ---\n1. > \n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
