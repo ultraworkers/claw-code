@@ -2932,11 +2932,20 @@ fn find_stream_safe_boundary_from(
                 line_without_newline,
                 container_indent,
             );
+        let quote_content_base_indent = quote_list_content_indent
+            .filter(|&(depth, _)| depth == quote_depth)
+            .map_or(0, |(_, content_indent)| content_indent);
         // A quoted line that lazily continues the open paragraph of a list
         // item keeps that item open, so its content indent must survive: a
         // following fence opener indented to it is still inside the item.
         let quote_continues_list_item_paragraph = quote_paragraph_open
-            && blockquote_line_continues_paragraph_at(quote_depth, quote_rest, quote_column, true);
+            && blockquote_line_continues_paragraph_at_with_base(
+                quote_depth,
+                quote_rest,
+                quote_column,
+                true,
+                quote_content_base_indent,
+            );
         if !quote_lazy_continuation
             && !quote_continues_list_item_paragraph
             && (quote_depth == 0
@@ -3295,11 +3304,12 @@ fn find_stream_safe_boundary_from(
         let quote_line_continues = quote_depth > 0
             && !in_quote_block
             && !in_quote_table
-            && blockquote_line_continues_paragraph_at(
+            && blockquote_line_continues_paragraph_at_with_base(
                 quote_depth,
                 quote_rest,
                 quote_column,
                 quote_paragraph_open,
+                quote_fence_base_indent,
             );
         if (at_block_start || was_after_reference_definition)
             && quote_depth == 0
@@ -3677,6 +3687,16 @@ fn blockquote_line_continues_paragraph_at(
     column: usize,
     paragraph_open: bool,
 ) -> bool {
+    blockquote_line_continues_paragraph_at_with_base(depth, rest, column, paragraph_open, 0)
+}
+
+fn blockquote_line_continues_paragraph_at_with_base(
+    depth: usize,
+    rest: &str,
+    column: usize,
+    paragraph_open: bool,
+    base_indent: usize,
+) -> bool {
     if depth == 0 {
         return false;
     }
@@ -3684,7 +3704,12 @@ fn blockquote_line_continues_paragraph_at(
     if is_markdown_blank(rest) {
         return false;
     }
-    if indent >= 4 {
+    let relative_indent = if indent >= base_indent {
+        indent - base_indent
+    } else {
+        indent
+    };
+    if relative_indent >= 4 {
         return paragraph_open;
     }
     let content = &rest[indent_bytes..];
@@ -10288,6 +10313,30 @@ mod tests {
         let markdown =
             "1. >\t```\n> \t- x\n</pre>\n> \t- x\n> x\n  > \t```\n\t\t1. y\n  \n    ```x\n";
         let expected = "1. \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{2502} \u{2022} x\n\u{2502} </pre>\n\u{2502} \u{2022} x\n\u{2502} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+    #[test]
+    fn streamed_indented_backtick_info_after_backtick_continuation_keeps_single_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "   - > [x]: /a\n      > - | a |\n      > \t***\n    1. - -->\n     ```\n \t```~~~\n";
+        let expected = "\u{2022} \n\u{2502}   \u{2022} | a |\n\u{2502} ---\n\n\u{256d}\u{2500} text\n1. - -->\n ```\n```~~~\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
