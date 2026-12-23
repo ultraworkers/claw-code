@@ -2585,6 +2585,11 @@ fn find_stream_safe_boundary_from(
             in_indented_code = true;
             quote_open_depth = 0;
             quote_block = None;
+            for (_, content_indent, has_content) in &mut list_stack {
+                if *content_indent <= line_indent {
+                    *has_content = true;
+                }
+            }
             // Indented code inside an open container is stripped relative to
             // the container's content indent. A blank-line boundary before it
             // would reparse the code at top level (or inside fewer containers)
@@ -10047,6 +10052,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = " 1. - [x]: /a\n\t\t- - ---\n\t\t    |---|\nx\n\t ```x|---|\n text\n";
         let expected = "1. \n  \u{2022} \n---\n\n\u{256d}\u{2500} text\n  |---|\n\u{2570}\u{2500}\n\nx\n```x|---|\ntext";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_ordered_item_after_blockquote_list_keeps_nested_indent_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "-\t\n\t\t~~~xx\n\t \n  > - z\n \n   1. > y\n";
+        let expected = "\u{2022} \n\n\u{256d}\u{2500} text\n  ~~~xx\n\u{2570}\u{2500}\n\n\u{2502}   \u{2022} z\n\n  1. \n\u{2502} y";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
