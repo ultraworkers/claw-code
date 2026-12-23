@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.244] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection tracks whether the previous line was actually recognized as an empty list marker line and treats a closed list item as a container block start, so indented thematic breaks after ordered items render the same as one-shot rendering (#3955)
+
 ## [0.1.243] - 2026-12-23
 
 ### Fixed
