@@ -2158,6 +2158,7 @@ fn find_stream_safe_boundary_from(
     // content even when a tab advances past three columns.
     let mut quote_list_content_indent: Option<(usize, usize)> = None;
     let mut last_line_blank = false;
+    let mut previous_was_empty_list_marker = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -2169,6 +2170,11 @@ fn find_stream_safe_boundary_from(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        // A line that opens nothing but empty list items leaves no block
+        // behind only when it was actually recognized as a list item; a
+        // paragraph continuation that merely looks like one does not.
+        let after_empty_list_markers = previous_was_empty_list_marker;
+        previous_was_empty_list_marker = false;
         let preceded_by_blank = last_line_blank;
         last_line_blank = false;
         // The closing delimiter of a pending opener belongs to that metadata
@@ -2212,6 +2218,7 @@ fn find_stream_safe_boundary_from(
         }
         let mut nested_fence_blocks =
             nested_fence_open && (!nested_fence_hold_released || nested_fence_needs_opener_rewrite);
+        let mut line_closed_list_item = false;
         if line_start < reference_definition_until {
             paragraph_term_indent = None;
             at_block_start = false;
@@ -2585,15 +2592,6 @@ fn find_stream_safe_boundary_from(
             footnote_open = true;
         }
 
-        // A line that opens nothing but empty list items leaves no block
-        // behind, so the enclosing item is still at the start of a block and
-        // an indented line after it can open one (including a metadata
-        // delimiter).
-        let after_empty_list_markers = index
-            .checked_sub(1)
-            .and_then(|previous| lines.get(previous))
-            .and_then(|line| line.strip_suffix('\n'))
-            .is_some_and(|line| is_empty_list_marker_line(line.trim_end_matches('\r')));
         let container_block_start = at_block_start
             || was_after_reference_definition
             || after_empty_list_markers
@@ -2686,6 +2684,7 @@ fn find_stream_safe_boundary_from(
         });
         let mut list_item_quote_block: Option<QuoteBlockState> = None;
         if let Some((marker_indent, content_indent, content)) = list_item {
+            previous_was_empty_list_marker = is_empty_list_marker_line(line_without_newline);
             if !line_in_quote {
                 let (content_quote_depth, content_quote_rest, content_quote_column) =
                     strip_blockquote_markers_with_column(content, usize::MAX);
@@ -2817,6 +2816,7 @@ fn find_stream_safe_boundary_from(
                     list_stack.pop();
                     closed_item = true;
                 }
+                line_closed_list_item = closed_item;
                 if list_stack.is_empty() {
                     at_block_start = true;
                     // The closed list item also ended any blockquote nested
@@ -2986,6 +2986,7 @@ fn find_stream_safe_boundary_from(
                     let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
                     (indent == container_indent
                         && (container_block_start
+                            || line_closed_list_item
                             || (quote_paragraph_open && !line_in_quote)
                             || quoted_block_ended_here
                             || paragraph_term_indent
@@ -10156,6 +10157,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "  ># h\n \t>[z]: /l\n \t-\t|---|\n\t> - |---|\n\t 1) z\n\n\t\t> |---|\n";
         let expected = "\u{2502} h\n\n\u{2502} \u{2502} - \u{2502} --- \u{2502}\n\u{2502} \u{2502}\u{2500}\u{2500}\u{2500}\u{253c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2502}\n\n\u{256d}\u{2500} text\n 1) z\n\n\t> |---|\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_paragraph_html_metadata_tail_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "para\n1) \n</pre>\n1. - x\n   ---\n1. > \n  \n---\n";
+        let expected = "para\n1)\n</pre>\n\n1. \n  \u{2022} x\n2. \n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
