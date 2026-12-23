@@ -3247,14 +3247,19 @@ fn find_stream_safe_boundary_from(
             }
         }
         if !in_quote_block && quote_depth > 0 && is_table_delimiter_line(quote_rest) {
+            let delimiter_cells = table_delimiter_cell_count(quote_rest);
             let previous_quote_is_header = index
                 .checked_sub(1)
                 .and_then(|previous| lines.get(previous))
                 .and_then(|line| line.strip_suffix('\n'))
                 .is_some_and(|line| {
                     let line = line.trim_end_matches('\r');
-                    let (previous_depth, _) = strip_blockquote_markers(line, usize::MAX);
-                    (previous_depth == quote_depth && blockquote_line_continues_paragraph(line))
+                    let (previous_depth, previous_rest) =
+                        strip_blockquote_markers(line, usize::MAX);
+                    (previous_depth == quote_depth
+                        && delimiter_cells.is_some_and(|cells| {
+                            table_header_cell_count(previous_rest) == Some(cells)
+                        }))
                         // A table header can lazily continue an open blockquote
                         // paragraph without its own marker; the delimiter line
                         // with a marker then still starts a quoted table.
@@ -10337,6 +10342,30 @@ mod tests {
         let markdown =
             "   - > [x]: /a\n      > - | a |\n      > \t***\n    1. - -->\n     ```\n \t```~~~\n";
         let expected = "\u{2022} \n\u{2502}   \u{2022} | a |\n\u{2502} ---\n\n\u{256d}\u{2500} text\n1. - -->\n ```\n```~~~\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_tab_indented_dash_quote_table_after_blank_renders_list_item_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. >   \n   > - a\tb\n   >|---|\n  x\n \n\t - > | a |\n";
+        let expected = "1. \n│   • a\tb\n│ |---|\n│ x\n\n  • \n│ | a |";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
