@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.259] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection now holds boundaries after an open normalized fence opener until the next complete line arrives and clears boundaries past the opener when a later fence line can widen it, so streamed output matches one-shot rendering (#3985)
+
 ## [0.1.258] - 2026-12-23
 
 ### Fixed
