@@ -1332,8 +1332,13 @@ impl MarkdownStreamState {
             // continuation lines as code blocks. Only end the chunk at a
             // safe boundary at or after the definition, scanning from the
             // start so container state stays accurate.
-            let block_end =
-                find_stream_safe_boundary_from(markdown, None, line_end).unwrap_or(markdown.len());
+            let block_end = find_stream_safe_boundary_from_with_fences(
+                markdown,
+                None,
+                line_end,
+                &self.nested_fences,
+            )
+            .unwrap_or(markdown.len());
             boundary = Some(boundary.map_or(block_end, |current| current.max(block_end)));
         }
         boundary
@@ -1408,7 +1413,11 @@ impl MarkdownStreamState {
         let mut deferred_split = None;
         if self.deferred {
             let seed_term = self.last_block_was_paragraph.then_some(0);
-            let safe_boundary = find_stream_safe_boundary_with_term(&self.pending, seed_term);
+            let safe_boundary = find_stream_safe_boundary_with_term_and_fences(
+                &self.pending,
+                seed_term,
+                &self.nested_fences,
+            );
             if let Some(boundary) = self.matching_definition_boundary(&self.pending) {
                 if boundary < self.pending.len() || self.pending.len() >= MAX_DEFERRED_BYTES {
                     deferred_split = Some(boundary.max(safe_boundary.unwrap_or(0)));
@@ -1444,9 +1453,10 @@ impl MarkdownStreamState {
             self.deferred_len = 0;
         }
         let split = deferred_split.or_else(|| {
-            find_stream_safe_boundary_with_term(
+            find_stream_safe_boundary_with_term_and_fences(
                 &self.pending,
                 self.last_block_was_paragraph.then_some(0),
+                &self.nested_fences,
             )
         })?;
         let ready = self.pending[..split].to_string();
@@ -1948,8 +1958,26 @@ fn fence_from_marker(marker: FenceMarker, offset: usize, base_indent: usize) -> 
 }
 
 fn scan_nested_fences(markdown: &str) -> NestedFenceScan {
+    scan_nested_fences_with_state(markdown, &NestedFenceState::default())
+}
+
+fn scan_nested_fences_with_state(
+    markdown: &str,
+    initial_nested_fences: &NestedFenceState,
+) -> NestedFenceScan {
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
-    let scan = NestedFenceState::default().scan_lines(&lines);
+    // Fence openers depend on the container indent carried from the previous
+    // chunk, but an open fence stack is intentionally not carried into the
+    // boundary scan: a stray fence inside a container that already ended must
+    // not keep blocking stream boundaries. Resetting the stack keeps the
+    // container context while preserving the container-end release logic.
+    let mut nested_fences = NestedFenceState {
+        stack: Vec::new(),
+        list_stack: initial_nested_fences.list_stack.clone(),
+        definition_content_indent: initial_nested_fences.definition_content_indent,
+        deferred: initial_nested_fences.deferred,
+    };
+    let scan = nested_fences.scan_lines(&lines);
     NestedFenceScan {
         fence_info: scan.fence_info,
         open_after_line: scan.open_after_line,
@@ -2136,10 +2164,37 @@ fn find_stream_safe_boundary_with_term(
     find_stream_safe_boundary_from(markdown, initial_term_indent, 0)
 }
 
+fn find_stream_safe_boundary_with_term_and_fences(
+    markdown: &str,
+    initial_term_indent: Option<usize>,
+    initial_nested_fences: &NestedFenceState,
+) -> Option<usize> {
+    find_stream_safe_boundary_from_with_fences(
+        markdown,
+        initial_term_indent,
+        0,
+        initial_nested_fences,
+    )
+}
+
 fn find_stream_safe_boundary_from(
     markdown: &str,
     initial_term_indent: Option<usize>,
     min_boundary: usize,
+) -> Option<usize> {
+    find_stream_safe_boundary_from_with_fences(
+        markdown,
+        initial_term_indent,
+        min_boundary,
+        &NestedFenceState::default(),
+    )
+}
+
+fn find_stream_safe_boundary_from_with_fences(
+    markdown: &str,
+    initial_term_indent: Option<usize>,
+    min_boundary: usize,
+    initial_nested_fences: &NestedFenceState,
 ) -> Option<usize> {
     let mut open_fences: Vec<FenceMarker> = Vec::new();
     let mut last_boundary = None;
@@ -2193,7 +2248,7 @@ fn find_stream_safe_boundary_from(
     let mut pending_metadata_openers: Vec<(char, usize)> = Vec::new();
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
-    let nested_fence_scan = scan_nested_fences(markdown);
+    let nested_fence_scan = scan_nested_fences_with_state(markdown, initial_nested_fences);
     // A normalization fence opened inside a container or HTML block must not
     // outlive that container: once the container ends, only fence-like lines
     // can still extend the normalization pair; ordinary content releases the
@@ -10507,6 +10562,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "1. >\n    [ref]: /u\n    - \n</pre>\n\n\t[x]: /d\n";
         let expected = "1. \n\n-\n</pre>";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_backtick_fence_line_after_ordered_reference_sequence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[x]: /a\n2) y\n  \n    ```x\n\t```x\n</pre>\n   \n\t```\n\t```\n";
+        let expected = "2) y\n\n\u{256d}\u{2500} text\n````x\n```x\n\u{2570}\u{2500}\n\n</pre>\n\n\u{256d}\u{2500} text\n```\n````\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
