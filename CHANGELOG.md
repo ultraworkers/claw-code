@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.258] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown quoted-table header detection now also requires the previous line cell count to match the delimiter cells, avoiding false lazy quoted table headers so streamed rendering matches one-shot (#3983)
+
 ## [0.1.257] - 2026-12-23
 
 ### Fixed
