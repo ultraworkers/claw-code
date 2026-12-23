@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.246] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection clears the blockquote block state when a list item closes at a dedented line, so an indented backtick continuation line after a blockquote list blank stays in the prior text block and streamed matches one-shot rendering (#3959)
+
 ## [0.1.245] - 2026-12-23
 
 ### Fixed
