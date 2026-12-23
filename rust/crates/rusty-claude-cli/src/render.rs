@@ -3384,8 +3384,12 @@ fn find_stream_safe_boundary_from(
                 // A line indented four columns past the container that does not
                 // continue an open paragraph starts an indented code block
                 // instead, so a following dedented line ends the container
-                // rather than lazily continuing a paragraph inside it.
-                let continues_paragraph = paragraph_term_indent.is_some();
+                // rather than lazily continuing a paragraph inside it. A
+                // reference definition acts as paragraph content for lazy
+                // continuations, so the line after one stays in the paragraph
+                // even when its indentation would otherwise start code.
+                let continues_paragraph =
+                    paragraph_term_indent.is_some() || was_after_reference_definition;
                 (continues_paragraph || line_indent < content_indent.saturating_add(4))
                     .then_some(content_indent)
             }
@@ -10394,6 +10398,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "1. >   \n   > - a\tb\n   >|---|\n  x\n \n\t - > | a |\n";
         let expected = "1. \n│   • a\tb\n│ |---|\n│ x\n\n  • \n│ | a |";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_backtick_info_after_blockquote_definition_starts_code_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > \n  [z]: /c\n\t\t~~~\ntext  \n\t\t1. y\n  \n    ```x\n";
+        let expected = "\u{2022} \n\n~~~\ntext\n1. y\n\n\u{256d}\u{2500} x\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
