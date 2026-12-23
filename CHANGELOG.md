@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.255] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection now carries the previous chunk nested-fence container state (list_stack/definition indent) into boundary scans, so backtick fence lines after an ordered reference sequence match one-shot rendering (#3977)
+
 ## [0.1.254] - 2026-12-23
 
 ### Fixed
