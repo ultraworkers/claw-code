@@ -3404,7 +3404,10 @@ fn find_stream_safe_boundary_from_with_fences(
                             && quote_depth > 0
                             && quote_paragraph_open
                             && !is_markdown_blank(line)
-                            && !starts_non_definition_block_after_paragraph_at(line, 0))
+                            && !starts_non_definition_block_after_paragraph_at(line, 0)
+                            && delimiter_cells.is_some_and(|cells| {
+                                table_header_cell_count(line) == Some(cells)
+                            }))
                 });
             if previous_quote_is_header {
                 quote_table_depth = Some(quote_depth);
@@ -10674,6 +10677,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "1.\n   ```\n|\n\t```\n   ```\n\t```x\n    ```x\n   ```\n\t```\n-\n   ~~~\n   ~~~\n\t```\n--\n";
         let expected = "1. \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n|\n```\n\n\u{256d}\u{2500} code\n ````x\n ```x\n```\n ````\n-\n~~~\n~~~\n `````\n--\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_tilde_line_indentation_stripped_like_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "  > - x\n \t- y\n > \t|---|\n </pre>\n-\t\n \t1. > [x]: /a\n  \n      ~~~-->\n";
+        let expected = "\u{2502} \u{2022} x\n\u{2502} - y\n\u{2502} |---|\n\u{2502} </pre>\n\n\u{2022} \n  1. \n\n\u{256d}\u{2500} text\n~~~-->\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
