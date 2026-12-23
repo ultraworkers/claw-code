@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.252] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown container paragraph-continuation detection now treats a reference definition as paragraph content, so an indented backtick code fence after a blockquote definition opens a code block with its info string like one-shot rendering (#3971)
+
 ## [0.1.251] - 2026-12-23
 
 ### Fixed
