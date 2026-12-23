@@ -2493,7 +2493,11 @@ fn find_stream_safe_boundary_from(
         // dedented line after the closed item is measured at the surviving
         // container level (for example, a four-space indented code block at
         // top level).
-        if deferred_boundary.is_some()
+        // An empty list item cannot span a blank line. Even when the blank-line
+        // boundary itself is deferred (for example by a pending nested fence),
+        // a following non-list line still closes the empty item before its
+        // indentation is measured.
+        if (deferred_boundary.is_some() || preceded_by_blank)
             && list_stack
                 .last()
                 .is_some_and(|&(_, _, has_content)| !has_content)
@@ -10180,6 +10184,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "para\n1) \n</pre>\n1. - x\n   ---\n1. > \n  \n---\n";
         let expected = "para\n1)\n</pre>\n\n1. \n  \u{2022} x\n2. \n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_trailing_indented_definition_after_tilde_continuation_keeps_code_content_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > \n\t```x\n1) \n\t\t\n   ```\n  [z]: /c\n";
+        let expected = "\u{2022} \n\n\u{256d}\u{2500} x\n\u{2570}\u{2500}\n\n1. \n\n\u{256d}\u{2500} code\n[z]: /c\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
