@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.247] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown nested-fence tracking only pushes fence-like content lines as openers when the normalization scan also treats them as openers, so a fence-like content line inside a fence cannot close the outer fence early and an indented tilde line stays inside the code block like one-shot rendering (#3961)
+
 ## [0.1.246] - 2026-12-23
 
 ### Fixed
