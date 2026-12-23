@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.245] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection now closes an empty list item across a deferred blank-line boundary when a following non-list line appears, so a trailing indented definition line stays in the rendered code block and streamed matches one-shot rendering (#3957)
+
 ## [0.1.244] - 2026-12-23
 
 ### Fixed
