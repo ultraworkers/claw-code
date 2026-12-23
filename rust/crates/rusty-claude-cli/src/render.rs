@@ -2572,14 +2572,13 @@ fn find_stream_safe_boundary_from_with_fences(
             let after_empty_list_item = list_stack
                 .last()
                 .is_some_and(|&(_, _, has_content)| !has_content);
-            // A whitespace-only blank line after an open blockquote paragraph
-            // can belong to an indented code block whose opener was tracked
-            // under stale quote state (for example after a blockquote list
-            // item). Wait until the next non-blank line is known: an indented
-            // continuation keeps the blank line inside that code block, while
-            // any other block makes the blank line a safe boundary.
+            // A blank line after an open blockquote paragraph can belong to
+            // an indented code block whose opener was tracked under stale
+            // quote state (for example after a blockquote list item). Wait
+            // until the next non-blank line is known: an indented continuation
+            // keeps the blank line inside that code block, while any other
+            // block makes the blank line a safe boundary.
             let defer_blank_before_indented_code = open_quote_before_blank
-                && !line_without_newline.is_empty()
                 && lines[index + 1..]
                     .iter()
                     .find_map(|next| {
@@ -10609,6 +10608,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "---\nx\n---\n[ref]: /u\n[^1]:\t\n\t- \n   \n\t---\n";
         let expected = "x\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_blank_line_before_tab_indented_text_keeps_single_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   > - ```\n   > \ta\tb\n\t1) ***\n\n \ta\tb\n";
+        let expected = "\u{2502} \u{2022} \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502}  a\tb\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n1) ***\n\na\tb\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
