@@ -2746,8 +2746,10 @@ fn find_stream_safe_boundary_from_with_fences(
             && (in_indented_code || (at_block_start && definition_stack.is_empty()))
         {
             in_indented_code = true;
+            quote_paragraph_open = false;
             quote_open_depth = 0;
             quote_block = None;
+            quote_list_content_indent = None;
             for (_, content_indent, has_content) in &mut list_stack {
                 if *content_indent <= line_indent {
                     *has_content = true;
@@ -10821,6 +10823,29 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), one_shot, "streamed: {reproducer:?}");
+    }
+
+    #[test]
+    fn streamed_indented_list_line_after_unclosed_backtick_fence_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > -   \n\t1) x\n  > \tz\n </pre>\n   ```---\n ```  \n      - <div>\n";
+        let expected = "\u{2502} \u{2022} \n\n\u{256d}\u{2500} text\n1) x\n\u{2570}\u{2500}\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} z\n\u{2502} \u{2570}\u{2500}\n\n </pre>\n   ```---\n ```  \n      - <div>";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 
     #[test]
