@@ -3168,10 +3168,13 @@ fn find_stream_safe_boundary_from_with_fences(
                             .unwrap_or(previous);
                         strip_blockquote_markers(content, usize::MAX).0 > 0
                     });
+            // A lazy continuation of an open blockquote paragraph is paragraph
+            // text, so it cannot open a metadata block.
             let metadata_marker = if metadata_quote_depth == 0 {
                 if in_container {
                     let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
                     (indent == container_indent
+                        && !quote_lazy_continuation
                         && (container_block_start
                             || line_closed_list_item
                             || (quote_paragraph_open && !line_in_quote)
@@ -3183,6 +3186,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 } else {
                     let (_, indent) = leading_whitespace(line_without_newline, 0);
                     (indent == 0
+                        && !quote_lazy_continuation
                         && (at_block_start
                             || quote_paragraph_open
                             || was_after_reference_definition))
@@ -10680,6 +10684,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "   > - ```\n   > \ta\tb\n\t1) ***\n\n \ta\tb\n";
         let expected = "\u{2502} \u{2022} \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502}  a\tb\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n1) ***\n\na\tb\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_backtick_line_after_ordered_list_blank_keeps_single_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > [z]: /e\n+++\n\t\t1. y\n  \n    ```x\n+++\n</pre>\n1. > x\n  > \t```\n\t\t1. y\n  \n    ```x\n";
+        let expected = "\u{2502} +++\n\u{2502} 1. y\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n+++\n</pre>\n\n1. \n\u{2502} x\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n\t1. y\n\n```x\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
