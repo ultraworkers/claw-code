@@ -2265,6 +2265,7 @@ fn find_stream_safe_boundary_from_with_fences(
     // fence would still need rewriting in a later chunk.
     let mut nested_fence_container_ended = false;
     let mut nested_fence_hold_released = false;
+    let mut nested_fence_open_start: Option<usize> = None;
     let mut quote_open_depth = 0usize;
     // Content indent of an open list item inside the current blockquote.
     // Fence openers indented to it are still at the start of the item's
@@ -2328,6 +2329,24 @@ fn find_stream_safe_boundary_from_with_fences(
             && !is_markdown_blank(line_without_newline)
         {
             nested_fence_hold_released = true;
+        }
+        if nested_fence_open {
+            nested_fence_open_start.get_or_insert(line_start);
+        } else {
+            nested_fence_open_start = None;
+        }
+        if nested_fence_line && nested_fence_open {
+            // A later fence line can pair with the open normalized fence and
+            // widen its earlier opener, so any boundary after that opener must
+            // wait for the normalization state to settle.
+            if let Some(opener_start) = nested_fence_open_start {
+                if last_boundary.is_some_and(|boundary| boundary > opener_start) {
+                    last_boundary = None;
+                }
+                if deferred_boundary.is_some_and(|boundary| boundary > opener_start) {
+                    deferred_boundary = None;
+                }
+            }
         }
         let mut nested_fence_blocks =
             nested_fence_open && (!nested_fence_hold_released || nested_fence_needs_opener_rewrite);
@@ -2606,10 +2625,17 @@ fn find_stream_safe_boundary_from_with_fences(
                         (!is_markdown_blank(content)).then_some(content)
                     })
                     .is_none_or(|next| leading_whitespace(next, 0).1 >= 4);
+            // A boundary at the end of the pending buffer may be followed by
+            // a fence line that widens the open normalized fence opener, so
+            // wait until the next complete line arrives before splitting here.
+            let trailing_released_nested_fence = nested_fence_open
+                && !nested_fence_blocks
+                && !lines[index + 1..].iter().any(|next| next.ends_with('\n'));
             if !in_indented_code
                 && (line_indent < 4 || after_empty_list_item)
                 && !nested_fence_blocks
                 && !boundaries_blocked
+                && !trailing_released_nested_fence
             {
                 if list_stack.is_empty() && definition_stack.is_empty() {
                     if !defer_blank_before_indented_code {
@@ -10717,5 +10743,46 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_tilde_html_block_content_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n~~~\n\ntext\n\n```\n```\n~~~\n";
+        let expected = "<div>\n~~~~\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+
+        let reproducer = "   <div>\n~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n| a |\n\n```\n1. >\t```\n| a | b |\n\t```\n   ```\n~~~\n";
+        let one_shot = strip_ansi(&renderer.render_markdown(reproducer));
+        assert!(
+            one_shot.starts_with("   <div>\n~~~~\n"),
+            "one-shot: {reproducer:?}\n{one_shot}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in reproducer.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), one_shot, "streamed: {reproducer:?}");
     }
 }
