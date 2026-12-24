@@ -1932,6 +1932,14 @@ impl NestedFenceState {
                     let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
                     fence_from_marker(marker, offset, content_indent)
                 })
+            } else if let Some(content) = footnote_definition_content(trimmed) {
+                // A footnote definition can open a fenced code block inline,
+                // for example `[^1]:~~~`. Old-style footnote content is
+                // measured from column zero after the `[^label]:` marker.
+                parse_fence_opener(content).map(|marker| {
+                    let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
+                    fence_from_marker(marker, offset, 0)
+                })
             } else {
                 let base_indent = self
                     .list_stack
@@ -3388,6 +3396,11 @@ fn find_stream_safe_boundary_from_with_fences(
                 fence.base_indent = content_indent;
                 fence
             })
+        } else if let Some(content) = footnote_definition_content(line_without_newline) {
+            // A footnote definition can open a fenced code block inline, for
+            // example `[^1]:~~~`, so keep a blank line inside that fence from
+            // becoming a stream boundary.
+            parse_fence_opener(content)
         } else {
             let base_indent = list_stack
                 .last()
@@ -11519,5 +11532,29 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_footnote_inline_tilde_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[^1]:~~~\n\n   ~~~\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "\u{256d}\u{2500} code\n\n\u{2570}\u{2500}"
+        );
+        for markdown in [reproducer, "[^1]:~~~\n\n   ~~~\nAfter\n"] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
     }
 }
