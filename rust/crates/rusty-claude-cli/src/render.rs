@@ -2546,6 +2546,12 @@ fn find_stream_safe_boundary_from_with_fences(
                             // The normalization scan closed a different, nested
                             // frame on this line, so the outer fence is still
                             // open in the normalized output.
+                        } else if closed_opener.is_none() && nested_fence_open {
+                            // The normalization scan still has a fence open and
+                            // did not recognize this line as its closer (for
+                            // example the opener will be widened by a later
+                            // closer), so the boundary fence remains open in
+                            // the normalized output.
                         } else {
                             open_fences.pop();
                             if open_fences.is_empty() {
@@ -11234,6 +11240,31 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "  > [z]: /e\n   <div>\n~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n   > \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n| a |\n\n```\n1. >\t```\n| a | b |\n\t```\n   ```\n~~~\n";
         let expected = "   <div>\n~~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n\ntext\n[z](/e): /g\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}\n\n| a |\n\n\u{256d}\u{2500} code\n1. >\t```\n| a | b |\n\t```\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_rewritten_fence_keeps_trailing_paragraph_in_code_block_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "1.\n   ```\n|\n\t```\n   ```\n    ```x\n   ```\n```\n-\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = "1. \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n|\n```\n\n\u{256d}\u{2500} code\n ```x\n```\n```\n-\n~~~\n~~~\n ````\n--\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
