@@ -4489,8 +4489,8 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
 /// Returns whether `content` contains only blocks that should not force a
 /// deferred forward reference to be released: blank lines, thematic breaks,
 /// fence blocks (including an incomplete trailing fence), blockquotes, list
-/// items, indented code blocks, and table rows. Incomplete trailing lines are
-/// ignored until the next chunk completes them.
+/// items, definition items, indented code blocks, and table rows. Incomplete
+/// trailing lines are ignored until the next chunk completes them.
 fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> bool {
     let mut open_fence: Option<FenceMarker> = None;
     for line in content.split_inclusive('\n') {
@@ -4518,6 +4518,9 @@ fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> boo
             continue;
         }
         if list_item_content(line).is_some() {
+            continue;
+        }
+        if definition_item_content(line).is_some() {
             continue;
         }
         if let Some(fence) = parse_fence_opener(line) {
@@ -11169,6 +11172,30 @@ mod tests {
         let markdown =
             "Use a[0] as an index.\n\nNext paragraph.\n\n    code\n[0]: /url\n\nFinal paragraph.\n";
         let expected = "Use a[0](/url) as an index.\n\nNext paragraph.\n\n\u{256d}\u{2500} text\ncode\n\u{2570}\u{2500}\n\nFinal paragraph.";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_indented_code_and_definition_item_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref] text\n\n    code\n  : more\n  ~~~\n~~~\n\n[ref]: /url\n";
+        let expected = "[ref](/url) text\n\n╭─ text\ncode\n╰─\n\n: more\n\n╭─ code\n╰─";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
