@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.275] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a rewritten fence open before a trailing line so the line stays inside the code block, matching one-shot rendering (#4017)
+
 ## [0.1.274] - 2026-12-24
 
 ### Fixed
