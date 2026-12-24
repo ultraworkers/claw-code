@@ -4522,10 +4522,10 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
 
 /// Returns whether `content` contains only blocks that should not force a
 /// deferred forward reference to be released: blank lines, thematic breaks,
-/// fence blocks (including an incomplete trailing fence), blockquotes, list
-/// items, definition items, indented code blocks, table rows, and complete
-/// HTML tags. Incomplete trailing lines are ignored until the next chunk
-/// completes them.
+/// link reference definitions, fence blocks (including an incomplete trailing
+/// fence), blockquotes, list items, definition items, indented code blocks,
+/// table rows, and complete HTML tags. Incomplete trailing lines are ignored
+/// until the next chunk completes them.
 fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> bool {
     let mut open_fence: Option<FenceMarker> = None;
     for line in content.split_inclusive('\n') {
@@ -4543,6 +4543,11 @@ fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> boo
             continue;
         }
         if is_markdown_blank(line) || is_thematic_break(line) {
+            continue;
+        }
+        // Hidden link reference definitions do not prove the deferred label
+        // will not be defined later.
+        if reference_definition_line_end(line).is_some() {
             continue;
         }
         let (quote_depth, _) = strip_blockquote_markers(line, usize::MAX);
@@ -11374,6 +11379,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "- ```\n> foo\n- ```\n  ```\n  : more\na\n";
         let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{2502} foo\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n: more\na";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_across_quoted_fence_and_reference_definition_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  [z]: /c\n- > y\t[x]: /d\n  \ntext\n    [z]: /g\n2. b\n\n> \t```\n  [z]: /c\n  > [z]: /e\n</pre>\n> \t- x\n  \n  > \t```\n\t- \n   \n\t---\n[x]: /a\n";
+        let expected = "\u{2022} \n\u{2502} y\t[x](/a): /d\n\ntext\n[z](/c): /g\n2. b\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
