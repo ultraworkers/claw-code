@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.264] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown continuation detection for quoted list items now uses blockquote marker column-aware paragraph continuation checks, so an indented thematic break inside a quoted list continuation no longer emits a spurious break like one-shot rendering (#3995)
+
 ## [0.1.263] - 2026-12-23
 
 ### Fixed
