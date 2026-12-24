@@ -1439,6 +1439,13 @@ impl MarkdownStreamState {
                         && !is_only_blank_thematic_break_fence_quote_or_list_blocks(
                             &self.pending[self.deferred_len..boundary],
                         )
+                        // A trailing uncommitted block (for example indented
+                        // code) may still be followed by a definition, so hold
+                        // the release until that block completes.
+                        && (boundary == self.pending.len()
+                            || !is_only_blank_thematic_break_fence_quote_or_list_blocks(
+                                &self.pending[boundary..],
+                            ))
                 })
             {
                 // New non-blank content arrived with no definition-like line
@@ -11137,6 +11144,31 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[^1]:2. item\n  \n  : more\n  \n  : more\n";
         let expected = "2. item\n\n: more\n\n: more";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_second_paragraph_indented_code_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "Use a[0] as an index.\n\nNext paragraph.\n\n    code\n[0]: /url\n\nFinal paragraph.\n";
+        let expected = "Use a[0](/url) as an index.\n\nNext paragraph.\n\n\u{256d}\u{2500} text\ncode\n\u{2570}\u{2500}\n\nFinal paragraph.";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
