@@ -3993,7 +3993,7 @@ fn blockquote_line_continues_paragraph_at_with_base(
     let content = &rest[indent_bytes..];
     if is_atx_heading(content)
         || is_thematic_break(content)
-        || is_setext_underline(content)
+        || (paragraph_open && is_setext_underline(content))
         || parse_fence_opener(content).is_some()
         || HtmlBlockKind::opens_on(content, true).is_some()
     {
@@ -7039,6 +7039,29 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_ordered_list_after_quoted_definition_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> ===\n    more\n  : def\n2. b\n\n10. a\n";
+        let expected = "\u{2502} ===\n\u{2502} more\n\u{2502} : def\n\n2. b\n\n3. a";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 
     #[test]
