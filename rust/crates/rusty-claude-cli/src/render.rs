@@ -4456,6 +4456,18 @@ fn list_item_paragraph_term_indent(content: &str, base_indent: usize) -> Option<
     // dedented line can lazily continue.
     relative_leading_whitespace(content, base_indent)?;
     if let Some((_, nested_content_indent, nested_content)) = list_item_content(content) {
+        // Wide padding after a list marker leaves its whitespace inside the
+        // returned content. The content string starts one column before the
+        // item's content indent; five or more columns of whitespace there are
+        // four beyond the indent and start an indented code block, so the item
+        // has no paragraph that a following dedented line can lazily continue.
+        if nested_content.starts_with([' ', '\t']) {
+            let (indent_bytes, width) =
+                leading_whitespace(nested_content, nested_content_indent.saturating_sub(1));
+            if indent_bytes > 0 && width >= 5 {
+                return None;
+            }
+        }
         return list_item_paragraph_term_indent(
             nested_content,
             base_indent + nested_content_indent,
@@ -11408,6 +11420,26 @@ mod tests {
             expected,
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_closing_html_tag_after_quoted_tab_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = ">   > -   \t1) x\n  > \tz\n </pre>\n   ```---\n ```  \n      - <div>\n";
+        let expected = "\u{2502} \u{2502} \u{2022} \n\n\u{2502} \u{2502} \u{256d}\u{2500} text\n\u{2502} \u{2502} 1) x\n\u{2502} \u{2502} \u{2570}\u{2500}\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} z\n\u{2502} \u{2570}\u{2500}\n\n </pre>\n   ```---\n ```  \n      - <div>";
+        let one_shot = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(one_shot, expected, "one-shot: {markdown:?}");
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
