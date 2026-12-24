@@ -1460,11 +1460,12 @@ impl MarkdownStreamState {
                         )
                         // A trailing uncommitted block (for example indented
                         // code) may still be followed by a definition, so hold
-                        // the release until that block completes.
-                        && (boundary == self.pending.len()
-                            || !is_only_blank_thematic_break_fence_quote_or_list_blocks(
-                                &self.pending[boundary..],
-                            ))
+                        // the release until that block completes. Likewise, a
+                        // buffer ending exactly at a complete block may still
+                        // receive a definition in the next chunk.
+                        && !is_only_blank_thematic_break_fence_quote_or_list_blocks(
+                            &self.pending[boundary..],
+                        )
                 })
             {
                 // New non-blank content arrived with no definition-like line
@@ -11516,6 +11517,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "  [z]: /c\n- > y\t[x]: /d\n  \ntext\n    [z]: /g\n2. b\n\n> \t```\n  [z]: /c  > [z]: /e\n</pre>\n> \t- x\n  \n  > \t```\n\t- \n   \n\t---\n[x]: /a\n";
         let expected = "\u{2022} \n\u{2502} y\t[x](/a): /d\n\ntext\n[z](/c): /g\n2. b\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n[z](/c): /c  > [z](/c): /e\n</pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_paragraph_quote_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "[ref]\n      code\n| a\\|b | c |\n\npara\n> q\n``` js\n````\n[ref]: /url \"t\"\n";
+        let expected = "[ref](/url)\ncode\n| a|b | c |\n\npara\n\n│ q\n\n╭─ js\n╰─";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
