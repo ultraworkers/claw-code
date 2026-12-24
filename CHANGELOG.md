@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.281] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a close-tag HTML block after a quoted wide list consistent with one-shot rendering (#4029)
+
 ## [0.1.280] - 2026-12-24
 
 ### Fixed
