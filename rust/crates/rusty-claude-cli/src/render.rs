@@ -1434,7 +1434,7 @@ impl MarkdownStreamState {
                 && !is_only_blank_or_thematic_break(delta)
                 && safe_boundary.is_some_and(|boundary| {
                     boundary > self.deferred_len
-                        && !is_only_blank_thematic_break_fence_or_quote_blocks(
+                        && !is_only_blank_thematic_break_fence_quote_or_list_blocks(
                             &self.pending[self.deferred_len..boundary],
                         )
                 })
@@ -4445,9 +4445,10 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
 
 /// Returns whether `content` contains only blocks that should not force a
 /// deferred forward reference to be released: blank lines, thematic breaks,
-/// fence blocks (including an incomplete trailing fence), and blockquotes.
-/// Incomplete trailing lines are ignored until the next chunk completes them.
-fn is_only_blank_thematic_break_fence_or_quote_blocks(content: &str) -> bool {
+/// fence blocks (including an incomplete trailing fence), blockquotes, and
+/// list items. Incomplete trailing lines are ignored until the next chunk
+/// completes them.
+fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> bool {
     let mut open_fence: Option<FenceMarker> = None;
     for line in content.split_inclusive('\n') {
         if !line.ends_with('\n') {
@@ -4468,6 +4469,9 @@ fn is_only_blank_thematic_break_fence_or_quote_blocks(content: &str) -> bool {
         }
         let (quote_depth, _) = strip_blockquote_markers(line, usize::MAX);
         if quote_depth > 0 {
+            continue;
+        }
+        if list_item_content(line).is_some() {
             continue;
         }
         if let Some(fence) = parse_fence_opener(line) {
@@ -10945,5 +10949,28 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_in_blockquote_before_list_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "> [ref]\n  \n  > q\n1. item\n``` js\n````\n[ref]: /url \"t\"\n";
+        let expected = "\u{2502} [ref](/url)\n\n\u{2502} q\n\n1. item\n\n\u{256d}\u{2500} js\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            expected,
+            "one-shot: {reproducer:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in reproducer.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {reproducer:?}");
     }
 }
