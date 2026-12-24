@@ -2239,6 +2239,10 @@ fn find_stream_safe_boundary_from_with_fences(
     initial_nested_fences: &NestedFenceState,
 ) -> Option<usize> {
     let mut open_fences: Vec<(FenceMarker, usize)> = Vec::new();
+    // Openers the normalization scan still tracks after their container ended.
+    // A later closer attributed to one of these stale openers must not keep
+    // the boundary fence open.
+    let mut stale_nested_fence_openers: Vec<usize> = Vec::new();
     let mut last_boundary = None;
     let mut deferred_boundary = None;
     // (marker indent, content indent, has_content) for each open list level.
@@ -2493,7 +2497,9 @@ fn find_stream_safe_boundary_from_with_fences(
                     .last()
                     .is_some_and(|(fence, _)| fence.base_indent > line_indent)
                 {
-                    open_fences.pop();
+                    if let Some((_, opener_index)) = open_fences.pop() {
+                        stale_nested_fence_openers.push(opener_index);
+                    }
                 }
                 while list_stack
                     .last()
@@ -2541,7 +2547,10 @@ fn find_stream_safe_boundary_from_with_fences(
                             .closed_opener_line
                             .get(index)
                             .copied()
-                            .flatten();
+                            .flatten()
+                            .filter(|opener_line| {
+                                !stale_nested_fence_openers.contains(opener_line)
+                            });
                         if closed_opener.is_some_and(|opener_line| opener_line != top_index) {
                             // The normalization scan closed a different, nested
                             // frame on this line, so the outer fence is still
@@ -11342,6 +11351,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "| a\\|b | c |\n[^1]:2. item\n        ```\n2. a\n\n    code\n";
         let expected = "| a|b | c |\n\n2. item\n```\n\n3. a\n\ncode";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_after_nested_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- ```\n> foo\n- ```\n  ```\n  : more\na\n";
+        let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{2502} foo\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n: more\na";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
