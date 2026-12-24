@@ -1238,9 +1238,11 @@ pub struct MarkdownStreamState {
     // repeated labels stay deferred until a definition arrives or the buffer
     // hits MAX_DEFERRED_BYTES.
     released_labels: Vec<String>,
-    // Length of `pending` when resolution was deferred. A forced release waits
-    // until a complete non-blank block after this prefix arrives so a
-    // definition in the following block still resolves the reference.
+    // Length of `pending` already rendered when resolution was deferred. A
+    // forced release waits until a complete non-blank block after this prefix
+    // arrives so a definition in the following block still resolves the
+    // reference. Unrendered trailing context stays inside the checked region
+    // so an open fence or container still supplies its block context.
     deferred_len: usize,
     // The last streamed chunk ended with paragraph text and no blank line, so
     // a following line that looks like a link reference definition is
@@ -1531,7 +1533,10 @@ impl MarkdownStreamState {
             self.pending.insert_str(0, &ready);
             self.deferred = true;
             self.deferred_labels = still_unresolved;
-            self.deferred_len = self.pending.len();
+            // Keep the unrendered remainder inside the deferred region so a
+            // fence or container opened there supplies context when later
+            // chunks are checked for a forced release.
+            self.deferred_len = split;
             return None;
         }
         self.released_labels.clear();
@@ -10956,6 +10961,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let reproducer = "> [ref]\n  \n  > q\n1. item\n``` js\n````\n[ref]: /url \"t\"\n";
         let expected = "\u{2502} [ref](/url)\n\n\u{2502} q\n\n1. item\n\n\u{256d}\u{2500} js\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            expected,
+            "one-shot: {reproducer:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in reproducer.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {reproducer:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_in_blockquote_before_tilde_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "> [ref] text\n \n  ~~~\ncode\n~~~\n[ref]: /url\n";
+        let expected = "\u{2502} [ref](/url) text\n\n\u{256d}\u{2500} code\ncode\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(reproducer)),
             expected,
