@@ -2871,7 +2871,15 @@ fn find_stream_safe_boundary_from_with_fences(
         }
 
         let open_list_content_indent = list_stack.last().map(|&(_, content, _)| content);
-        let list_item = list_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
+        // A list item can start on the footnote definition line itself.
+        // pulldown-cmark keeps following indented blocks inside the footnote
+        // container, so track the inline list; otherwise the first blank line
+        // splits the footnote and its continuation is parsed as a top-level
+        // definition item.
+        let list_item_candidate = list_item_content(line_without_newline).or_else(|| {
+            footnote_definition_content(line_without_newline).and_then(list_item_content)
+        });
+        let list_item = list_item_candidate.filter(|(marker_indent, _, _)| {
             // A marker that closes a deeper list item is measured against the
             // surviving container. If it is indented four columns past that
             // container, the parser treats it as indented code instead of a
@@ -11106,6 +11114,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[ref]\n \n  > q\n| 1 | 2 |\n``` js\n````\n[ref]: /url \"t\"";
         let expected = "[ref](/url)\n\n\u{2502} q\n\u{2502} | 1 | 2 |\n\n\u{256d}\u{2500} js\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_continuation_after_inline_footnote_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[^1]:2. item\n  \n  : more\n  \n  : more\n";
+        let expected = "2. item\n\n: more\n\n: more";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
