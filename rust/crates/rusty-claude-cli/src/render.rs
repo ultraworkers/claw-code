@@ -2555,12 +2555,14 @@ fn find_stream_safe_boundary_from_with_fences(
                             // The normalization scan closed a different, nested
                             // frame on this line, so the outer fence is still
                             // open in the normalized output.
-                        } else if closed_opener.is_none() && nested_fence_open {
+                        } else if closed_opener.is_none()
+                            && nested_fence_open
+                            && (nested_fence_needs_opener_rewrite || nested_fence_line)
+                        {
                             // The normalization scan still has a fence open and
-                            // did not recognize this line as its closer (for
-                            // example the opener will be widened by a later
-                            // closer), so the boundary fence remains open in
-                            // the normalized output.
+                            // needs an opener rewrite or recognized this line as
+                            // a fence, so the boundary fence remains open in the
+                            // normalized output.
                         } else {
                             open_fences.pop();
                             if open_fences.is_empty() {
@@ -11440,6 +11442,29 @@ mod tests {
         let expected = "\u{2502} \u{2502} \u{2022} \n\n\u{2502} \u{2502} \u{256d}\u{2500} text\n\u{2502} \u{2502} 1) x\n\u{2502} \u{2502} \u{2570}\u{2500}\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} z\n\u{2502} \u{2570}\u{2500}\n\n </pre>\n   ```---\n ```  \n      - <div>";
         let one_shot = strip_ansi(&renderer.render_markdown(markdown));
         assert_eq!(one_shot, expected, "one-shot: {markdown:?}");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_container_fence_reopened_after_end_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. \n  : more\na\n   </pre>\n   ```\n  ```\n   ```\na\tb\n";
+        let expected = "1. \n\n: more\na\n</pre>\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\na\tb\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
