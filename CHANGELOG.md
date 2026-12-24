@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.276] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown preserves blockquote paragraph state for setext-like lines so a following ordered list keeps continued numbering, matching one-shot rendering (#4019)
+
 ## [0.1.275] - 2026-12-24
 
 ### Fixed
