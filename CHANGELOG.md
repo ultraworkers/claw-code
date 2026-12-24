@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.267] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps inline tab-indented footnote definition code in one text block across a blank line and tab-indented thematic break, matching one-shot rendering (#4001)
+
 ## [0.1.266] - 2026-12-24
 
 ### Fixed
