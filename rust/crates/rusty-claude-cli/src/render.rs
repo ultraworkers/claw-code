@@ -2165,6 +2165,11 @@ fn reference_definition_line_end_at(markdown: &str, base_indent: usize) -> Optio
 }
 
 fn is_nested_fence_like_line(line: &str) -> bool {
+    let (quote_depth, quote_rest, quote_column) =
+        strip_blockquote_markers_with_column(line, usize::MAX);
+    if quote_depth > 0 && parse_fence_opener_at_from(quote_rest, 0, quote_column).is_some() {
+        return true;
+    }
     let (indent_bytes, _) = leading_whitespace(line, 0);
     parse_fence_opener(&line[indent_bytes..]).is_some()
 }
@@ -2350,12 +2355,13 @@ fn find_stream_safe_boundary_from_with_fences(
             .get(index)
             .copied()
             .unwrap_or(false);
+        let nested_fence_fence_like = is_nested_fence_like_line(line_without_newline);
         if !nested_fence_open || nested_fence_line {
             nested_fence_container_ended = false;
             nested_fence_hold_released = false;
             nested_fence_fence_like_after_end = false;
         } else if nested_fence_container_ended && !nested_fence_hold_released {
-            if is_nested_fence_like_line(line_without_newline) {
+            if nested_fence_fence_like {
                 nested_fence_fence_like_after_end = true;
             } else if !nested_fence_from_container_continuation
                 && !nested_fence_fence_like_after_end
@@ -2363,13 +2369,22 @@ fn find_stream_safe_boundary_from_with_fences(
             {
                 nested_fence_hold_released = true;
             }
+        } else if nested_fence_open
+            && nested_fence_container_ended
+            && nested_fence_hold_released
+            && nested_fence_fence_like
+        {
+            // A later fence-like line can pair with the open normalized fence
+            // and widen its earlier opener, so re-arm the boundary hold.
+            nested_fence_hold_released = false;
+            nested_fence_fence_like_after_end = true;
         }
         if nested_fence_open {
             nested_fence_open_start.get_or_insert(line_start);
         } else {
             nested_fence_open_start = None;
         }
-        if nested_fence_line && nested_fence_open {
+        if (nested_fence_line || nested_fence_fence_like_after_end) && nested_fence_open {
             // A later fence line can pair with the open normalized fence and
             // widen its earlier opener, so any boundary after that opener must
             // wait for the normalization state to settle.
@@ -11196,6 +11211,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[ref] text\n\n    code\n  : more\n  ~~~\n~~~\n\n[ref]: /url\n";
         let expected = "[ref](/url) text\n\n╭─ text\ncode\n╰─\n\n: more\n\n╭─ code\n╰─";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_tilde_fence_in_html_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > [z]: /e\n   <div>\n~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n   > \t```\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n| a |\n\n```\n1. >\t```\n| a | b |\n\t```\n   ```\n~~~\n";
+        let expected = "   <div>\n~~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n\ntext\n[z](/e): /g\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}\n\n| a |\n\n\u{256d}\u{2500} code\n1. >\t```\n| a | b |\n\t```\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
