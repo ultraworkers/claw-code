@@ -1373,9 +1373,14 @@ impl MarkdownStreamState {
             break;
         }
         let after_open = rest.strip_prefix('[')?;
-        let (label, after_close) = after_open.rsplit_once("]:")?;
+        let (label, after_close) = after_open.split_once("]:")?;
+        self.deferred_definition_label_matches(label)
+            .then_some(after_close)
+    }
+
+    fn deferred_definition_label_matches(&self, label: &str) -> bool {
         if label.is_empty() {
-            return None;
+            return false;
         }
         let synthetic = format!("[{label}]: x\n");
         let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
@@ -1384,7 +1389,6 @@ impl MarkdownStreamState {
         self.deferred_labels
             .iter()
             .any(|deferred| definitions.get(deferred).is_some())
-            .then_some(after_close)
     }
 
     fn ends_with_deferred_definition_opener(&self, markdown: &str) -> bool {
@@ -1399,9 +1403,24 @@ impl MarkdownStreamState {
     }
 
     fn contains_deferred_definition_line(&self, markdown: &str) -> bool {
-        markdown
-            .lines()
-            .any(|line| self.matching_deferred_definition_line(line).is_some())
+        markdown.lines().any(|line| {
+            self.matching_deferred_definition_line(line).is_some()
+                || self.line_contains_deferred_definition_evidence(line)
+        })
+    }
+
+    /// Returns whether `line` contains a definition-like `[label]:` for a
+    /// deferred label anywhere after inline text. Such text is not a valid
+    /// definition in the current chunk, but it still suggests the deferred
+    /// label may be defined later in the stream.
+    fn line_contains_deferred_definition_evidence(&self, line: &str) -> bool {
+        let line = line.trim_end_matches('\r');
+        line.match_indices('[').any(|(start, _)| {
+            let Some((label, _)) = line[start + 1..].split_once("]:") else {
+                return false;
+            };
+            self.deferred_definition_label_matches(label)
+        })
     }
 
     #[must_use]
@@ -11460,6 +11479,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "1. \n  : more\na\n   </pre>\n   ```\n  ```\n   ```\na\tb\n";
         let expected = "1. \n\n: more\na\n</pre>\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\na\tb\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_after_quoted_fence_and_inline_definition_text_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  [z]: /c\n- > y\t[x]: /d\n  \ntext\n    [z]: /g\n2. b\n\n> \t```\n  [z]: /c  > [z]: /e\n</pre>\n> \t- x\n  \n  > \t```\n\t- \n   \n\t---\n[x]: /a\n";
+        let expected = "\u{2022} \n\u{2502} y\t[x](/a): /d\n\ntext\n[z](/c): /g\n2. b\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n[z](/c): /c  > [z](/c): /e\n</pre>\n\n\u{2502} \u{2022} x\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
