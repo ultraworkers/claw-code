@@ -651,6 +651,23 @@ To see which project files had `mcpServers` ignored, check `warnings` in
 
 `status --output-format json` mirrors this under `mcp_validation`, and `doctor --output-format json` includes an `mcp validation` check so automation can repair every rejected server entry without losing usable MCP servers.
 
+### Persistent cross-session memory (optional `stdio` MCP example)
+
+For persistent cross-session memory across workspaces without setting any external API key, you can add an opt-in user-scope `stdio` entry such as [Claude-Mem](https://github.com/thedotmack/claude-mem) to `~/.claw.json` (or `~/.claw/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "claude-mem": {
+      "command": "npx",
+      "args": ["-y", "claude-mem@17.18.1", "mcp"]
+    }
+  }
+}
+```
+
+Requirements for this local `stdio` server: Node `^20.19.0 || >=22.12.0` and Bun `>=1.2.16`; local SQLite/FTS5 MCP reads require no API key. Verify that Claw loads it cleanly with `claw mcp --output-format json`.
+
 ## Hook configuration
 
 `hooks.PreToolUse`, `hooks.PostToolUse`, and `hooks.PostToolUseFailure` accept either legacy command strings or object-style entries with a `matcher` and nested command hooks:
