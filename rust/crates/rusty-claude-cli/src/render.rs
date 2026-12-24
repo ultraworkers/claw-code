@@ -4469,9 +4469,9 @@ fn is_only_blank_or_thematic_break(content: &str) -> bool {
 
 /// Returns whether `content` contains only blocks that should not force a
 /// deferred forward reference to be released: blank lines, thematic breaks,
-/// fence blocks (including an incomplete trailing fence), blockquotes, and
-/// list items. Incomplete trailing lines are ignored until the next chunk
-/// completes them.
+/// fence blocks (including an incomplete trailing fence), blockquotes, list
+/// items, and indented code blocks. Incomplete trailing lines are ignored
+/// until the next chunk completes them.
 fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> bool {
     let mut open_fence: Option<FenceMarker> = None;
     for line in content.split_inclusive('\n') {
@@ -4493,6 +4493,9 @@ fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> boo
         }
         let (quote_depth, _) = strip_blockquote_markers(line, usize::MAX);
         if quote_depth > 0 {
+            continue;
+        }
+        if leading_whitespace(line, 0).1 >= 4 {
             continue;
         }
         if list_item_content(line).is_some() {
@@ -11042,5 +11045,29 @@ mod tests {
             output.push_str(&rendered);
         }
         assert_eq!(strip_ansi(&output), expected, "streamed: {reproducer:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_indented_code_and_tilde_fence_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref] text\n \n     code\n  ~~~\n~~~\n\n[ref]: /url\n";
+        let expected = "[ref](/url) text\n\n\u{256d}\u{2500} text\n code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
