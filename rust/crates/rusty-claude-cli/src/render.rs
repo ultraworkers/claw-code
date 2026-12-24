@@ -3624,7 +3624,17 @@ fn find_stream_safe_boundary_from_with_fences(
                 while let Some((_, _, nested)) = list_item_content(content) {
                     content = nested;
                 }
-                let (_, rest) = strip_blockquote_markers(content, usize::MAX);
+                let (quote_depth, rest, rest_column) =
+                    strip_blockquote_markers_with_column(content, usize::MAX);
+                if quote_depth > 0 {
+                    return !blockquote_line_continues_paragraph_at_with_base(
+                        quote_depth,
+                        rest,
+                        rest_column,
+                        false,
+                        0,
+                    );
+                }
                 is_markdown_blank(rest)
                     || is_thematic_break(rest)
                     || is_atx_heading_at(rest, 0)
@@ -10915,5 +10925,25 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), one_shot, "streamed: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_thematic_break_in_quoted_list_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. >\t```\n    - \n      ---\n\t```\n---\n";
+        let expected = "1. \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n  \u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n---";
+        let one_shot = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(one_shot, expected, "one-shot: {markdown:?}");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
