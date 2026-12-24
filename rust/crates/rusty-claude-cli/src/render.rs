@@ -2798,6 +2798,17 @@ fn find_stream_safe_boundary_from_with_fences(
 
         if is_footnote_definition(line_without_newline) {
             footnote_open = true;
+            if footnote_definition_starts_indented_code(line_without_newline) {
+                in_indented_code = true;
+                if !boundaries_blocked {
+                    deferred_boundary = None;
+                }
+                paragraph_term_indent = None;
+                at_block_start = false;
+                quote_open_depth = 0;
+                quote_paragraph_open = false;
+                continue;
+            }
         }
 
         let container_block_start = at_block_start
@@ -4167,6 +4178,14 @@ fn is_footnote_definition_at(line: &str, base_indent: usize) -> bool {
 /// content, so the following indented lines start a new block.
 fn is_empty_footnote_definition(line: &str) -> bool {
     footnote_definition_content(line).is_some_and(is_markdown_blank)
+}
+
+/// Returns whether a footnote definition's inline content starts an indented
+/// code block. Old-style footnote content is measured from column zero after
+/// the `[^label]:` marker, so four columns of leading whitespace begin code.
+fn footnote_definition_starts_indented_code(line: &str) -> bool {
+    footnote_definition_content(line)
+        .is_some_and(|content| !is_markdown_blank(content) && leading_whitespace(content, 0).1 >= 4)
 }
 
 /// Returns whether `line` holds nothing but list markers whose innermost item
@@ -10714,6 +10733,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "---\nx\n---\n[ref]: /u\n[^1]:\t\n\t- \n   \n\t---\n";
         let expected = "x\n\n\u{256d}\u{2500} text\n- \n\n---\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_inline_tab_footnote_definition_before_thematic_break_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\nx\n---\n[ref]: /u\n[^1]:\t\t- \n   \n\t---\n";
+        let expected = "x\n\n\u{256d}\u{2500} text\n\t- \n\n---\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
