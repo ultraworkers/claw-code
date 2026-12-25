@@ -2071,12 +2071,13 @@ fn scan_nested_fences_with_state(
 ) -> NestedFenceScan {
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     // Fence openers depend on the container indent carried from the previous
-    // chunk, but an open fence stack is intentionally not carried into the
-    // boundary scan: a stray fence inside a container that already ended must
-    // not keep blocking stream boundaries. Resetting the stack keeps the
-    // container context while preserving the container-end release logic.
+    // chunk, and frames left open by the previous chunk still decide which
+    // later lines are fence-like or nested openers, so keep the stack to parse
+    // this pending buffer the same way rendering will. Frames that survived a
+    // split were already released by the container-end logic, so they must not
+    // re-block boundaries here.
     let mut nested_fences = NestedFenceState {
-        stack: Vec::new(),
+        stack: initial_nested_fences.stack.clone(),
         list_stack: initial_nested_fences.list_stack.clone(),
         definition_content_indent: initial_nested_fences.definition_content_indent,
         deferred: initial_nested_fences.deferred,
@@ -2391,13 +2392,14 @@ fn find_stream_safe_boundary_from_with_fences(
     // hold so a stray fence cannot stall the rest of the stream. A later fence
     // line re-arms the hold because it can open a new pair whose earlier
     // fence would still need rewriting in a later chunk.
-    let mut nested_fence_container_ended = false;
+    let carried_nested_fence_released = !initial_nested_fences.stack.is_empty();
+    let mut nested_fence_container_ended = carried_nested_fence_released;
     // Number of releasable paragraph lines seen since an ended container
     // released into the deferred release check. Releasing on the very first
     // paragraph line lets a split happen before later nested fence pairs that
     // can widen an opener inside the ended HTML block, so require two.
     let mut nested_fence_release_paragraphs = 0usize;
-    let mut nested_fence_hold_released = false;
+    let mut nested_fence_hold_released = carried_nested_fence_released;
     let mut nested_fence_fence_like_after_end = false;
     let mut nested_fence_open_start: Option<usize> = None;
     let mut quote_open_depth = 0usize;
@@ -12066,6 +12068,30 @@ mod tests {
         let markdown =
             "Use a[0] as an index.\n\nNext paragraph.\n\n  code\n> [0]: /url\n\nFinal paragraph.\n";
         let expected = "Use a[0](/url) as an index.\n\nNext paragraph.\n\ncode\n\nFinal paragraph.";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_fence_with_inner_fences_and_carried_list_fence_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- ```\n[x]: /a\n2) y\n  \n>\n\t```x\n    ```x\n</pre>\n   \n\t```\n\t```\n";
+        let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n2) y\n\n\u{256d}\u{2500} text\n````x\n```x\n\u{2570}\u{2500}\n\n</pre>\n\n\u{256d}\u{2500} text\n```\n````\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
