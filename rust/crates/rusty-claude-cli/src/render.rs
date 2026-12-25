@@ -3436,9 +3436,14 @@ fn find_stream_safe_boundary_from_with_fences(
                 // blockquote (for example `> > quote` followed by `> ---`), so
                 // this line starts a new block at the surviving quote level and
                 // can open a quoted metadata block.
+                let (rest_bytes, rest_indent) =
+                    leading_whitespace(metadata_quote_rest, metadata_quote_column);
+                let quoted_list_content_indent = quote_list_content_indent
+                    .filter(|&(depth, _)| depth == metadata_quote_depth)
+                    .map(|(_, content_indent)| content_indent);
                 ((at_block_start || metadata_quote_depth != previous_quote_depth)
-                    && leading_whitespace(metadata_quote_rest, metadata_quote_column).1 == 0)
-                    .then(|| metadata_block_opener(metadata_quote_rest))
+                    && (rest_indent == 0 || Some(rest_indent) == quoted_list_content_indent))
+                    .then(|| metadata_block_opener(&metadata_quote_rest[rest_bytes..]))
                     .flatten()
             } else {
                 None
@@ -12119,6 +12124,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> foo\n===\n    more\n  : def\n2. b\n\n10. a\n";
         let expected = "\u{2502} foo\n\u{2502} ===\n\u{2502} more\n\u{2502} : def\n\n2. b\n\n3. a";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_metadata_delimiter_before_rule_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> - \n>   ---\n    - nested\n  - item\n- [ ] task\n  \n---\n";
+        let expected = "\u{2502} \u{2022} \n\n\u{256d}\u{2500} text\n- nested\n\u{2570}\u{2500}\n\n\u{2022} item\n\u{2022} [ ] task\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
