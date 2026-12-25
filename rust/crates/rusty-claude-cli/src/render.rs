@@ -3592,6 +3592,10 @@ fn find_stream_safe_boundary_from_with_fences(
         // after it starts paragraph text (or another block) instead.
         let setext_underline = !at_block_start
             && !was_after_reference_definition
+            // A setext underline on an unquoted lazy continuation of a
+            // blockquote paragraph stays paragraph text in the parser, so it
+            // must not turn the line into a heading or close the blockquote.
+            && !quote_lazy_continuation
             && line_indent >= container_indent
             && is_setext_underline_at(line_without_newline, container_indent);
         let mut in_quote_block = false;
@@ -12092,6 +12096,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "- ```\n[x]: /a\n2) y\n  \n>\n\t```x\n    ```x\n</pre>\n   \n\t```\n\t```\n";
         let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n2) y\n\n\u{256d}\u{2500} text\n````x\n```x\n\u{2570}\u{2500}\n\n</pre>\n\n\u{256d}\u{2500} text\n```\n````\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_ordered_list_continues_after_blockquote_lazy_setext_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> foo\n===\n    more\n  : def\n2. b\n\n10. a\n";
+        let expected = "\u{2502} foo\n\u{2502} ===\n\u{2502} more\n\u{2502} : def\n\n2. b\n\n3. a";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
