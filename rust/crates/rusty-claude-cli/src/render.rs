@@ -4578,8 +4578,7 @@ fn list_item_paragraph_term_indent(content: &str, base_indent: usize) -> Option<
     // four beyond the indent and start an indented code block, so the item
     // has no paragraph that a following dedented line can lazily continue.
     if content.starts_with([' ', '\t']) {
-        let (indent_bytes, width) =
-            leading_whitespace(content, base_indent.saturating_sub(1));
+        let (indent_bytes, width) = leading_whitespace(content, base_indent.saturating_sub(1));
         if indent_bytes > 0 && width >= 5 {
             return None;
         }
