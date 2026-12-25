@@ -2524,10 +2524,20 @@ fn find_stream_safe_boundary_from_with_fences(
                 after_reference_definition = true;
                 continue;
             }
-            if is_empty_footnote_definition(line_without_newline) {
+            let (quote_depth, quote_rest, _) =
+                strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
+            let hidden_line = if quote_depth > 0 {
+                quote_rest
+            } else {
+                line_without_newline
+            };
+            if is_empty_footnote_definition(hidden_line) {
                 // The definition is hidden, so keep holding the chunk, but
                 // track it as a footnote container opener so following
-                // indented blocks keep their footnote context.
+                // indented blocks keep their footnote context. A quoted
+                // hidden definition (for example `> [^1]:`) is still inside
+                // the blockquote whose following visible block must stay in
+                // the same chunk as the metadata.
                 footnote_open = true;
                 at_block_start = true;
                 paragraph_term_indent = None;
@@ -11787,6 +11797,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "---\ntitle: y\n---\n[ref]: /url\n    [z]: /g\n\n  : x\n</pre>\n";
         let expected = "title: y\n: x\n</pre>";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_quoted_empty_footnote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\n- item\n---\n> [^1]:\n  \n> quote\n";
+        let expected = "- item\n│ quote";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
