@@ -3409,7 +3409,11 @@ fn find_stream_safe_boundary_from_with_fences(
                         )
                         .0
                     });
-                ((at_block_start || metadata_quote_depth > previous_quote_depth)
+                // A shallower quote depth than the previous line closes a nested
+                // blockquote (for example `> > quote` followed by `> ---`), so
+                // this line starts a new block at the surviving quote level and
+                // can open a quoted metadata block.
+                ((at_block_start || metadata_quote_depth != previous_quote_depth)
                     && leading_whitespace(metadata_quote_rest, metadata_quote_column).1 == 0)
                     .then(|| metadata_block_opener(metadata_quote_rest))
                     .flatten()
@@ -11876,6 +11880,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> [ref]\n\npara\n\npara\n  > [ref]: /url\n";
         let expected = "│ [ref](/url)\n\npara\n\npara";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_metadata_block_after_nested_quote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> > quote\n> ---\n> x\n\n...\n";
+        let expected = "│ │ quote\n\n│ x\n\n\n...";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
