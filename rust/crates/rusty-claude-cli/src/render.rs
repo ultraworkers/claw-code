@@ -1454,6 +1454,16 @@ impl MarkdownStreamState {
         })
     }
 
+    /// Returns whether the already-deferred prefix contains a blockquote line.
+    /// A quoted reference can still be defined by a hidden definition inside a
+    /// later blockquote, so ordinary content after the quoted chunk must not
+    /// force its release.
+    fn deferred_prefix_contains_blockquote(&self) -> bool {
+        self.pending[..self.deferred_len.min(self.pending.len())]
+            .lines()
+            .any(|line| strip_blockquote_markers(line, usize::MAX).0 > 0)
+    }
+
     /// Returns whether `line` contains a definition-like `[label]:` for a
     /// deferred label anywhere after inline text. Such text is not a valid
     /// definition in the current chunk, but it still suggests the deferred
@@ -1497,6 +1507,7 @@ impl MarkdownStreamState {
                 release_all_labels = true;
             } else if !self.ends_with_deferred_definition_opener(&self.pending)
                 && !self.contains_deferred_definition_line(&self.pending)
+                && !self.deferred_prefix_contains_blockquote()
                 && !is_only_blank_or_thematic_break(delta)
                 && safe_boundary.is_some_and(|boundary| {
                     boundary > self.deferred_len
@@ -11842,6 +11853,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "---\n- item\n---\n> [^1]:\n  \n> quote\n";
         let expected = "- item\n│ quote";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_forward_reference_after_paragraphs_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [ref]\n\npara\n\npara\n  > [ref]: /url\n";
+        let expected = "│ [ref](/url)\n\npara\n\npara";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
