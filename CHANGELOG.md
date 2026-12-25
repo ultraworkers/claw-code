@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.301] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown boundary scanning keeps the carried nested-fence stack so pending lines parse like rendering, preventing un-widened fence openers and matching one-shot rendering (#4075)
+
 ## [0.1.300] - 2026-12-25
 
 ### Fixed
