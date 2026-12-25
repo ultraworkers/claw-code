@@ -923,9 +923,15 @@ where
     }
 
     fn maybe_auto_compact(&mut self) -> Option<AutoCompactionEvent> {
-        if self.usage_tracker.cumulative_usage().input_tokens
-            < self.auto_compaction_input_tokens_threshold
-        {
+        // Gate on the context size of the latest request (cached input included),
+        // not on a running sum across requests: the sum never drops after a
+        // compaction, so once it crossed the threshold every iteration compacted.
+        let latest = self.usage_tracker.current_turn_usage();
+        let context_tokens = latest
+            .input_tokens
+            .saturating_add(latest.cache_creation_input_tokens)
+            .saturating_add(latest.cache_read_input_tokens);
+        if context_tokens < self.auto_compaction_input_tokens_threshold {
             return None;
         }
 
@@ -2356,6 +2362,100 @@ mod tests {
             .expect("turn should succeed");
         assert_eq!(summary.auto_compaction, None);
         assert_eq!(runtime.session().messages.len(), 2);
+    }
+
+    #[test]
+    fn skips_auto_compaction_when_only_summed_requests_cross_threshold() {
+        struct SmallContextApi;
+        impl ApiClient for SmallContextApi {
+            fn stream(
+                &mut self,
+                _request: ApiRequest,
+            ) -> Result<Vec<AssistantEvent>, RuntimeError> {
+                Ok(vec![
+                    AssistantEvent::TextDelta("done".to_string()),
+                    AssistantEvent::Usage(TokenUsage {
+                        input_tokens: 30_000,
+                        output_tokens: 4,
+                        cache_creation_input_tokens: 0,
+                        cache_read_input_tokens: 0,
+                    }),
+                    AssistantEvent::MessageStop,
+                ])
+            }
+        }
+
+        let mut runtime = ConversationRuntime::new(
+            Session::new(),
+            SmallContextApi,
+            StaticToolExecutor::new(),
+            PermissionPolicy::new(PermissionMode::DangerFullAccess),
+            vec!["system".to_string()],
+        )
+        .with_auto_compaction_input_tokens_threshold(100_000);
+
+        // Every request carries 30k tokens of context, well under the threshold;
+        // only their running sum passes 100k.
+        for turn in 1..=6 {
+            let summary = runtime
+                .run_turn(format!("turn {turn}"), None)
+                .expect("turn should succeed");
+            assert_eq!(summary.auto_compaction, None, "turn {turn} compacted");
+        }
+        assert_eq!(runtime.session().messages.len(), 12);
+    }
+
+    #[test]
+    fn auto_compacts_when_cached_context_crosses_threshold() {
+        struct CachedContextApi;
+        impl ApiClient for CachedContextApi {
+            fn stream(
+                &mut self,
+                _request: ApiRequest,
+            ) -> Result<Vec<AssistantEvent>, RuntimeError> {
+                Ok(vec![
+                    AssistantEvent::TextDelta("done".to_string()),
+                    AssistantEvent::Usage(TokenUsage {
+                        input_tokens: 2,
+                        output_tokens: 4,
+                        cache_creation_input_tokens: 40_000,
+                        cache_read_input_tokens: 70_000,
+                    }),
+                    AssistantEvent::MessageStop,
+                ])
+            }
+        }
+
+        let mut session = Session::new();
+        session.messages = vec![
+            crate::session::ConversationMessage::user_text("one"),
+            crate::session::ConversationMessage::assistant(vec![ContentBlock::Text {
+                text: "two".to_string(),
+            }]),
+            crate::session::ConversationMessage::user_text("three"),
+            crate::session::ConversationMessage::assistant(vec![ContentBlock::Text {
+                text: "four".to_string(),
+            }]),
+        ];
+
+        let mut runtime = ConversationRuntime::new(
+            session,
+            CachedContextApi,
+            StaticToolExecutor::new(),
+            PermissionPolicy::new(PermissionMode::DangerFullAccess),
+            vec!["system".to_string()],
+        )
+        .with_auto_compaction_input_tokens_threshold(100_000);
+
+        let summary = runtime
+            .run_turn("trigger", None)
+            .expect("turn should succeed");
+        assert_eq!(
+            summary.auto_compaction,
+            Some(AutoCompactionEvent {
+                removed_message_count: 2,
+            })
+        );
     }
 
     #[test]
