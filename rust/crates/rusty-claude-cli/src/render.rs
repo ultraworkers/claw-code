@@ -3320,6 +3320,9 @@ fn find_stream_safe_boundary_from_with_fences(
                 line_without_newline,
                 container_indent,
             );
+        // Remember whether this line follows content inside a quoted list
+        // item before the indentation update below clears it.
+        let quoted_list_at_line_start = quote_list_content_indent;
         let quote_content_base_indent = quote_list_content_indent
             .filter(|&(depth, _)| depth == quote_depth)
             .map_or(0, |(_, content_indent)| content_indent);
@@ -3441,7 +3444,14 @@ fn find_stream_safe_boundary_from_with_fences(
                 let quoted_list_content_indent = quote_list_content_indent
                     .filter(|&(depth, _)| depth == metadata_quote_depth)
                     .map(|(_, content_indent)| content_indent);
-                ((at_block_start || metadata_quote_depth != previous_quote_depth)
+                // A metadata delimiter at the quote level after a quoted list
+                // item starts a new block even though the blockquote kept a
+                // paragraph open for lazy continuation.
+                let follows_quoted_list_item = quoted_list_at_line_start
+                    .is_some_and(|(depth, _)| depth == metadata_quote_depth);
+                ((at_block_start
+                    || metadata_quote_depth != previous_quote_depth
+                    || follows_quoted_list_item)
                     && (rest_indent == 0 || Some(rest_indent) == quoted_list_content_indent))
                     .then(|| metadata_block_opener(&metadata_quote_rest[rest_bytes..]))
                     .flatten()
@@ -12147,6 +12157,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> - \n>   ---\n    - nested\n  - item\n- [ ] task\n  \n---\n";
         let expected = "\u{2502} \u{2022} \n\n\u{256d}\u{2500} text\n- nested\n\u{2570}\u{2500}\n\n\u{2022} item\n\u{2022} [ ] task\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_tab_then_metadata_delimiter_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> \t- x\n> ---\n]]>\n____\n\n---\n";
+        let expected = "\u{2502} \u{2022} x\n\n]]>\n\n---\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
