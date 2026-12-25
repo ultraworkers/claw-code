@@ -2955,7 +2955,8 @@ fn find_stream_safe_boundary_from_with_fences(
                 at_block_start = false;
                 quote_open_depth = 0;
                 quote_paragraph_open = false;
-                continue;
+                // Fall through to the container tracking below so this new
+                // block closes a list or definition item from the prior line.
             }
         }
 
@@ -11903,6 +11904,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> > quote\n> ---\n> x\n\n...\n";
         let expected = "│ │ quote\n\n│ x\n\n\n...";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_footnote_indented_fence_before_paragraph_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "2) two\n[^1]:\t\t- \n   ```\n: \n \na b\n";
+        let expected = "2. two\n\n\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n: \n\na b\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
