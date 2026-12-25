@@ -30,6 +30,7 @@ REQUIRED_POLICY_FILES = [
 
 MARKDOWN_ROOTS = [
     ROOT / "README.md",
+    ROOT / "README.zh.md",
     ROOT / "USAGE.md",
     ROOT / "PARITY.md",
     ROOT / "PHILOSOPHY.md",
@@ -38,6 +39,8 @@ MARKDOWN_ROOTS = [
     ROOT / "SECURITY.md",
     ROOT / "SUPPORT.md",
     ROOT / "CODE_OF_CONDUCT.md",
+    ROOT / "concept.md",
+    ROOT / "how_to_run.md",
     ROOT / "docs",
     ROOT / "rust" / "README.md",
     ROOT / "rust" / "USAGE.md",
