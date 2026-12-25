@@ -2392,6 +2392,11 @@ fn find_stream_safe_boundary_from_with_fences(
     // line re-arms the hold because it can open a new pair whose earlier
     // fence would still need rewriting in a later chunk.
     let mut nested_fence_container_ended = false;
+    // Number of releasable paragraph lines seen since an ended container
+    // released into the deferred release check. Releasing on the very first
+    // paragraph line lets a split happen before later nested fence pairs that
+    // can widen an opener inside the ended HTML block, so require two.
+    let mut nested_fence_release_paragraphs = 0usize;
     let mut nested_fence_hold_released = false;
     let mut nested_fence_fence_like_after_end = false;
     let mut nested_fence_open_start: Option<usize> = None;
@@ -2454,6 +2459,7 @@ fn find_stream_safe_boundary_from_with_fences(
             nested_fence_container_ended = false;
             nested_fence_hold_released = false;
             nested_fence_fence_like_after_end = false;
+            nested_fence_release_paragraphs = 0;
         } else if nested_fence_container_ended && !nested_fence_hold_released {
             if nested_fence_fence_like {
                 nested_fence_fence_like_after_end = true;
@@ -2461,7 +2467,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 && !nested_fence_fence_like_after_end
                 && nested_fence_can_release_hold(line_without_newline)
             {
-                nested_fence_hold_released = true;
+                nested_fence_release_paragraphs += 1;
+                if nested_fence_release_paragraphs >= 2 {
+                    nested_fence_hold_released = true;
+                }
             }
         } else if nested_fence_open
             && nested_fence_container_ended
@@ -2636,6 +2645,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 }
                 if nested_fence_open {
                     nested_fence_container_ended = true;
+                    nested_fence_release_paragraphs = 0;
                     if !nested_fence_hold_released
                         && !nested_fence_from_container_continuation
                         && !nested_fence_fence_like_after_end
@@ -2719,6 +2729,7 @@ fn find_stream_safe_boundary_from_with_fences(
             html_block_last_line_was_fence_like = false;
             if nested_fence_open && !fence_line_ended_html_block {
                 nested_fence_container_ended = true;
+                nested_fence_release_paragraphs = 0;
                 if !nested_fence_hold_released
                     && !nested_fence_from_container_continuation
                     && !nested_fence_fence_like_after_end
@@ -12005,6 +12016,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "<div>\n~~~\n\n\ntext\n\ntext\n```\n```\n~~~\n";
         let expected = "<div>\n~~~~\n\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_with_fence_like_content_before_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\n\ntext\n```\n```\n~~~\n";
+        let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
