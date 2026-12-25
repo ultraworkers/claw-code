@@ -2341,6 +2341,11 @@ fn find_stream_safe_boundary_from_with_fences(
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
     let mut html_block_container_indent: Option<usize> = None;
+    // Whether the previous line inside the current HTML block was fence-like.
+    // A block that ends right after such a line leaves a normalization fence
+    // opener that later lines can still widen, so the container-ended release
+    // hold must stay armed until that opener closes.
+    let mut html_block_last_line_was_fence_like = false;
     let mut metadata_open: Option<char> = None;
     let mut quote_block: Option<QuoteBlockState> = None;
     // GFM tables inside blockquotes are blocks of their own, so an unquoted
@@ -2703,12 +2708,16 @@ fn find_stream_safe_boundary_from_with_fences(
                 !is_markdown_blank(line_without_newline) && line_indent < container_indent
             });
             if !container_ended && !kind.closes_on(line_without_newline) {
+                html_block_last_line_was_fence_like =
+                    is_nested_fence_like_line(line_without_newline);
                 paragraph_term_indent = None;
                 continue;
             }
+            let fence_line_ended_html_block = html_block_last_line_was_fence_like;
             html_block = None;
             html_block_container_indent = None;
-            if nested_fence_open {
+            html_block_last_line_was_fence_like = false;
+            if nested_fence_open && !fence_line_ended_html_block {
                 nested_fence_container_ended = true;
                 if !nested_fence_hold_released
                     && !nested_fence_from_container_continuation
@@ -3558,6 +3567,7 @@ fn find_stream_safe_boundary_from_with_fences(
             } else {
                 html_block = Some(kind);
                 html_block_container_indent = opener_container_indent;
+                html_block_last_line_was_fence_like = false;
                 at_block_start = false;
             }
             paragraph_term_indent = None;
@@ -11971,6 +11981,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "  ># h\n \t>[z]: /l\n \t-\t|---|\n\t> - |---|\n\t 1) z\n\n \n\t\t> |---|\n";
         let expected = "\u{2502} h\n\n\u{2502} \u{2502} - \u{2502} --- \u{2502}\n\u{2502} \u{2502}\u{2500}\u{2500}\u{2500}\u{253c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2502}\n\n\u{256d}\u{2500} text\n 1) z\n\n\n\t> |---|\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_fence_line_before_paragraphs_keeps_widened_opener_matching_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n~~~\n\n\ntext\n\ntext\n```\n```\n~~~\n";
+        let expected = "<div>\n~~~~\n\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
