@@ -2505,8 +2505,17 @@ fn find_stream_safe_boundary_from_with_fences(
             }
             // Reference definitions are hidden and do not add a separator
             // before the following block, so keep holding the chunk until a
-            // visible block arrives.
-            if let Some(consumed) = reference_definition_line_end(&markdown[line_start..]) {
+            // visible block arrives. An indented definition after another
+            // definition is measured relative to that definition's base, as
+            // in the main definition scan below.
+            let definition_base_indent = if was_after_reference_definition {
+                line_indent
+            } else {
+                0
+            };
+            if let Some(consumed) =
+                reference_definition_line_end_at(&markdown[line_start..], definition_base_indent)
+            {
                 reference_definition_until = line_start + consumed;
                 // A reference definition acts as paragraph content for lazy
                 // continuations; a following type-7 HTML block or list marker
@@ -11754,6 +11763,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n[ref]: https://x\n    \n: def\n\n[ref]";
         let expected = "a\ndef\n\n[ref](https://x)";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_indented_reference_definition_before_definition_list_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\ntitle: y\n---\n[ref]: /url\n    [z]: /g\n\n  : x\n</pre>\n";
+        let expected = "title: y\n: x\n</pre>";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
