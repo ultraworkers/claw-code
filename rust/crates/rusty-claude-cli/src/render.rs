@@ -4744,7 +4744,10 @@ fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> boo
         if quote_depth > 0 {
             continue;
         }
-        if leading_whitespace(line, 0).1 >= 4 {
+        // Indented lines (including indented code and leading-space paragraph
+        // continuations) may still be extended by a later reference
+        // definition, so they do not prove the deferred label is undefined.
+        if leading_whitespace(line, 0).1 >= 1 {
             continue;
         }
         if list_item_content(line).is_some() {
@@ -12039,6 +12042,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\n\ntext\n```\n```\n~~~\n";
         let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_definition_after_indented_paragraph_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "Use a[0] as an index.\n\nNext paragraph.\n\n  code\n> [0]: /url\n\nFinal paragraph.\n";
+        let expected = "Use a[0](/url) as an index.\n\nNext paragraph.\n\ncode\n\nFinal paragraph.";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
