@@ -2729,11 +2729,16 @@ fn find_stream_safe_boundary_from_with_fences(
                 .is_some_and(|&(_, _, has_content)| !has_content);
             // A blank line after an open blockquote paragraph can belong to
             // an indented code block whose opener was tracked under stale
-            // quote state (for example after a blockquote list item). Wait
-            // until the next non-blank line is known: an indented continuation
-            // keeps the blank line inside that code block, while any other
-            // block makes the blank line a safe boundary.
-            let defer_blank_before_indented_code = open_quote_before_blank
+            // quote state (for example after a blockquote list item). The
+            // same deferral keeps a released nested fence open while an
+            // indented code block follows: a fence-like line inside that code
+            // block can still widen the earlier opener, so splitting here
+            // would emit the unrewritten opener. Wait until the next non-blank
+            // line is known: an indented continuation keeps the blank line
+            // inside that code block, while any other block makes the blank
+            // line a safe boundary.
+            let defer_blank_before_indented_code = (open_quote_before_blank
+                || (nested_fence_open && !nested_fence_blocks))
                 && lines[index + 1..]
                     .iter()
                     .find_map(|next| {
@@ -11694,5 +11699,28 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_released_html_tilde_fence_before_indented_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > [z]: /e\n   <div>\n~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n     > \t```\n    ~~~\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n| a |\n\n```\n1. >\t```\n| a | b |\n[ref]: https://example.com\n\t```\n   ```\n~~~\n";
+        let expected = "   <div>\n~~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n\ntext\n[z](/e): /g\n\n╭─ text\n > \t```\n~~~\n```x\n╰─\n\n│ </pre>\n\n│ • x\n\n│ ╭─ code\n│ ╰─\n\n╭─ text\n- \n\n---\n╰─\n\n| a |\n\n╭─ code\n1. >\t```\n| a | b |\n[ref]: https://example.com\n\t```\n╰─\n\n╭─ code\n╰─";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
