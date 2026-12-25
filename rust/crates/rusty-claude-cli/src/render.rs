@@ -3642,14 +3642,18 @@ fn find_stream_safe_boundary_from_with_fences(
                         }))
                         // A table header can lazily continue an open blockquote
                         // paragraph without its own marker; the delimiter line
-                        // with a marker then still starts a quoted table.
+                        // with a marker then still starts a quoted table. A
+                        // lazy paragraph continuation may be indented four or
+                        // more columns (indented code cannot interrupt a
+                        // paragraph), so measure the header content after its
+                        // leading whitespace.
                         || (previous_depth == 0
                             && quote_depth > 0
                             && quote_paragraph_open
                             && !is_markdown_blank(line)
                             && !starts_non_definition_block_after_paragraph_at(line, 0)
                             && delimiter_cells.is_some_and(|cells| {
-                                table_header_cell_count(line) == Some(cells)
+                                lazy_quoted_table_header_cell_count(line) == Some(cells)
                             }))
                 });
             if previous_quote_is_header {
@@ -4049,6 +4053,23 @@ fn table_header_cell_count(line: &str) -> Option<usize> {
     {
         return None;
     }
+    Some(count_table_header_cells(rest))
+}
+
+/// Counts header cells on a table header row that lazily continues an open
+/// blockquote paragraph. Such a continuation line was already accepted as
+/// paragraph content (not a list or other block), and pulldown-cmark allows it
+/// to be indented four or more columns.
+fn lazy_quoted_table_header_cell_count(line: &str) -> Option<usize> {
+    let (indent_bytes, _) = leading_whitespace(line, 0);
+    let rest = &line[indent_bytes..];
+    if !rest.contains('|') || is_markdown_blank(rest) {
+        return None;
+    }
+    Some(count_table_header_cells(rest))
+}
+
+fn count_table_header_cells(rest: &str) -> usize {
     // Count unescaped pipes the same way pulldown-cmark does: backslash-
     // escaped pipes and empty cells (for example `|| a |`) must not change
     // the header cell count.
@@ -4081,9 +4102,9 @@ fn table_header_cell_count(line: &str) -> Option<usize> {
         .iter()
         .all(|&byte| matches!(byte, b' ' | b'\t'))
     {
-        Some(pipes)
+        pipes
     } else {
-        Some(pipes + 1)
+        pipes + 1
     }
 }
 
@@ -11927,6 +11948,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "2) two\n[^1]:\t\t- \n   ```\n: \n \na b\n";
         let expected = "2. two\n\n\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n: \n\na b\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_code_after_lazily_continued_quoted_table_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  ># h\n \t>[z]: /l\n \t-\t|---|\n\t> - |---|\n\t 1) z\n\n \n\t\t> |---|\n";
+        let expected = "\u{2502} h\n\n\u{2502} \u{2502} - \u{2502} --- \u{2502}\n\u{2502} \u{2502}\u{2500}\u{2500}\u{2500}\u{253c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2502}\n\n\u{256d}\u{2500} text\n 1) z\n\n\n\t> |---|\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
