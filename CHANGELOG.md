@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.292] - 2026-12-25
+
+### Fixed
+
+- Auto-compaction now triggers on the latest request's context size (input plus cache tokens) instead of the lifetime cumulative total (#4052)
+- Streamed Markdown keeps the metadata newline across a quoted empty footnote definition, matching one-shot rendering (#4053)
+
 ## [0.1.291] - 2026-12-25
 
 ### Fixed
