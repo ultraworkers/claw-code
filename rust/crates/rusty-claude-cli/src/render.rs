@@ -454,7 +454,8 @@ impl TerminalRenderer {
         definition_spans.sort_by_key(|span| span.start);
         for span in definition_spans {
             if let Some(definition) = normalized.get(span) {
-                new_reference_definitions.push_str(definition);
+                let definition = strip_reference_definition_blockquote_markers(definition);
+                new_reference_definitions.push_str(&definition);
                 if !definition.ends_with('\n') {
                     new_reference_definitions.push('\n');
                 }
@@ -1290,6 +1291,25 @@ fn is_reference_definition_chunk(markdown: &str) -> bool {
         return false;
     }
     parser.next().is_none()
+}
+
+/// A link reference definition inside a blockquote keeps the blockquote
+/// markers on its continuation lines in the parser's source span. Re-emitting
+/// the span at column zero without those markers would stop parsing it as a
+/// definition when it is prepended to a later streamed chunk.
+fn strip_reference_definition_blockquote_markers(definition: &str) -> String {
+    let mut stripped = String::with_capacity(definition.len());
+    for (index, line) in definition.split_inclusive('\n').enumerate() {
+        if index > 0 {
+            let (depth, rest) = strip_blockquote_markers(line, usize::MAX);
+            if depth > 0 {
+                stripped.push_str(rest);
+                continue;
+            }
+        }
+        stripped.push_str(line);
+    }
+    stripped
 }
 
 /// Returns whether the first block of `markdown` is a run of link reference
@@ -11632,6 +11652,35 @@ mod tests {
             "\u{256d}\u{2500} code\n\n\u{2570}\u{2500}"
         );
         for markdown in [reproducer, "[^1]:~~~\n\n   ~~~\nAfter\n"] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_blockquote_reference_definition_with_lazy_title_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer =
+            "See [docs][ref].\n\n> [ref]:\n>   https://example.com\n  \"Title\"\n\nAfter\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "See [docs](https://example.com).\n\nAfter"
+        );
+        for markdown in [
+            reproducer,
+            "See [docs][ref].\n\n> [ref]: https://example.com\n> \"Title\"\n\nAfter\n",
+            "See [docs][ref].\n\n>> [ref]:\n>>   https://example.com\n   \"Title\"\n\nAfter\n",
+        ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
             let mut output = String::new();
