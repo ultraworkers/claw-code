@@ -1933,10 +1933,11 @@ impl NestedFenceState {
                     let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
                     fence_from_marker(marker, offset, content_indent)
                 })
-            } else if let Some(content) = footnote_definition_content(trimmed) {
+            } else if let Some(content) = footnote_definition_inline_content(trimmed) {
                 // A footnote definition can open a fenced code block inline,
-                // for example `[^1]:~~~`. Old-style footnote content is
-                // measured from column zero after the `[^label]:` marker.
+                // for example `[^1]:~~~` or chained `[^2]: [^1]: ~~~`.
+                // Old-style footnote content is measured from column zero
+                // after the `[^label]:` markers.
                 parse_fence_opener(content).map(|marker| {
                     let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
                     fence_from_marker(marker, offset, 0)
@@ -3397,10 +3398,11 @@ fn find_stream_safe_boundary_from_with_fences(
                 fence.base_indent = content_indent;
                 fence
             })
-        } else if let Some(content) = footnote_definition_content(line_without_newline) {
+        } else if let Some(content) = footnote_definition_inline_content(line_without_newline) {
             // A footnote definition can open a fenced code block inline, for
             // example `[^1]:~~~`, so keep a blank line inside that fence from
-            // becoming a stream boundary.
+            // becoming a stream boundary. Chained empty definitions such as
+            // `[^2]: [^1]: ~~~` open the fence the same way.
             parse_fence_opener(content)
         } else {
             let base_indent = list_stack
@@ -4267,6 +4269,16 @@ fn is_empty_footnote_definition(line: &str) -> bool {
         return false;
     };
     is_markdown_blank(content) || is_empty_footnote_definition(content)
+}
+
+/// Returns the innermost inline content after one or more chained footnote
+/// definition openers, for example `~~~` in `[^2]: [^1]: ~~~`.
+fn footnote_definition_inline_content(line: &str) -> Option<&str> {
+    let mut content = footnote_definition_content(line)?;
+    while let Some(nested) = footnote_definition_content(content) {
+        content = nested;
+    }
+    Some(content)
 }
 
 /// Returns whether a footnote definition's inline content starts an indented
@@ -11569,6 +11581,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "---\n- item\n---\n[^2]:  [^1]:\n  \n1. \n[^2]:";
         let expected = "- item\n1.";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_chained_empty_footnote_inline_fence_keeps_trailing_line_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- \n[^2]:  [^1]:   ~~~\n</div>\n \n  : more\n";
+        let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n</div>\n\n: more\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
