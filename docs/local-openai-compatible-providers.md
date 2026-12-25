@@ -715,6 +715,30 @@ Claude models also answer on the Anthropic Messages API, so the native route wor
 
 See the [AIGROW setup guide](https://aigrow.gg/ai-api/guide) for keys and account setup.
 
+## Flatkey
+
+[Flatkey](https://flatkey.ai) is a prepaid gateway: one OpenAI-compatible API key for more than 100 models, including DeepSeek, GLM, Kimi, Qwen and Gemini. It serves Chat Completions at `https://router.flatkey.ai/v1`. The text models and their prices in USD per million tokens are public and need no key:
+
+```bash
+curl -fsS --max-time 30 https://flatkey.ai/api/models/price-index |
+  jq -r '.data.items[] | select(.type == "text")
+    | [.model, .per_million_tokens.input, .per_million_tokens.output] | @tsv'
+```
+
+For a live, billable prompt, create a key in the [Flatkey console](https://console.flatkey.ai/keys) (`sk-...`) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://router.flatkey.ai/v1" \
+OPENAI_API_KEY="${FLATKEY_API_KEY:?Set FLATKEY_API_KEY first}" \
+  claw --model "local/deepseek-v4-1-flash-1214" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Flatkey ids have no vendor prefix (`deepseek-v4-1-flash-1214`, `glm-5.4`, `kimi-k3`, `qwen4-max`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches Flatkey unchanged.
+
+Claw asks for up to 64,000 output tokens on these routes. Flatkey checks that the balance covers the full answer before it runs the request and charges the real use afterwards, so a nearly empty account can get a `402` (`insufficient_user_quota`) even for a short prompt.
+
+`GET https://router.flatkey.ai/v1/models` lists the ids your key can use. See the [Flatkey API access guide](https://docs.flatkey.ai/guides/api-access) for keys and account setup.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
