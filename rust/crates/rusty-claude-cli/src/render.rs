@@ -1522,6 +1522,11 @@ impl MarkdownStreamState {
                         && !is_only_blank_thematic_break_fence_quote_or_list_blocks(
                             &self.pending[boundary..],
                         )
+                        // An unfinished trailing paragraph may still receive
+                        // a blank line and a definition in the next chunk, so
+                        // wait for that block to complete before releasing.
+                        && (!tail_has_unfinished_paragraph(&self.pending[boundary..])
+                            || ends_with_blank_line(&self.pending[..boundary]))
                 })
             {
                 // New non-blank content arrived with no definition-like line
@@ -4887,6 +4892,28 @@ fn is_atx_heading_at(line: &str, base_indent: usize) -> bool {
             .chars()
             .next()
             .is_none_or(char::is_whitespace)
+}
+
+/// Returns whether `content` ends with a paragraph that has not yet been
+/// terminated by a blank line or another complete block.
+fn tail_has_unfinished_paragraph(content: &str) -> bool {
+    let mut has_text = false;
+    for line in content.split_inclusive('\n') {
+        let line = line
+            .strip_suffix('\n')
+            .unwrap_or(line)
+            .trim_end_matches('\r');
+        if is_markdown_blank(line)
+            || list_item_content(line).is_some()
+            || definition_item_content(line).is_some()
+            || parse_fence_opener(line).is_some()
+            || is_thematic_break(line)
+        {
+            return false;
+        }
+        has_text = true;
+    }
+    has_text
 }
 
 fn is_only_blank_or_thematic_break(content: &str) -> bool {
@@ -12680,6 +12707,30 @@ mod tests {
         let markdown =
             "> ===\n> 1.    ---\n     - nested\n   - item\n  > quote\n2. [ ] task\n   \n---\n";
         let expected = "\u{2502} ===\n\n\u{2502} 1. \n\n\u{256d}\u{2500} text\n - nested\n\u{2570}\u{2500}\n\n\u{2022} item\n\n\u{2502} quote\n\n2. [ ] task\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_trailing_paragraph_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref] text\n \nAfter\n  ~~~\n~~~\nAfter\n\n[ref]: /url\n";
+        let expected =
+            "[ref](/url) text\n\nAfter\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\nAfter";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
