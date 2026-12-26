@@ -4829,6 +4829,12 @@ fn is_only_blank_thematic_break_fence_quote_or_list_blocks(content: &str) -> boo
         if definition_item_content(line).is_some() {
             continue;
         }
+        // A footnote definition is a container block that may hold or precede
+        // a later link reference definition, so it does not prove the deferred
+        // label is undefined.
+        if is_footnote_definition(line) {
+            continue;
+        }
         if is_complete_html_tag(line) {
             continue;
         }
@@ -12371,6 +12377,29 @@ mod tests {
         let markdown =
             "1.\n   ```\n|\n\t```\n   ```\n    ```x   ```\n```\n-\n   ~~~\n   ~~~\n\t```\n--\n";
         let expected = "1. \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n|\n```\n\n\u{256d}\u{2500} code\n ```x   ```\n```\n-\n~~~\n~~~\n ````\n--\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_footnote_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "Use a[0] as an index.\n\nNext paragraph.\n\n[^1]:\t\t- \n[0]: /url\n   \nFinal paragraph.\n";
+        let expected = "Use a[0](/url) as an index.\n\nNext paragraph.\n\n\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\nFinal paragraph.";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
