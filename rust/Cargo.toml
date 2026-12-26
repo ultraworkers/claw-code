@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.315"
+version = "0.1.316"
 edition = "2021"
 license = "MIT"
 publish = false
