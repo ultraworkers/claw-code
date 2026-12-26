@@ -2967,7 +2967,13 @@ fn find_stream_safe_boundary_from_with_fences(
             .0 > 0;
         if indented
             && !continues_open_quote
-            && (in_indented_code || (at_block_start && definition_stack.is_empty()))
+            && (in_indented_code
+                || (at_block_start && definition_stack.is_empty())
+                // An empty definition item (`: `) leaves no paragraph behind,
+                // so an indented line starts an indented code block inside
+                // the definition container; a following dedented line at the
+                // container indent then starts a new block.
+                || (after_empty_definition_marker && !definition_stack.is_empty()))
         {
             in_indented_code = true;
             quote_paragraph_open = false;
@@ -12400,6 +12406,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "Use a[0] as an index.\n\nNext paragraph.\n\n[^1]:\t\t- \n[0]: /url\n   \nFinal paragraph.\n";
         let expected = "Use a[0](/url) as an index.\n\nNext paragraph.\n\n\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\nFinal paragraph.";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_empty_definition_indented_code_then_metadata_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "|---|---|\n      code\n: \n      - <div>\n  ---\n  key: value\n  \n---\nAfter\n";
+        let expected = "|---|---|\ncode\n\n\u{256d}\u{2500} text\n- <div>\n\u{2570}\u{2500}\n\nkey: value\n\n---\n\nAfter";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
