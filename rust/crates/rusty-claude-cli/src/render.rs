@@ -2412,6 +2412,10 @@ fn find_stream_safe_boundary_from_with_fences(
     let mut quote_list_content_indent: Option<(usize, usize)> = None;
     let mut last_line_blank = false;
     let mut previous_was_empty_list_marker = false;
+    // A definition item with empty content (`: `) leaves nothing behind, so
+    // the next line at its content indent starts a new block inside the
+    // definition container (for example a metadata opener).
+    let mut previous_was_empty_definition_marker = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -2428,6 +2432,8 @@ fn find_stream_safe_boundary_from_with_fences(
         // paragraph continuation that merely looks like one does not.
         let after_empty_list_markers = previous_was_empty_list_marker;
         previous_was_empty_list_marker = false;
+        let after_empty_definition_marker = previous_was_empty_definition_marker;
+        previous_was_empty_definition_marker = false;
         let preceded_by_blank = last_line_blank;
         last_line_blank = false;
         // The closing delimiter of a pending opener belongs to that metadata
@@ -3005,7 +3011,7 @@ fn find_stream_safe_boundary_from_with_fences(
                         || paragraph_term_indent
                             .is_some_and(|term_indent| *marker_indent >= term_indent))
             });
-        if let Some((marker_indent, content_indent, _)) = definition_item {
+        if let Some((marker_indent, content_indent, content)) = definition_item {
             while definition_stack
                 .last()
                 .is_some_and(|&content_indent| content_indent > marker_indent)
@@ -3013,6 +3019,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 definition_stack.pop();
             }
             definition_stack.push(content_indent);
+            previous_was_empty_definition_marker = content.trim().is_empty();
             if !boundaries_blocked {
                 deferred_boundary = None;
             }
@@ -3408,6 +3415,7 @@ fn find_stream_safe_boundary_from_with_fences(
                         && !quote_lazy_continuation
                         && (container_block_start
                             || line_closed_list_item
+                            || after_empty_definition_marker
                             || (quote_paragraph_open && !line_in_quote)
                             || quoted_block_ended_here
                             || paragraph_term_indent
@@ -12206,6 +12214,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "  > [z]: /e\n   <div>\n~~~\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n  ---\n```\n   ```\n~~~\n";
         let expected = "   <div>\n~~~~\n\t[x]: /d\n\ntext\n[z](/e): /g\n\n---\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_item_metadata_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "|---|---|\n: \n  ---\n  key: value\n  \n---\nAfter\n";
+        let expected = "|---|---|\nkey: value\n\n---\n\nAfter";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
