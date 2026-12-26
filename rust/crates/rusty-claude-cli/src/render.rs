@@ -4444,7 +4444,9 @@ fn footnote_definition_inline_content(line: &str) -> Option<&str> {
 /// code block. Old-style footnote content is measured from column zero after
 /// the `[^label]:` marker, so four columns of leading whitespace begin code.
 fn footnote_definition_starts_indented_code(line: &str) -> bool {
-    footnote_definition_content(line)
+    // Chained footnote markers on one line (`[^2]: [^1]: ~~~`) leave the
+    // indented code after the innermost opener, so measure that content.
+    footnote_definition_inline_content(line)
         .is_some_and(|content| !is_markdown_blank(content) && leading_whitespace(content, 0).1 >= 4)
 }
 
@@ -12237,6 +12239,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "|---|---|\n: \n  ---\n  key: value\n  \n---\nAfter\n";
         let expected = "|---|---|\nkey: value\n\n---\n\nAfter";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_chained_footnote_indented_code_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[^1]:[^1]:\t\t- \n2. item\n  \n  \n    : more\n  \n    : more\n";
+        let expected = "\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n2. \nitem\nmore\n\nmore";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
