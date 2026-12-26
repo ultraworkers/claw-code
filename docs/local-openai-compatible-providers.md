@@ -130,6 +130,25 @@ claw --model "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit" prompt "Reply exactl
 
 mlx-lm serves models under their full Hugging Face repo ID. Use the exact `id` field from `curl $OPENAI_BASE_URL/models` for `--model`. A bare name like `qwen2.5-coder-7b-instruct` will fail model resolution before the request ever reaches the server.
 
+## dory2-metal (Apple Silicon)
+
+[dory2-metal](https://github.com/maralski/dory2-metal) serves one model, NVIDIA's Nemotron-Labs-Dory2.0-4B, on the GPU of a Mac. The download is 8.2 GB, of which 4 GB stay on disk:
+
+```bash
+brew install maralski/tap/dory2-metal
+dory pull
+dory serve
+```
+
+Then route Claw to it:
+
+```bash
+export OPENAI_BASE_URL="http://127.0.0.1:8427/v1"
+claw --model "dory2-4b" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+`OPENAI_API_KEY` can stay unset. The model can run its middle layers one to four times for each token, and the name chooses how often: `dory2-4b` uses four loops, `dory2-4b-k1` one. One loop is faster, but use four for tool workflows.
+
 ## OmniRoute and other remote OpenAI-compatible gateways
 
 [OmniRoute](https://github.com/diegosouzapw/OmniRoute) is a third-party OpenAI-compatible AI gateway that can route requests to multiple providers. To use any remote OpenAI-compatible gateway with Claw, set `OPENAI_BASE_URL` to the gateway's `/v1` endpoint and provide your API key:
