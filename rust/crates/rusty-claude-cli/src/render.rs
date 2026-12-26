@@ -2442,6 +2442,11 @@ fn find_stream_safe_boundary_from_with_fences(
         let boundaries_blocked = pending_metadata_openers
             .first()
             .is_some_and(|&(_, start)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
+        // A delimiter can close one pending metadata block and open the next
+        // one on the same line (for example `+++` closing and reopening).
+        let closes_pending_metadata_opener = pending_metadata_openers
+            .iter()
+            .any(|&(marker, _)| is_metadata_block_closing(line_without_newline, marker));
         pending_metadata_openers
             .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
         let was_after_reference_definition = after_reference_definition;
@@ -3411,11 +3416,15 @@ fn find_stream_safe_boundary_from_with_fences(
             let metadata_marker = if metadata_quote_depth == 0 {
                 if in_container {
                     let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
-                    (indent == container_indent
+                    ((indent == container_indent
+                        || (indent == 0
+                            && closes_pending_metadata_opener
+                            && metadata_quote_depth == 0))
                         && !quote_lazy_continuation
                         && (container_block_start
                             || line_closed_list_item
                             || after_empty_definition_marker
+                            || closes_pending_metadata_opener
                             || (quote_paragraph_open && !line_in_quote)
                             || quoted_block_ended_here
                             || paragraph_term_indent
@@ -3428,7 +3437,8 @@ fn find_stream_safe_boundary_from_with_fences(
                         && !quote_lazy_continuation
                         && (at_block_start
                             || quote_paragraph_open
-                            || was_after_reference_definition))
+                            || was_after_reference_definition
+                            || closes_pending_metadata_opener))
                         .then(|| metadata_block_opener(line_without_newline))
                         .flatten()
                 }
@@ -12303,6 +12313,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "   > - ```\n\t> \t[x]: /a\n \t-\t[z]: /l\n  \n  \n\t[x]: /a\n\t[x]: /a\n";
         let expected = "\u{2502} \u{2022} \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502}  [x]: /a\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n-\t[z]: /l\n\n\n[x]: /a\n[x]: /a\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_delimiter_reopens_after_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- \n  +++\n    - nested\n+++\n  - item\n- [ ] task\n  \n+++\n";
+        let expected = "\u{2022}   - nested\n\n  - item\n- [ ] task";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
