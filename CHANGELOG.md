@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.315] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown tracks an indented code block started on a definition item line so a following dedented metadata delimiter is held as a metadata block, matching one-shot rendering (#4106)
+
 ## [0.1.314] - 2026-12-26
 
 ### Added
