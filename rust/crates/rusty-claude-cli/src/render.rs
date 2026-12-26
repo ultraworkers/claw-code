@@ -2269,7 +2269,10 @@ fn nested_fence_can_release_hold(line: &str) -> bool {
         return false;
     }
     let (indent_bytes, _) = leading_whitespace(line, 0);
-    !starts_non_definition_block(&line[indent_bytes..])
+    // An indented line can be code or a lazy continuation that a later fence
+    // pair still widens the earlier opener around, so only unindented plain
+    // paragraph lines release the hold.
+    indent_bytes == 0 && !starts_non_definition_block(&line[indent_bytes..])
 }
 
 /// Find a safe boundary for streaming markdown rendering.
@@ -12180,6 +12183,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> \t- x\n> ---\n]]>\n____\n\n---\n";
         let expected = "\u{2502} \u{2022} x\n\n]]>\n\n---\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_carried_open_fence_after_indented_paragraph_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > [z]: /e\n   <div>\n~~~\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n  ---\n```\n   ```\n~~~\n";
+        let expected = "   <div>\n~~~~\n\t[x]: /d\n\ntext\n[z](/e): /g\n\n---\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
