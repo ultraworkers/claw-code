@@ -1522,11 +1522,14 @@ impl MarkdownStreamState {
                         && !is_only_blank_thematic_break_fence_quote_or_list_blocks(
                             &self.pending[boundary..],
                         )
-                        // An unfinished trailing paragraph may still receive
-                        // a blank line and a definition in the next chunk, so
-                        // wait for that block to complete before releasing.
-                        && (!tail_has_unfinished_paragraph(&self.pending[boundary..])
-                            || ends_with_blank_line(&self.pending[..boundary]))
+                        // An unfinished trailing block (for example a
+                        // paragraph or list item that has not been closed by
+                        // a blank line) may still receive a blank line and a
+                        // definition in the next chunk, so wait for that block
+                        // to complete before releasing.
+                        && (ends_with_blank_line(&self.pending[..boundary])
+                            || ends_with_blank_line(&self.pending[boundary..])
+                            || self.pending[boundary..].trim().is_empty())
                 })
             {
                 // New non-blank content arrived with no definition-like line
@@ -4951,28 +4954,6 @@ fn is_atx_heading_at(line: &str, base_indent: usize) -> bool {
             .chars()
             .next()
             .is_none_or(char::is_whitespace)
-}
-
-/// Returns whether `content` ends with a paragraph that has not yet been
-/// terminated by a blank line or another complete block.
-fn tail_has_unfinished_paragraph(content: &str) -> bool {
-    let mut has_text = false;
-    for line in content.split_inclusive('\n') {
-        let line = line
-            .strip_suffix('\n')
-            .unwrap_or(line)
-            .trim_end_matches('\r');
-        if is_markdown_blank(line)
-            || list_item_content(line).is_some()
-            || definition_item_content(line).is_some()
-            || parse_fence_opener(line).is_some()
-            || is_thematic_break(line)
-        {
-            return false;
-        }
-        has_text = true;
-    }
-    has_text
 }
 
 fn is_only_blank_or_thematic_break(content: &str) -> bool {
@@ -12905,6 +12886,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\ntext\n\ntext\n```\n```\n~~~\n";
         let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_list_after_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref] text\n \nAfter\n  ~~~\n~~~\nAfter\n   1. item\n\n[ref]: /url\n";
+        let expected = "[ref](/url) text\n\nAfter\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\nAfter\n\n1. item";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
