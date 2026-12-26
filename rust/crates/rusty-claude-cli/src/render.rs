@@ -3573,9 +3573,17 @@ fn find_stream_safe_boundary_from_with_fences(
                             });
                         let follows_quoted_list_item = quoted_list_at_line_start
                             .is_some_and(|(depth, _)| depth == metadata_quote_depth);
+                        // An ordered list item starting at 1 can interrupt an
+                        // open quoted paragraph (for example `> ===` followed
+                        // by `> 1. ---`), so its metadata delimiter starts a
+                        // new block even though the quote depth is unchanged.
+                        let interrupts_quoted_paragraph = quote_paragraph_open
+                            && metadata_quote_depth == previous_quote_depth
+                            && list_item_interrupts_paragraph(quote_content);
                         if !(at_block_start
                             || metadata_quote_depth != previous_quote_depth
-                            || follows_quoted_list_item)
+                            || follows_quoted_list_item
+                            || interrupts_quoted_paragraph)
                         {
                             return None;
                         }
@@ -12648,6 +12656,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> [ref]: /url\n> ---\n[ref]: /url\n[^1]:\n<div>\n\n...";
         let expected = "<div>\n\n...";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_ordered_item_after_quoted_paragraph_metadata_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "> ===\n> 1.    ---\n     - nested\n   - item\n  > quote\n2. [ ] task\n   \n---\n";
+        let expected = "\u{2502} ===\n\n\u{2502} 1. \n\n\u{256d}\u{2500} text\n - nested\n\u{2570}\u{2500}\n\n\u{2022} item\n\n\u{2502} quote\n\n2. [ ] task\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
