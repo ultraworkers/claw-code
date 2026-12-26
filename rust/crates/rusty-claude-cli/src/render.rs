@@ -4422,6 +4422,15 @@ fn blockquote_line_continues_paragraph_at_with_base(
         return paragraph_open;
     }
     let content = &rest[indent_bytes..];
+    // A quoted footnote definition whose inline content is empty or starts an
+    // indented code block leaves no paragraph open, so a following unquoted
+    // line ends the blockquote and starts a new top-level block.
+    if is_footnote_definition(content)
+        && (is_empty_footnote_definition(content)
+            || footnote_definition_starts_indented_code(content))
+    {
+        return false;
+    }
     if is_atx_heading(content)
         || is_thematic_break(content)
         || (paragraph_open && is_setext_underline(content))
@@ -12909,6 +12918,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[ref] text\n \nAfter\n  ~~~\n~~~\nAfter\n   1. item\n\n[ref]: /url\n";
         let expected = "[ref](/url) text\n\nAfter\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\nAfter\n\n1. item";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_indented_footnote_then_html_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. <!--\n> [^1]:\t\t- \n</pre>\n~~~text\n  ~~~\n    ***\n";
+        let expected = "1. \n\n<!--\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} \t- \n\u{2502} \u{2570}\u{2500}\n\n</pre>\n~~~text\n  ~~~\n    ***";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
