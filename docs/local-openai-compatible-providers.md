@@ -782,27 +782,27 @@ DropRouter checks that the balance covers the longest answer Claw asks for befor
 
 See the [DropRouter docs](https://droprouter.com/docs) for keys and account setup.
 
-## MartLLM
+## Ainestra Cloud
 
-[MartLLM](https://martllm.com) is an open market for models from several labs on one key: sellers list offers for each model, and each request is served by the cheapest working offer at the time. It serves OpenAI Chat Completions at `https://api.martllm.com/v1`. The model list, with context lengths and current prices in USD per million tokens, is public and needs no key:
-
-```bash
-curl -fsS --max-time 30 "https://api.martllm.com/v1/models?type=chat" |
-  jq -r '.data[] | select(.available == true)
-    | [.id, .context_length, .pricing.input_usd, .pricing.output_usd] | @tsv'
-```
-
-For a live, billable prompt, create a key in the [MartLLM dashboard](https://martllm.com/dashboard/keys) and pass it to a single Claw invocation:
+[Ainestra Cloud](https://ainestracloud.com/) is a pay-as-you-go multi-model API gateway serving Claude, GPT, Gemini, DeepSeek, GLM, Kimi, Qwen, and MiniMax from one balance. It serves OpenAI Chat Completions at `https://api.ainestracloud.com/v1`. A public pricing snapshot is available without an API key:
 
 ```bash
-OPENAI_BASE_URL="https://api.martllm.com/v1" \
-OPENAI_API_KEY="${MARTLLM_API_KEY:?Set MARTLLM_API_KEY first}" \
-  claw --model "local/deepseek/deepseek-v4.1-flash" prompt "Reply exactly HELLO_WORLD_123"
+curl -fsS --max-time 30 https://api.ainestracloud.com/api/v1/pricing/public |
+  jq -r '.data.models[]
+    | [.name, .provider, .gateway_cny_per_million.input, .gateway_cny_per_million.output] | @tsv'
 ```
 
-MartLLM ids have a vendor prefix (`deepseek/deepseek-v4.1-flash`, `openai/gpt-6.1-sol`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches MartLLM unchanged.
+For a live, billable prompt, create a key at [Ainestra Cloud](https://ainestracloud.com/) and pass it to a single Claw invocation:
 
-MartLLM is prepaid: a new account needs credit before the first request, and a request that fails costs nothing. See the [MartLLM docs](https://martllm.com/docs) for keys and account setup.
+```bash
+OPENAI_BASE_URL="https://api.ainestracloud.com/v1" \
+OPENAI_API_KEY="${AINESTRA_API_KEY:?Set AINESTRA_API_KEY first}" \
+  claw --model "local/deepseek-v4-pro" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Standard chat model ids have no vendor prefix (for example `deepseek-v4-pro`, `gpt-6.2-sol`, `claude-sonnet-5-6`, `gemini-3.8-flash`, `glm-5.3`, `kimi-k3`), and multi-group keys also accept `<route_slug>/<model>`. Keep `local/` in front of the id: Claw strips `local/` before sending the request so the model id reaches Ainestra Cloud unchanged.
+
+`GET https://api.ainestracloud.com/v1/models` with your bearer key lists the exact ids available to that key. See the [Ainestra Cloud model catalog](https://ainestracloud.com/models/) and [Ainestra Cloud docs](https://docs.ainestracloud.com/) for setup details.
 
 ## Local skills install from disk
 
