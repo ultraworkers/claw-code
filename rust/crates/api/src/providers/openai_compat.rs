@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::body_transform::{BodyTransformContext, BodyTransformHook};
 use crate::error::ApiError;
 use crate::extra_headers::{ExtraHeadersContext, ExtraHeadersHook};
 use crate::http_client::build_http_client_or_default;
@@ -128,6 +129,7 @@ pub struct OpenAiCompatClient {
     max_retries: u32,
     initial_backoff: Duration,
     max_backoff: Duration,
+    body_transform: Option<BodyTransformHook>,
     extra_headers: Option<ExtraHeadersHook>,
 }
 
@@ -150,6 +152,7 @@ impl OpenAiCompatClient {
             max_retries: DEFAULT_MAX_RETRIES,
             initial_backoff: DEFAULT_INITIAL_BACKOFF,
             max_backoff: DEFAULT_MAX_BACKOFF,
+            body_transform: None,
             extra_headers: None,
         }
     }
@@ -186,6 +189,7 @@ impl OpenAiCompatClient {
             max_retries: DEFAULT_MAX_RETRIES,
             initial_backoff: DEFAULT_INITIAL_BACKOFF,
             max_backoff: DEFAULT_MAX_BACKOFF,
+            body_transform: None,
             extra_headers: None,
         })
     }
@@ -241,6 +245,16 @@ impl OpenAiCompatClient {
     #[must_use]
     pub fn with_extra_headers_provider(mut self, provider: ExtraHeadersHook) -> Self {
         self.extra_headers = Some(provider);
+        self
+    }
+
+    /// Install a provider that may transform the outbound JSON body of each
+    /// model request.
+    ///
+    /// The provider sees the final rendered JSON body.
+    #[must_use]
+    pub fn with_body_transform_provider(mut self, provider: BodyTransformHook) -> Self {
+        self.body_transform = Some(provider);
         self
     }
 
@@ -358,6 +372,17 @@ impl OpenAiCompatClient {
         let request_url = chat_completions_endpoint(&self.base_url);
         let request_body =
             build_chat_completion_request_for_base_url(request, self.config(), &self.base_url);
+        let request_body = self
+            .body_transform
+            .as_ref()
+            .and_then(|body_transform| {
+                body_transform.apply(&BodyTransformContext {
+                    provider: self.config.provider_name,
+                    model: &request.model,
+                    body: &request_body,
+                })
+            })
+            .unwrap_or(request_body);
         let mut request_builder = self
             .http
             .post(&request_url)
@@ -1966,6 +1991,7 @@ mod tests {
         normalize_finish_reason, normalize_response, openai_tool_choice, parse_tool_arguments,
         OpenAiCompatClient, OpenAiCompatConfig, StreamState,
     };
+    use crate::body_transform::{BodyTransformContext, BodyTransformHook};
     use crate::error::ApiError;
     use crate::extra_headers::ExtraHeadersHook;
     use crate::test_env_lock as env_lock;
@@ -3297,6 +3323,60 @@ mod tests {
                 .contains("x-route: openai/gpt-4o-mini"),
             "wire request must carry the provider header: {captured}"
         );
+    }
+
+    #[tokio::test]
+    async fn body_transform_provider_replaces_the_wire_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let address = listener.local_addr().expect("local addr");
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let mut buffer = [0_u8; 8192];
+            let read = stream.read(&mut buffer).expect("read request");
+            request_tx
+                .send(String::from_utf8_lossy(&buffer[..read]).into_owned())
+                .expect("send request");
+            let body = r#"{"id":"chatcmpl-test","object":"chat.completion","created":0,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+        });
+
+        let client = OpenAiCompatClient::new("test-key", OpenAiCompatConfig::openai())
+            .with_base_url(format!("http://{address}"))
+            .with_body_transform_provider(BodyTransformHook::new(
+                |ctx: &BodyTransformContext<'_>| {
+                    let mut transformed = ctx.body.clone();
+                    transformed["agent_hint"] = json!({
+                        "provider": ctx.provider,
+                        "model": ctx.model,
+                    });
+                    Some(transformed)
+                },
+            ));
+        let request = MessageRequest {
+            model: "gpt-4o-mini".to_string(),
+            max_tokens: 16,
+            messages: vec![InputMessage::user_text("hello")],
+            ..Default::default()
+        };
+
+        let response = client.send_raw_request(&request).await.expect("response");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let captured = request_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("captured request");
+        let (_, body) = captured.split_once("\r\n\r\n").expect("request body");
+        let sent: serde_json::Value = serde_json::from_str(body).expect("json request body");
+        assert_eq!(sent["agent_hint"]["provider"], "OpenAI");
+        assert_eq!(sent["agent_hint"]["model"], "gpt-4o-mini");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::body_transform::BodyTransformHook;
 use crate::error::ApiError;
 use crate::extra_headers::ExtraHeadersHook;
 use crate::prompt_cache::{PromptCache, PromptCacheRecord, PromptCacheStats};
@@ -213,6 +214,22 @@ impl ProviderClient {
             }
             Self::Xai(client) => Self::Xai(client.with_extra_headers_provider(provider)),
             Self::OpenAi(client) => Self::OpenAi(client.with_extra_headers_provider(provider)),
+        }
+    }
+
+    /// Install a provider that may transform the outbound JSON body of each
+    /// model request.
+    ///
+    /// Applies to every provider variant. Without a provider the request body
+    /// is unchanged.
+    #[must_use]
+    pub fn with_body_transform_provider(self, provider: BodyTransformHook) -> Self {
+        match self {
+            Self::Anthropic(client) => {
+                Self::Anthropic(client.with_body_transform_provider(provider))
+            }
+            Self::Xai(client) => Self::Xai(client.with_body_transform_provider(provider)),
+            Self::OpenAi(client) => Self::OpenAi(client.with_body_transform_provider(provider)),
         }
     }
 
