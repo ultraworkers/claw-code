@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.314] - 2026-12-26
+
+### Added
+
+- API crate exposes an optional per-request JSON body transform hook for provider clients (#4103)
+
+### Fixed
+
+- Streamed Markdown recognizes a metadata delimiter that opens on a quoted list-item line, matching one-shot rendering (#4104)
+
 ## [0.1.313] - 2026-12-26
 
 ### Added
