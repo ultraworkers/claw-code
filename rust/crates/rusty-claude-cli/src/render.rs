@@ -3648,9 +3648,27 @@ fn find_stream_safe_boundary_from_with_fences(
             }
         }
         if !in_quote_block && quote_depth > 0 {
-            if let Some(opener) =
+            // A fenced code block can start on the same line as a list item
+            // inside the blockquote (for example `> - ``` `). Track that fence
+            // so following quoted lines stay code content instead of opening a
+            // paragraph that an unquoted line could lazily continue.
+            let quoted_list_item_fence =
+                list_item_content(quote_content).and_then(|(_, _, content)| {
+                    let mut nested = content;
+                    while let Some((_, _, inner)) = list_item_content(nested) {
+                        nested = inner;
+                    }
+                    parse_fence_opener(nested)
+                });
+            let fence_opener =
                 parse_fence_opener_at_from(quote_rest, quote_fence_base_indent, quote_column)
-            {
+                    .or_else(|| {
+                        quoted_list_item_fence.map(|mut marker| {
+                            marker.base_indent = quote_fence_base_indent;
+                            marker
+                        })
+                    });
+            if let Some(opener) = fence_opener {
                 quote_block = Some(QuoteBlockState::Fence {
                     opener,
                     depth: quote_depth,
@@ -12262,6 +12280,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[^1]:[^1]:\t\t- \n2. item\n  \n  \n    : more\n  \n    : more\n";
         let expected = "\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n2. \nitem\nmore\n\nmore";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_fence_then_indented_code_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "   > - ```\n\t> \t[x]: /a\n \t-\t[z]: /l\n  \n  \n\t[x]: /a\n\t[x]: /a\n";
+        let expected = "\u{2502} \u{2022} \n\n\u{2502} \u{256d}\u{2500} code\n\u{2502}  [x]: /a\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n-\t[z]: /l\n\n\n[x]: /a\n[x]: /a\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
