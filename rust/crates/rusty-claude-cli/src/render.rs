@@ -3494,7 +3494,21 @@ fn find_stream_safe_boundary_from_with_fences(
                     .then(|| metadata_block_opener(&metadata_quote_rest[rest_bytes..]))
                     .flatten()
             } else {
-                None
+                // A quoted metadata opener inside a list or definition
+                // container (for example `  > ---` in a list item) opens a
+                // metadata block when the quote starts a block in the
+                // container; a quoted paragraph continuation cannot.
+                let (rest_bytes, rest_indent) =
+                    leading_whitespace(metadata_quote_rest, metadata_quote_column);
+                (rest_indent == 0
+                    && !quote_lazy_continuation
+                    && (container_block_start
+                        || at_block_start
+                        || line_closed_list_item
+                        || after_empty_definition_marker
+                        || closes_pending_metadata_opener))
+                    .then(|| metadata_block_opener(&metadata_quote_rest[rest_bytes..]))
+                    .flatten()
             }
             .or_else(|| {
                 list_item
@@ -12430,6 +12444,29 @@ mod tests {
         let markdown =
             "|---|---|\n      code\n: \n      - <div>\n  ---\n  key: value\n  \n---\nAfter\n";
         let expected = "|---|---|\ncode\n\n\u{256d}\u{2500} text\n- <div>\n\u{2570}\u{2500}\n\nkey: value\n\n---\n\nAfter";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_metadata_after_empty_list_items_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- \n- \n  > ---\n]]>\n____\n\n---\n";
+        let expected = "\u{2022} \n\u{2022} \n\n]]>\n\n---\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
