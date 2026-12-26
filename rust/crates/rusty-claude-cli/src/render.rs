@@ -2261,6 +2261,25 @@ fn is_nested_fence_like_line(line: &str) -> bool {
     if quote_depth > 0 && parse_fence_opener_at_from(quote_rest, 0, quote_column).is_some() {
         return true;
     }
+    if let Some((_, _, content)) = list_item_content(line) {
+        let mut nested = content;
+        while let Some((_, _, inner)) = list_item_content(nested) {
+            nested = inner;
+        }
+        if parse_fence_opener(nested).is_some() {
+            return true;
+        }
+    }
+    if let Some((_, _, content)) = definition_item_content(line) {
+        if parse_fence_opener(content).is_some() {
+            return true;
+        }
+    }
+    if let Some(content) = footnote_definition_inline_content(line) {
+        if parse_fence_opener(content).is_some() {
+            return true;
+        }
+    }
     let (indent_bytes, _) = leading_whitespace(line, 0);
     parse_fence_opener(&line[indent_bytes..]).is_some()
 }
@@ -12731,6 +12750,29 @@ mod tests {
         let markdown = "[ref] text\n \nAfter\n  ~~~\n~~~\nAfter\n\n[ref]: /url\n";
         let expected =
             "[ref](/url) text\n\nAfter\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\nAfter";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_fence_like_content_before_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\n- ```\ntext\n```\n```\n~~~\n";
+        let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
