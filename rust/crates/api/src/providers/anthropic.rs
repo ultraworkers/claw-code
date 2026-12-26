@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use telemetry::{AnalyticsEvent, AnthropicRequestProfile, ClientIdentity, SessionTracer};
 
+use crate::body_transform::{BodyTransformContext, BodyTransformHook};
 use crate::error::ApiError;
 use crate::extra_headers::{ExtraHeadersContext, ExtraHeadersHook};
 use crate::http_client::build_http_client_or_default;
@@ -119,6 +120,7 @@ pub struct AnthropicClient {
     request_profile: AnthropicRequestProfile,
     session_tracer: Option<SessionTracer>,
     prompt_cache: Option<PromptCache>,
+    body_transform: Option<BodyTransformHook>,
     extra_headers: Option<ExtraHeadersHook>,
     last_prompt_cache_record: Arc<Mutex<Option<PromptCacheRecord>>>,
 }
@@ -136,6 +138,7 @@ impl AnthropicClient {
             request_profile: AnthropicRequestProfile::default(),
             session_tracer: None,
             prompt_cache: None,
+            body_transform: None,
             extra_headers: None,
             last_prompt_cache_record: Arc::new(Mutex::new(None)),
         }
@@ -153,6 +156,7 @@ impl AnthropicClient {
             request_profile: AnthropicRequestProfile::default(),
             session_tracer: None,
             prompt_cache: None,
+            body_transform: None,
             extra_headers: None,
             last_prompt_cache_record: Arc::new(Mutex::new(None)),
         }
@@ -262,6 +266,17 @@ impl AnthropicClient {
     #[must_use]
     pub fn with_extra_headers_provider(mut self, provider: ExtraHeadersHook) -> Self {
         self.extra_headers = Some(provider);
+        self
+    }
+
+    /// Install a provider that may transform the outbound JSON body of each
+    /// model request.
+    ///
+    /// The provider sees the final rendered JSON body. Only real model requests
+    /// reach it: `count_tokens` does not.
+    #[must_use]
+    pub fn with_body_transform_provider(mut self, provider: BodyTransformHook) -> Self {
+        self.body_transform = Some(provider);
         self
     }
 
@@ -480,6 +495,17 @@ impl AnthropicClient {
     ) -> Result<reqwest::Response, ApiError> {
         let request_url = format!("{}/v1/messages", self.base_url.trim_end_matches('/'));
         let request_body = render_standard_messages_body(&self.request_profile, request)?;
+        let request_body = self
+            .body_transform
+            .as_ref()
+            .and_then(|body_transform| {
+                body_transform.apply(&BodyTransformContext {
+                    provider: "Anthropic",
+                    model: &request.model,
+                    body: &request_body,
+                })
+            })
+            .unwrap_or(request_body);
         let mut request_builder = self.build_request(&request_url).json(&request_body);
         if let Some(extra_headers) = &self.extra_headers {
             request_builder = extra_headers.apply(
@@ -1060,6 +1086,7 @@ mod tests {
         now_unix_timestamp, oauth_token_is_expired, resolve_saved_oauth_token,
         resolve_startup_auth_source, AnthropicClient, AuthSource, OAuthTokenSet,
     };
+    use crate::body_transform::{BodyTransformContext, BodyTransformHook};
     use crate::extra_headers::ExtraHeadersHook;
     use crate::types::{ContentBlockDelta, InputMessage, MessageRequest};
 
@@ -1907,5 +1934,59 @@ mod tests {
                 .contains("x-route: anthropic/claude-sonnet-4"),
             "wire request must carry the provider header: {captured}"
         );
+    }
+
+    #[tokio::test]
+    async fn body_transform_provider_replaces_the_wire_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let address = listener.local_addr().expect("local addr");
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let mut buffer = [0_u8; 8192];
+            let read = stream.read(&mut buffer).expect("read request");
+            request_tx
+                .send(String::from_utf8_lossy(&buffer[..read]).into_owned())
+                .expect("send request");
+            let body = r#"{"id":"msg_test","type":"message","role":"assistant","model":"claude-sonnet-4","content":[],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+        });
+
+        let client = AnthropicClient::new("test-key")
+            .with_base_url(format!("http://{address}"))
+            .with_body_transform_provider(BodyTransformHook::new(
+                |ctx: &BodyTransformContext<'_>| {
+                    let mut transformed = ctx.body.clone();
+                    transformed["agent_hint"] = serde_json::json!({
+                        "provider": ctx.provider,
+                        "model": ctx.model,
+                    });
+                    Some(transformed)
+                },
+            ));
+        let request = MessageRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 16,
+            messages: vec![InputMessage::user_text("hello")],
+            ..Default::default()
+        };
+
+        let response = client.send_raw_request(&request).await.expect("response");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+        let captured = request_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("captured request");
+        let (_, body) = captured.split_once("\r\n\r\n").expect("request body");
+        let sent: serde_json::Value = serde_json::from_str(body).expect("json request body");
+        assert_eq!(sent["agent_hint"]["provider"], "Anthropic");
+        assert_eq!(sent["agent_hint"]["model"], "claude-sonnet-4");
     }
 }
