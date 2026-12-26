@@ -758,6 +758,30 @@ Claw asks for up to 64,000 output tokens on these routes. Flatkey checks that th
 
 `GET https://router.flatkey.ai/v1/models` lists the ids your key can use. See the [Flatkey API access guide](https://docs.flatkey.ai/guides/api-access) for keys and account setup.
 
+## DropRouter
+
+[DropRouter](https://droprouter.com) is a prepaid API for models from several labs on one key. It passes each request to a third-party supplier that runs the model. It serves OpenAI Chat Completions at `https://droprouter.com/v1`. The model list, with context lengths and prices in USD per million tokens, is public and needs no key:
+
+```bash
+curl -fsS --max-time 30 https://droprouter.com/v1/models |
+  jq -r '.data[] | select(.type == "chat")
+    | [.id, .context_length, .pricing.input_per_million, .pricing.output_per_million] | @tsv'
+```
+
+For a live, billable prompt, create a key in the [DropRouter dashboard](https://droprouter.com/#api-keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://droprouter.com/v1" \
+OPENAI_API_KEY="${DROPROUTER_API_KEY:?Set DROPROUTER_API_KEY first}" \
+  claw --model "local/glm-5.4" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+DropRouter ids have no vendor prefix (`glm-5.4`, `gpt-6.3-astra`, `deepseek-v4.1-flash`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches DropRouter unchanged.
+
+DropRouter checks that the balance covers the longest answer Claw asks for before it runs the request, and charges the real use afterwards. A nearly empty account can get a `402` even for a short prompt.
+
+See the [DropRouter docs](https://droprouter.com/docs) for keys and account setup.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
