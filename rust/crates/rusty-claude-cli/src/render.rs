@@ -3527,6 +3527,49 @@ fn find_stream_safe_boundary_from_with_fences(
                             metadata_block_opener(content)
                         }
                     })
+                    .or_else(|| {
+                        // A list item opened on a quoted line can carry a
+                        // metadata delimiter on the same line (for example
+                        // `> 1. ---`); treat it as an opener only when the
+                        // quote starts a block.
+                        if metadata_quote_depth == 0 || quote_indent > 3 {
+                            return None;
+                        }
+                        let previous_quote_depth = index
+                            .checked_sub(1)
+                            .and_then(|previous| lines.get(previous))
+                            .and_then(|line| line.strip_suffix('\n'))
+                            .map_or(0, |line| {
+                                strip_blockquote_markers_with_column_and_open_depth_and_container(
+                                    line.trim_end_matches('\r'),
+                                    usize::MAX,
+                                    quote_open_depth,
+                                    container_indent,
+                                )
+                                .0
+                            });
+                        let follows_quoted_list_item = quoted_list_at_line_start
+                            .is_some_and(|(depth, _)| depth == metadata_quote_depth);
+                        if !(at_block_start
+                            || metadata_quote_depth != previous_quote_depth
+                            || follows_quoted_list_item)
+                        {
+                            return None;
+                        }
+                        let (_, _, mut content) = list_item_content(quote_content)?;
+                        while let Some((_, _, nested)) = list_item_content(content) {
+                            content = nested;
+                        }
+                        let (markers, rest, column) =
+                            strip_blockquote_markers_with_column(content, usize::MAX);
+                        if markers > 0 {
+                            (leading_whitespace(rest, column).1 == 0)
+                                .then(|| metadata_block_opener(rest))
+                                .flatten()
+                        } else {
+                            metadata_block_opener(content)
+                        }
+                    })
             });
             if let Some(marker) = metadata_marker {
                 let next_line = lines.get(index + 1).and_then(|next| {
@@ -12467,6 +12510,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "- \n- \n  > ---\n]]>\n____\n\n---\n";
         let expected = "\u{2022} \n\u{2022} \n\n]]>\n\n---\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_ordered_item_metadata_opener_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> 1.    ---\n     - nested\n   - item\n  > quote\n2. [ ] task\n   \n---\n";
+        let expected = "\u{2502} 1. \n\n\u{256d}\u{2500} text\n - nested\n\u{2570}\u{2500}\n\n\u{2022} item\n\n\u{2502} quote\n\n2. [ ] task\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
