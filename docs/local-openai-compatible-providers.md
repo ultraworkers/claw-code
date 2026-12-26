@@ -782,6 +782,28 @@ DropRouter checks that the balance covers the longest answer Claw asks for befor
 
 See the [DropRouter docs](https://droprouter.com/docs) for keys and account setup.
 
+## MartLLM
+
+[MartLLM](https://martllm.com) is an open market for models from several labs on one key: sellers list offers for each model, and each request is served by the cheapest working offer at the time. It serves OpenAI Chat Completions at `https://api.martllm.com/v1`. The model list, with context lengths and current prices in USD per million tokens, is public and needs no key:
+
+```bash
+curl -fsS --max-time 30 "https://api.martllm.com/v1/models?type=chat" |
+  jq -r '.data[] | select(.available == true)
+    | [.id, .context_length, .pricing.input_usd, .pricing.output_usd] | @tsv'
+```
+
+For a live, billable prompt, create a key in the [MartLLM dashboard](https://martllm.com/dashboard/keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://api.martllm.com/v1" \
+OPENAI_API_KEY="${MARTLLM_API_KEY:?Set MARTLLM_API_KEY first}" \
+  claw --model "local/deepseek/deepseek-v4.1-flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+MartLLM ids have a vendor prefix (`deepseek/deepseek-v4.1-flash`, `openai/gpt-6.1-sol`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches MartLLM unchanged.
+
+MartLLM is prepaid: a new account needs credit before the first request, and a request that fails costs nothing. See the [MartLLM docs](https://martllm.com/docs) for keys and account setup.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
