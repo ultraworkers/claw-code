@@ -2654,7 +2654,18 @@ fn find_stream_safe_boundary_from_with_fences(
                     // list numbering must stay in the same chunk.
                     if !boundaries_blocked {
                         deferred_boundary = None;
-                        if !continues_list_item && !nested_fence_blocks {
+                        // A fence line that the normalization scan paired as
+                        // the closer of an earlier (possibly widened) opener is
+                        // code content in the normalized output rather than a
+                        // real container fence, so its container ending here
+                        // must not split the still-open code block.
+                        let top_is_scanned_closer = nested_fence_scan
+                            .closed_opener_line
+                            .get(top_index)
+                            .copied()
+                            .flatten()
+                            .is_some();
+                        if !continues_list_item && !nested_fence_blocks && !top_is_scanned_closer {
                             last_boundary = Some(line_start);
                         }
                     }
@@ -12336,6 +12347,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "- \n  +++\n    - nested\n+++\n  - item\n- [ ] task\n  \n+++\n";
         let expected = "\u{2022}   - nested\n\n  - item\n- [ ] task";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_widened_fence_around_tab_closer_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "1.\n   ```\n|\n\t```\n   ```\n    ```x   ```\n```\n-\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = "1. \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n|\n```\n\n\u{256d}\u{2500} code\n ```x   ```\n```\n-\n~~~\n~~~\n ````\n--\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
