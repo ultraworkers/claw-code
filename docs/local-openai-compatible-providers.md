@@ -782,6 +782,28 @@ DropRouter checks that the balance covers the longest answer Claw asks for befor
 
 See the [DropRouter docs](https://droprouter.com/docs) for keys and account setup.
 
+## Ainestra Cloud
+
+[Ainestra Cloud](https://ainestracloud.com/) is a pay-as-you-go multi-model API gateway serving Claude, GPT, Gemini, DeepSeek, GLM, Kimi, Qwen, and MiniMax from one balance. It serves OpenAI Chat Completions at `https://api.ainestracloud.com/v1`. A public pricing snapshot is available without an API key:
+
+```bash
+curl -fsS --max-time 30 https://api.ainestracloud.com/api/v1/pricing/public |
+  jq -r '.data.models[]
+    | [.name, .provider, .gateway_cny_per_million.input, .gateway_cny_per_million.output] | @tsv'
+```
+
+For a live, billable prompt, create a key at [Ainestra Cloud](https://ainestracloud.com/) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://api.ainestracloud.com/v1" \
+OPENAI_API_KEY="${AINESTRA_API_KEY:?Set AINESTRA_API_KEY first}" \
+  claw --model "local/deepseek-v4-pro" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Standard chat model ids have no vendor prefix (for example `deepseek-v4-pro`, `gpt-6.2-sol`, `claude-sonnet-5-6`, `gemini-3.8-flash`, `glm-5.3`, `kimi-k3`), and multi-group keys also accept `<route_slug>/<model>`. Keep `local/` in front of the id: Claw strips `local/` before sending the request so the model id reaches Ainestra Cloud unchanged.
+
+`GET https://api.ainestracloud.com/v1/models` with your bearer key lists the exact ids available to that key. See the [Ainestra Cloud model catalog](https://ainestracloud.com/models/) and [Ainestra Cloud docs](https://docs.ainestracloud.com/) for setup details.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
