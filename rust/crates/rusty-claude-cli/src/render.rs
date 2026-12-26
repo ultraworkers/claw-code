@@ -3556,6 +3556,7 @@ fn find_stream_safe_boundary_from_with_fences(
                     });
                 ((at_block_start
                     || metadata_quote_depth != previous_quote_depth
+                    || quote_open_depth > metadata_quote_depth
                     || follows_quoted_list_item
                     || follows_quoted_reference_definition)
                     && (rest_indent == 0 || Some(rest_indent) == quoted_list_content_indent))
@@ -4088,7 +4089,14 @@ fn find_stream_safe_boundary_from_with_fences(
             });
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
-            quote_open_depth = quote_depth;
+            // A line with fewer quote markers can lazily continue the open
+            // paragraph of a deeper nested blockquote, so keep that paragraph
+            // depth until a block at the surviving level closes it.
+            quote_open_depth = if quote_line_continues {
+                quote_open_depth.max(quote_depth)
+            } else {
+                quote_depth
+            };
         } else if at_block_start || is_footnote_definition(line_without_newline) {
             quote_paragraph_open = false;
             quote_open_depth = 0;
@@ -12841,6 +12849,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[^1]:\t\t- \n1. - x\n[^1]:\t\t- \n   ```\n: \n \na b\n";
         let expected = "\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n\n\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n: \n\na b\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_metadata_after_lazy_deeper_quote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> > quote\n    ```\n  > \tz\n> ---\n> x\n> > quote\n\n...\n";
+        let expected = "\u{2502} \u{2502} quote\n\u{2502} \u{2502} ```\n\u{2502} \u{2502} z\n\n\u{2502} x\n> quote\n\n\n...";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
