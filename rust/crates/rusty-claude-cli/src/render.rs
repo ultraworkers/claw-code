@@ -2513,7 +2513,17 @@ fn find_stream_safe_boundary_from_with_fences(
             } else if !nested_fence_from_container_continuation
                 && !nested_fence_fence_like_after_end
                 && nested_fence_can_release_hold(line_without_newline)
+                && index
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| {
+                        let previous = previous.trim_end_matches('\n').trim_end_matches('\r');
+                        is_markdown_blank(previous)
+                    })
             {
+                // Count completed paragraphs rather than paragraph lines: a
+                // multi-line paragraph must not release the hold before a
+                // later fence pair can still widen the earlier opener.
                 nested_fence_release_paragraphs += 1;
                 if nested_fence_release_paragraphs >= 2 {
                     nested_fence_hold_released = true;
@@ -12872,6 +12882,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> > quote\n    ```\n  > \tz\n> ---\n> x\n> > quote\n\n...\n";
         let expected = "\u{2502} \u{2502} quote\n\u{2502} \u{2502} ```\n\u{2502} \u{2502} z\n\n\u{2502} x\n> quote\n\n\n...";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_multiline_paragraph_before_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\ntext\n\ntext\n```\n```\n~~~\n";
+        let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
