@@ -2440,6 +2440,9 @@ fn find_stream_safe_boundary_from_with_fences(
     // the next line at its content indent starts a new block inside the
     // definition container (for example a metadata opener).
     let mut previous_was_empty_definition_marker = false;
+    // Whether the previous line entered with a quoted paragraph already open,
+    // so it was a paragraph continuation rather than a fresh table header.
+    let mut previous_line_quote_paragraph_open_at_start = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -2451,6 +2454,10 @@ fn find_stream_safe_boundary_from_with_fences(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        let line_quote_paragraph_open_at_start = quote_paragraph_open;
+        let previous_line_was_quoted_paragraph_continuation =
+            previous_line_quote_paragraph_open_at_start;
+        previous_line_quote_paragraph_open_at_start = line_quote_paragraph_open_at_start;
         // A line that opens nothing but empty list items leaves no block
         // behind only when it was actually recognized as a list item; a
         // paragraph continuation that merely looks like one does not.
@@ -3869,6 +3876,7 @@ fn find_stream_safe_boundary_from_with_fences(
                     let (previous_depth, previous_rest) =
                         strip_blockquote_markers(line, usize::MAX);
                     (previous_depth == quote_depth
+                        && !previous_line_was_quoted_paragraph_continuation
                         && delimiter_cells.is_some_and(|cells| {
                             table_header_cell_count(previous_rest) == Some(cells)
                         }))
@@ -12773,6 +12781,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\n- ```\ntext\n```\n```\n~~~\n";
         let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_paragraph_delimiter_lookalike_table_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. >   \n   > - a\tb\n   >|---|\n   >|---|\n  x\n \n\t - > | a |";
+        let expected = "1. \n\u{2502}   \u{2022} a\tb\n\u{2502} |---|\n\u{2502} |---|\n\u{2502} x\n\n  \u{2022} \n\u{2502} | a |";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
