@@ -3042,6 +3042,18 @@ fn find_stream_safe_boundary_from_with_fences(
             }
             definition_stack.push(content_indent);
             previous_was_empty_definition_marker = content.trim().is_empty();
+            // Definition padding beyond four columns collapses to one column,
+            // leaving an indented code block as the item's content, so a
+            // following dedented line at the container indent starts a new
+            // block (such as a metadata delimiter).
+            if !content.trim().is_empty() && leading_whitespace(content, 0).1 > 0 {
+                in_indented_code = true;
+                at_block_start = false;
+                quote_open_depth = 0;
+                quote_paragraph_open = false;
+                quote_block = None;
+                quote_list_content_indent = None;
+            }
             if !boundaries_blocked {
                 deferred_boundary = None;
             }
@@ -12533,6 +12545,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> 1.    ---\n     - nested\n   - item\n  > quote\n2. [ ] task\n   \n---\n";
         let expected = "\u{2502} 1. \n\n\u{256d}\u{2500} text\n - nested\n\u{2570}\u{2500}\n\n\u{2022} item\n\n\u{2502} quote\n\n2. [ ] task\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_indented_code_then_metadata_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "|---|---|\n      code\n:       - <div>\n  ---\n  key: value\n  \n---\nAfter\n";
+        let expected = "|---|---|\ncode\n\n\u{256d}\u{2500} text\n  - <div>\n\u{2570}\u{2500}\n\nkey: value\n\n---\n\nAfter";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
