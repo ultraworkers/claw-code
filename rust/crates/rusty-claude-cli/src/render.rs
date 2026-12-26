@@ -3644,6 +3644,28 @@ fn find_stream_safe_boundary_from_with_fences(
             parse_fence_opener_at(line_without_newline, base_indent)
         };
         if let Some(opener) = fence_opener {
+            // An empty footnote definition inside a blockquote (`> [^1]:`)
+            // lets the following unquoted fence line start inside the quote
+            // (lazily), where pulldown-cmark closes that empty quoted fence
+            // as soon as the next unquoted line arrives. Treat the line as
+            // quoted and already closed so a later fence line opens a fresh
+            // top-level fence instead of closing this one.
+            let lazy_quoted_footnote_fence = quote_depth == 0
+                && index
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| {
+                        let previous = previous.strip_suffix('\n').unwrap_or(previous);
+                        let previous = previous.trim_end_matches('\r');
+                        let (previous_quote_depth, previous_rest) =
+                            strip_blockquote_markers(previous, usize::MAX);
+                        previous_quote_depth > 0
+                            && is_empty_footnote_definition(previous_rest.trim_start())
+                    });
+            if lazy_quoted_footnote_fence {
+                paragraph_term_indent = None;
+                continue;
+            }
             open_fences.push((opener, index));
             in_indented_code = false;
             quote_paragraph_open = false;
@@ -12569,6 +12591,29 @@ mod tests {
         let markdown =
             "|---|---|\n      code\n:       - <div>\n  ---\n  key: value\n  \n---\nAfter\n";
         let expected = "|---|---|\ncode\n\n\u{256d}\u{2500} text\n  - <div>\n\u{2570}\u{2500}\n\nkey: value\n\n---\n\nAfter";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_empty_footnote_then_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n> [^1]:\n```\ncode\n```\n\nAfter";
+        let expected = "a\ndef\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\ncode\n\n\u{256d}\u{2500} code\n\nAfter\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
