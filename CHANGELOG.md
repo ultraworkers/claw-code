@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.346] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown treats a fence after chained unquoted empty footnote definitions following a quoted empty footnote (`> [^1]:` then `[^2]:`) as inside the quote, keeping a later fence open and matching one-shot rendering (#4174)
+
 ## [0.1.345] - 2026-12-27
 
 ### Fixed
