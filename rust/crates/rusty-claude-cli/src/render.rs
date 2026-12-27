@@ -2457,6 +2457,28 @@ fn find_stream_safe_boundary_from_with_fences(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        let previous_line_was_quoted_empty_footnote = index
+            .checked_sub(1)
+            .and_then(|previous| lines.get(previous))
+            .is_some_and(|previous| {
+                let previous = previous.strip_suffix('\n').unwrap_or(previous);
+                let previous = previous.trim_end_matches('\r');
+                let previous_container_indent = list_stack
+                    .last()
+                    .map(|&(_, content, _)| content)
+                    .into_iter()
+                    .chain(definition_stack.last().copied())
+                    .max()
+                    .unwrap_or(0);
+                let (previous_quote_depth, previous_rest, _) =
+                    strip_blockquote_markers_with_column_and_open_depth_and_container(
+                        previous,
+                        usize::MAX,
+                        0,
+                        previous_container_indent,
+                    );
+                previous_quote_depth > 0 && is_empty_footnote_definition(previous_rest.trim_start())
+            });
         let line_quote_paragraph_open_at_start = quote_paragraph_open;
         let previous_line_was_quoted_paragraph_continuation =
             previous_line_quote_paragraph_open_at_start;
@@ -3823,18 +3845,8 @@ fn find_stream_safe_boundary_from_with_fences(
             // as soon as the next unquoted line arrives. Treat the line as
             // quoted and already closed so a later fence line opens a fresh
             // top-level fence instead of closing this one.
-            let lazy_quoted_footnote_fence = quote_depth == 0
-                && index
-                    .checked_sub(1)
-                    .and_then(|previous| lines.get(previous))
-                    .is_some_and(|previous| {
-                        let previous = previous.strip_suffix('\n').unwrap_or(previous);
-                        let previous = previous.trim_end_matches('\r');
-                        let (previous_quote_depth, previous_rest) =
-                            strip_blockquote_markers(previous, usize::MAX);
-                        previous_quote_depth > 0
-                            && is_empty_footnote_definition(previous_rest.trim_start())
-                    });
+            let lazy_quoted_footnote_fence =
+                quote_depth == 0 && previous_line_was_quoted_empty_footnote;
             if lazy_quoted_footnote_fence {
                 paragraph_term_indent = None;
                 continue;
@@ -13183,6 +13195,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[^1]:[^1]:2. item\n  \n  : more\n  \n  : more\n```rust\n";
         let expected = "2. item\n\n: more\n\n: more\n\n\u{256d}\u{2500} rust\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_empty_footnote_after_definition_item_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n    > [^1]:\n```\ncode\n```\n\nAfter";
+        let expected = "a\ndef\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\ncode\n\n\u{256d}\u{2500} code\n\nAfter\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
