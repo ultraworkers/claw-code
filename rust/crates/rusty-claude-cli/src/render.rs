@@ -3716,6 +3716,23 @@ fn find_stream_safe_boundary_from_with_fences(
                             .map(|(_, content_indent)| content_indent);
                         let follows_quoted_list_item = quoted_list_at_line_start
                             .is_some_and(|(depth, _)| depth == metadata_quote_depth);
+                        // A quoted reference definition keeps a paragraph
+                        // open for lazy continuation, so a following quoted
+                        // footnote definition starts a new block at the quote
+                        // level even though the quote depth is unchanged.
+                        let follows_quoted_reference_definition = index
+                            .checked_sub(1)
+                            .and_then(|previous| lines.get(previous))
+                            .is_some_and(|previous| {
+                                let (previous_quote_depth, previous_rest, previous_column) =
+                                    strip_blockquote_markers_with_column(previous, usize::MAX);
+                                previous_quote_depth == metadata_quote_depth
+                                    && reference_definition_line_end_at(
+                                        previous_rest,
+                                        previous_column,
+                                    )
+                                    .is_some()
+                            });
                         let starts_block = if in_container {
                             rest_indent == 0
                                 && !quote_lazy_continuation
@@ -3729,7 +3746,8 @@ fn find_stream_safe_boundary_from_with_fences(
                                 && (at_block_start
                                     || metadata_quote_depth != previous_quote_depth
                                     || quote_open_depth > metadata_quote_depth
-                                    || follows_quoted_list_item)
+                                    || follows_quoted_list_item
+                                    || follows_quoted_reference_definition)
                         };
                         if !starts_block {
                             return None;
@@ -13088,6 +13106,30 @@ mod tests {
         let markdown =
             "<div>\n  : more\na\n   ~~~\n> [ref]\n\ntext\n\ntext\n```\n```\n- ```\n~~~\n";
         let expected = "<div>\n  : more\na\n   ~~~~\n> [ref]\n\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_footnote_metadata_after_quoted_reference_definition_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [ref]: /url\n> [^1]:---\n---[ref]: /url[^1]:\n<div>\n \n---";
+        let expected = "---[ref](/url): /url[1]:\n\n<div>\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
