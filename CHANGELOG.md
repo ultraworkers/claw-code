@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.335] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown recognizes a reference-definition continuation after a metadata block (for example an indented `[^1]:` line after another reference definition), holding the chunk boundary and matching one-shot rendering (#4149)
+- Update local OpenAI-compatible provider documentation for MartLLM keys using the `mart_` prefix while older `ull_` keys remain valid (#4150)
+
 ## [0.1.334] - 2026-12-27
 
 ### Fixed
