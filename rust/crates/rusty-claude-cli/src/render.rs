@@ -2709,7 +2709,22 @@ fn find_stream_safe_boundary_from_with_fences(
                             .copied()
                             .flatten()
                             .is_some();
-                        if !continues_list_item && !nested_fence_blocks && !top_is_scanned_closer {
+                        // The current line may itself close an earlier
+                        // normalized opener (for example a widened opener
+                        // inside an ended HTML block). Splitting before it
+                        // would leave that opener unpaired and un-widened, so
+                        // keep it with the open normalized fence.
+                        let line_closes_scanned_opener = nested_fence_scan
+                            .closed_opener_line
+                            .get(index)
+                            .copied()
+                            .flatten()
+                            .is_some();
+                        if !continues_list_item
+                            && !nested_fence_blocks
+                            && !top_is_scanned_closer
+                            && !line_closes_scanned_opener
+                        {
                             last_boundary = Some(line_start);
                         }
                     }
@@ -13049,6 +13064,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[ref]: /url\n> [^1]:---\n---[ref]: /url[^1]:\n<div>\n \n\n---";
         let expected = "---[ref](/url): /url[1]:\n\n<div>\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_fence_widening_before_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "<div>\n  : more\na\n   ~~~\n> [ref]\n\ntext\n\ntext\n```\n```\n- ```\n~~~\n";
+        let expected = "<div>\n  : more\na\n   ~~~~\n> [ref]\n\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
