@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.344] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a pending definition-list term across a hidden reference definition when a blank line follows, so a following `: def` item and its indented fence stay in the definition container and match one-shot rendering (#4170)
+
 ## [0.1.343] - 2026-12-27
 
 ### Documentation
