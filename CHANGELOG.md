@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.351] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown applies normalized fence length rewrites to the stream boundary scanner's fence stack, so widened openers are not closed early by shorter raw fence lines and trailing block content stays in the same code block (#4184)
+
 ## [0.1.350] - 2026-12-27
 
 ### Fixed
