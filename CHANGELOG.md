@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.343] - 2026-12-27
+
+### Documentation
+
+- Document GMI Cloud as an OpenAI-compatible provider, including the `local/` prefix for vendor-prefixed ids and `plugins.maxOutputTokens` for its 16,384 output-token limit (#4168)
+
 ## [0.1.342] - 2026-12-27
 
 ### Fixed
