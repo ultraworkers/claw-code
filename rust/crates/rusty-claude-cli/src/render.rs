@@ -2696,6 +2696,13 @@ fn find_stream_safe_boundary_from_with_fences(
                 // container and the fence nested inside it. Let the line fall
                 // through so a fence opener at top level is not mistaken for a
                 // closing fence.
+                let continues_definition_item = definition_item_content(line_without_newline)
+                    .is_some_and(|(_, content_indent, _)| {
+                        definition_stack.last().is_some_and(|&open_content_indent| {
+                            open_content_indent > line_indent
+                                && open_content_indent == content_indent
+                        })
+                    });
                 let continues_list_item =
                     list_item_content(line_without_newline).is_some_and(|(marker_indent, _, _)| {
                         list_stack.iter().enumerate().any(
@@ -2734,9 +2741,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 {
                     list_stack.pop();
                 }
-                while definition_stack
-                    .last()
-                    .is_some_and(|&content_indent| content_indent > line_indent)
+                while !continues_definition_item
+                    && definition_stack
+                        .last()
+                        .is_some_and(|&content_indent| content_indent > line_indent)
                 {
                     definition_stack.pop();
                 }
@@ -13436,6 +13444,24 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "> [^1]:\n[x]: /a\n2) y\n  \n    ```x\n\t```x\n</pre>\n   \n\t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_sibling_definition_item_after_container_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n   1. item\n\n  : more\n\n  : last\n    ```\n  : more\n  : last\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
