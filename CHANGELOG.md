@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.348] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a quoted setext underline line (`> ===`) as paragraph text after a quoted hidden reference definition, so the scanner tracks the following blocks and indented code as one-shot rendering does (#4178)
+
 ## [0.1.347] - 2026-12-27
 
 ### Documentation
