@@ -305,7 +305,7 @@ See the [WorldRouter quickstart](https://www.worldrouter.ai/docs/quickstart) for
 
 ## onomeo
 
-[onomeo](https://onomeo.com) is an OpenAI-compatible gateway for Claude, GPT, Gemini and DeepSeek models. Set `OPENAI_BASE_URL` to `https://onomeo.com/v1` and `OPENAI_API_KEY` to your onomeo key.
+[onomeo](https://web.archive.org/web/20261108044908/https://onomeo.com/) is an OpenAI-compatible gateway for Claude, GPT, Gemini and DeepSeek models. Set `OPENAI_BASE_URL` to `https://onomeo.com/v1` and `OPENAI_API_KEY` to your onomeo key.
 
 ```bash
 export ONOMEO_API_KEY="your-onomeo-api-key"
