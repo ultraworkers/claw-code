@@ -1847,6 +1847,9 @@ struct NestedFenceScan {
     // Line index of the opener closed by each line in the normalization scan,
     // so boundary tracking can tell a nested closer from the outer fence.
     closed_opener_line: Vec<Option<usize>>,
+    // Rewrites the normalization scan applies to closer lines whose opener is
+    // widened, so boundary tracking knows the resulting fence length.
+    rewrites: Vec<Option<FenceRewrite>>,
 }
 
 impl NestedFenceState {
@@ -2097,6 +2100,7 @@ fn scan_nested_fences_with_state(
         needs_opener_rewrite_after_line: scan.needs_opener_rewrite_after_line,
         open_fence_from_container_continuation: scan.open_fence_from_container_continuation,
         closed_opener_line: scan.closed_opener_line,
+        rewrites: scan.rewrites,
     }
 }
 
@@ -2793,15 +2797,31 @@ fn find_stream_safe_boundary_from_with_fences(
             } else {
                 if let Some(fence) = parse_fence_opener_at(line_without_newline, top.base_indent) {
                     if !fence.has_info && line_closes_fence(line_without_newline, top) {
-                        let closed_opener = nested_fence_scan
+                        let raw_closed_opener = nested_fence_scan
                             .closed_opener_line
                             .get(index)
                             .copied()
-                            .flatten()
-                            .filter(|opener_line| {
-                                !stale_nested_fence_openers.contains(opener_line)
-                            });
-                        if closed_opener.is_some_and(|opener_line| opener_line != top_index) {
+                            .flatten();
+                        let closed_opener = raw_closed_opener.filter(|opener_line| {
+                            !stale_nested_fence_openers.contains(opener_line)
+                        });
+                        if raw_closed_opener.is_some_and(|opener_line| {
+                            stale_nested_fence_openers.contains(&opener_line)
+                        }) {
+                            // The normalization scan paired this line with a
+                            // container fence that already ended; its rewrite
+                            // widens this closer into a fresh opener, so keep
+                            // it open instead of closing the boundary fence.
+                            let mut rewritten = fence;
+                            if let Some(rewrite) =
+                                nested_fence_scan.rewrites.get(index).copied().flatten()
+                            {
+                                rewritten.character = rewrite.char;
+                                rewritten.length = rewrite.new_len;
+                            }
+                            open_fences.push((rewritten, index));
+                        } else if closed_opener.is_some_and(|opener_line| opener_line != top_index)
+                        {
                             // The normalization scan closed a different, nested
                             // frame on this line, so the outer fence is still
                             // open in the normalized output.
@@ -13330,6 +13350,25 @@ mod tests {
             "\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2502} \u{256d}\u{2500} text\n\u{2502} \u{2502} - x\n\u{2502} \u{2502} \u{2570}\u{2500}\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n\n---\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x",
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_stale_definition_fence_closer_rewrite_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "Term\n: ```\n   ```---\n  ```\n\n```rust\nfn main() {}\n```\n\n  ```\n  code\n  ```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
