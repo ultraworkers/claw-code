@@ -1335,34 +1335,24 @@ fn starts_with_reference_definition_block(markdown: &str) -> bool {
 /// continues a definition list opened by the previous paragraph in one-shot
 /// rendering.
 fn strip_leading_reference_definitions(markdown: &str) -> &str {
-    let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
-    let parser = Parser::new_ext(markdown, options);
-    let spans = parser
-        .reference_definitions()
-        .iter()
-        .map(|(_, definition)| definition.span.clone())
-        .collect::<Vec<_>>();
-    let mut offset = 0usize;
-    for line in markdown.split_inclusive('\n') {
-        let line_start = offset;
-        let line_end = line_start + line.len();
-        let content = line
-            .strip_suffix('\n')
-            .unwrap_or(line)
-            .trim_end_matches('\r');
-        if is_markdown_blank(content) {
-            offset = line_end;
-            continue;
+    let mut rest = markdown;
+    loop {
+        let mut end = 0usize;
+        let mut definition_len = 0usize;
+        for line in rest.split_inclusive('\n') {
+            if !line.ends_with('\n') {
+                break;
+            }
+            end += line.len();
+            if is_reference_definition_chunk(&rest[..end]) {
+                definition_len = end;
+            }
         }
-        let hidden = spans
-            .iter()
-            .any(|span| span.start < line_end && span.end > line_start);
-        if !hidden {
-            return &markdown[line_start..];
+        if definition_len == 0 {
+            return rest;
         }
-        offset = line_end;
+        rest = &rest[definition_len..];
     }
-    ""
 }
 
 impl MarkdownStreamState {
@@ -13708,6 +13698,24 @@ mod tests {
     fn streamed_widened_opener_nested_fence_tracking_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "1.\n   ```\n|\n\t```\n   ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_duplicate_reference_definition_keeps_definition_item_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n[ref]: https://x\n[ref]: https://x\n    \n: def\n\n[ref]";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
