@@ -1334,25 +1334,35 @@ fn starts_with_reference_definition_block(markdown: &str) -> bool {
 /// removed. Definitions render nothing, so a later definition item still
 /// continues a definition list opened by the previous paragraph in one-shot
 /// rendering.
-fn strip_leading_reference_definitions(mut markdown: &str) -> &str {
-    loop {
-        let mut end = 0usize;
-        let mut definition_len = 0usize;
-        for line in markdown.split_inclusive('\n').take(3) {
-            if !line.ends_with('\n') {
-                break;
-            }
-            end += line.len();
-            if is_reference_definition_chunk(&markdown[..end]) {
-                definition_len = end;
-                break;
-            }
+fn strip_leading_reference_definitions(markdown: &str) -> &str {
+    let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+    let parser = Parser::new_ext(markdown, options);
+    let spans = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| definition.span.clone())
+        .collect::<Vec<_>>();
+    let mut offset = 0usize;
+    for line in markdown.split_inclusive('\n') {
+        let line_start = offset;
+        let line_end = line_start + line.len();
+        let content = line
+            .strip_suffix('\n')
+            .unwrap_or(line)
+            .trim_end_matches('\r');
+        if is_markdown_blank(content) {
+            offset = line_end;
+            continue;
         }
-        if definition_len == 0 {
-            return markdown;
+        let hidden = spans
+            .iter()
+            .any(|span| span.start < line_end && span.end > line_start);
+        if !hidden {
+            return &markdown[line_start..];
         }
-        markdown = &markdown[definition_len..];
+        offset = line_end;
     }
+    ""
 }
 
 impl MarkdownStreamState {
@@ -2659,7 +2669,9 @@ fn find_stream_safe_boundary_from_with_fences(
             nested_fence_open && (!nested_fence_hold_released || nested_fence_needs_opener_rewrite);
         let mut line_closed_list_item = false;
         if line_start < reference_definition_until {
-            reference_definition_term_indent = paragraph_term_indent;
+            if paragraph_term_indent.is_some() {
+                reference_definition_term_indent = paragraph_term_indent;
+            }
             paragraph_term_indent = None;
             at_block_start = false;
             after_reference_definition = true;
@@ -3067,7 +3079,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 }
             }
             if was_after_reference_definition {
-                paragraph_term_indent = reference_definition_term_indent;
+                if reference_definition_term_indent.is_some() {
+                    paragraph_term_indent = reference_definition_term_indent;
+                    reference_definition_term_indent = None;
+                }
             }
             last_line_blank = true;
             at_block_start = true;
@@ -4258,7 +4273,9 @@ fn find_stream_safe_boundary_from_with_fences(
                     });
             if let Some(consumed) = reference_definition_end {
                 reference_definition_until = line_start + consumed;
-                reference_definition_term_indent = paragraph_term_indent;
+                if paragraph_term_indent.is_some() {
+                    reference_definition_term_indent = paragraph_term_indent;
+                }
                 paragraph_term_indent = None;
                 quote_paragraph_open = false;
                 // A reference definition acts as paragraph content for lazy
@@ -13636,6 +13653,26 @@ mod tests {
     fn streamed_nested_quote_lazy_setext_then_ordered_list_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = ">   > quoted\n> ===\n    more\n  : def\n2. b\n\n10. a\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_item_after_indented_footnote_ref_definition_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "Before.\n\n[ref]: https://example.com\n    [^1]: note\n    \n  : more\na\nAfter.\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
