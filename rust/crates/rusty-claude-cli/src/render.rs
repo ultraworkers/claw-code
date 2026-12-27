@@ -4108,7 +4108,11 @@ fn find_stream_safe_boundary_from_with_fences(
                 quote_depth,
                 quote_rest,
                 quote_column,
-                quote_paragraph_open,
+                // A new nested blockquote level interrupts any paragraph open
+                // at a shallower quote level, so an indented continuation
+                // starts an indented code block inside the nested quote
+                // instead of lazily continuing that paragraph.
+                quote_paragraph_open && quote_depth <= quote_open_depth,
                 quote_fence_base_indent,
             );
         if (at_block_start || was_after_reference_definition)
@@ -13303,6 +13307,29 @@ mod tests {
         let markdown =
             "   - |---|\n   \t\t|---|\n| a\\|b | c |\n\t - > x\n      ```xa\tb\n\t1. - <div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_quote_indented_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> \t```\n\t```x\n  > [z]: /e\n</pre>\n> > \t- x\n  > \t```\n\t- \n   \n   \n\t---\n1. - x\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(
+            expected,
+            "\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n```x\n\u{2570}\u{2500}\n\n\u{2502} </pre>\n\n\u{2502} \u{2502} \u{256d}\u{2500} text\n\u{2502} \u{2502} - x\n\u{2502} \u{2502} \u{2570}\u{2500}\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} ```\n\u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n- \n\n\n---\n\u{2570}\u{2500}\n\n1. \n  \u{2022} x",
+            "one-shot: {markdown:?}"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
