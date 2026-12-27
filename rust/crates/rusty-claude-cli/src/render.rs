@@ -2903,9 +2903,19 @@ fn find_stream_safe_boundary_from_with_fences(
         }
 
         if container_table {
-            let (indent_bytes, _) = leading_whitespace(line_without_newline, 0);
+            let (indent_bytes, line_indent) = leading_whitespace(line_without_newline, 0);
+            let container_indent = list_stack
+                .last()
+                .map(|&(_, content, _)| content)
+                .into_iter()
+                .chain(definition_stack.last().copied())
+                .max()
+                .unwrap_or(0);
             let table_content = &line_without_newline[indent_bytes..];
-            if is_markdown_blank(table_content) || starts_non_definition_block(table_content) {
+            if line_indent < container_indent
+                || is_markdown_blank(table_content)
+                || starts_non_definition_block(table_content)
+            {
                 container_table = false;
             } else {
                 at_block_start = true;
@@ -13274,6 +13284,25 @@ mod tests {
             expected,
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_container_table_dedented_following_paragraph_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "   - |---|\n   \t\t|---|\n| a\\|b | c |\n\t - > x\n      ```xa\tb\n\t1. - <div>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
