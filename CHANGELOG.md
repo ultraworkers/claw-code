@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.333] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown tracks inline list items in chained footnote definitions, keeping subsequent `: more` definition items separate and matching one-shot rendering (#4145)
+
 ## [0.1.332] - 2026-12-27
 
 ### Fixed
