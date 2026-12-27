@@ -82,7 +82,7 @@ async fn send_message_posts_json_and_parses_response() {
     );
     assert_eq!(
         request.headers.get("user-agent").map(String::as_str),
-        Some("claude-code/0.1.351")
+        Some("claude-code/0.1.352")
     );
     assert_eq!(
         request.headers.get("anthropic-beta").map(String::as_str),
