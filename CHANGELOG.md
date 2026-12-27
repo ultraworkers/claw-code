@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.330] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a dedented line that closes a normalized nested-fence opener in the same chunk, so widened openers stay paired with their closer and match one-shot rendering (#4139)
+
 ## [0.1.329] - 2026-12-27
 
 ### Fixed
