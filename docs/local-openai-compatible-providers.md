@@ -829,6 +829,28 @@ When Claw asks for more output tokens than a model can write, Voight lowers the 
 
 See the [Voight docs](https://docs.voight.xyz/gateway/quickstart) for keys and account setup.
 
+## GMI Cloud
+
+[GMI Cloud](https://www.gmicloud.ai) serves OpenAI-compatible chat completions and a model list at `https://api.gmi-serving.com/v1` with bearer keys. See the [GMI Cloud LLM API reference](https://docs.gmicloud.ai/inference-engine/api-reference/llm-api-reference) for keys and account setup.
+
+```bash
+OPENAI_BASE_URL="https://api.gmi-serving.com/v1" \
+OPENAI_API_KEY="${GMI_CLOUD_API_KEY:?Set GMI_CLOUD_API_KEY first}" \
+  claw --model "local/deepseek-ai/DeepSeek-V4-Flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+GMI Cloud ids are vendor-prefixed (`deepseek-ai/DeepSeek-V4-Flash`). Keep `local/` in front of every one: Claw removes it before sending the request, and the catalog id reaches GMI Cloud unchanged (without it, `deepseek-ai/` ids could take another provider route).
+
+The GMI Cloud model pages list a maximum of 16,384 output tokens for the models they name, while Claw asks for up to 64,000 by default. Set `plugins.maxOutputTokens` (for example `16384`) in `.claw/settings.local.json` to fit the model's output allowance:
+
+```json
+{
+  "plugins": {
+    "maxOutputTokens": 16384
+  }
+}
+```
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
