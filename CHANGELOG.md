@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.342] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a definition list open for a sibling definition item that dedents out of a nested container fence, matching one-shot rendering (#4165)
+
 ## [0.1.341] - 2026-12-27
 
 ### Documentation
