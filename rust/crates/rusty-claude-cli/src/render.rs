@@ -4534,6 +4534,13 @@ fn blockquote_line_continues_paragraph_at_with_base(
     {
         return false;
     }
+    // An empty list item cannot interrupt an open paragraph, so its marker
+    // line (for example `> 1) `) stays part of the paragraph text.
+    if paragraph_open
+        && list_item_content(content).is_some_and(|(_, _, item)| item.trim().is_empty())
+    {
+        return true;
+    }
     // A list item inside the blockquote only leaves a paragraph open for lazy
     // continuation when its content does not start a nested block (such as an
     // HTML block or fenced code block).
@@ -13130,6 +13137,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> [ref]: /url\n> [^1]:---\n---[ref]: /url[^1]:\n<div>\n \n---";
         let expected = "---[ref](/url): /url[1]:\n\n<div>\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_lazy_quoted_empty_ordered_item_before_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> para\n> 1) \n</pre>\n1. - x\n1. - x\n   ---\n1. > \n  \n---\n";
+        let expected = "\u{2502} para\n\u{2502} 1)\n\u{2502} </pre>\n\n1. \n  \u{2022} x\n2. \n  \u{2022} x\n3. \n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
