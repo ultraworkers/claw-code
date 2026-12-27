@@ -2422,6 +2422,10 @@ fn find_stream_safe_boundary_from_with_fences(
     // Content indent of the paragraph that can become a definition-list term.
     // Blank lines keep the tentative term; another block clears it.
     let mut paragraph_term_indent: Option<usize> = initial_term_indent;
+    // Reference definitions are hidden but do not end a pending
+    // definition-list term when a blank line follows them, so keep the term
+    // aside until the next line decides whether to restore it.
+    let mut reference_definition_term_indent: Option<usize> = None;
     let mut reference_definition_until = 0usize;
     // A block-level reference definition ends a block even though it leaves
     // `at_block_start` false for lazy continuation semantics. The next line
@@ -2608,6 +2612,7 @@ fn find_stream_safe_boundary_from_with_fences(
             nested_fence_open && (!nested_fence_hold_released || nested_fence_needs_opener_rewrite);
         let mut line_closed_list_item = false;
         if line_start < reference_definition_until {
+            reference_definition_term_indent = paragraph_term_indent;
             paragraph_term_indent = None;
             at_block_start = false;
             after_reference_definition = true;
@@ -3013,6 +3018,9 @@ fn find_stream_safe_boundary_from_with_fences(
                 } else {
                     deferred_boundary = Some(line_end);
                 }
+            }
+            if was_after_reference_definition {
+                paragraph_term_indent = reference_definition_term_indent;
             }
             last_line_blank = true;
             at_block_start = true;
@@ -4176,6 +4184,7 @@ fn find_stream_safe_boundary_from_with_fences(
                     });
             if let Some(consumed) = reference_definition_end {
                 reference_definition_until = line_start + consumed;
+                reference_definition_term_indent = paragraph_term_indent;
                 paragraph_term_indent = None;
                 quote_paragraph_open = false;
                 // A reference definition acts as paragraph content for lazy
@@ -13462,6 +13471,25 @@ mod tests {
     fn streamed_sibling_definition_item_after_container_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "text\n   1. item\n\n  : more\n\n  : last\n    ```\n  : more\n  : last\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_list_term_after_reference_definition_indented_blank_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n[ref]: https://x\n    \n: def\n\n\t```\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
