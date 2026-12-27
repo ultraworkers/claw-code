@@ -851,6 +851,28 @@ The GMI Cloud model pages list a maximum of 16,384 output tokens for the models 
 }
 ```
 
+## HaryAI
+
+[HaryAI](https://haryai.com/en) is a hosted, pay-as-you-go API for chat, image and video models from DeepSeek, Anthropic, OpenAI, Moonshot AI and MiniMax. It serves OpenAI Chat Completions at `https://api.haryai.com/v1`. `GET /v1/models` needs a key and lists the models that key can use; `model_type` separates the chat models from the image, video and audio ones:
+
+```bash
+curl -fsS --max-time 30 https://api.haryai.com/v1/models \
+  -H "Authorization: Bearer ${HARYAI_API_KEY:?Set HARYAI_API_KEY first}" |
+  jq -r '.data[] | select(.model_type == "text") | [.id, .display_name, .contextTokens] | @tsv'
+```
+
+For a live, billable prompt, create a key on the [HaryAI account page](https://haryai.com/en/dashboard) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://api.haryai.com/v1" \
+OPENAI_API_KEY="${HARYAI_API_KEY:?Set HARYAI_API_KEY first}" \
+  claw --model "local/deepseek-flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+HaryAI ids have no vendor prefix (`deepseek-flash`, `kimi-k3.1-pro`, `claude-sonnet-5-6`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches HaryAI unchanged.
+
+The account is prepaid: a request that costs more than the balance gets a `402` with code `insufficient_user_quota`. See the [HaryAI API docs](https://haryai.com/en/docs/api) for the model table and error codes.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
