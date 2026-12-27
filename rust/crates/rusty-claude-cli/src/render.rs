@@ -1301,7 +1301,12 @@ fn strip_reference_definition_blockquote_markers(definition: &str) -> String {
     let mut stripped = String::with_capacity(definition.len());
     for (index, line) in definition.split_inclusive('\n').enumerate() {
         if index > 0 {
-            let (depth, rest) = strip_blockquote_markers(line, usize::MAX);
+            // The definition span comes from inside an original blockquote,
+            // so its continuation lines continue that open quote; a leading
+            // tab that crosses the three-column boundary still introduces a
+            // `>` marker there.
+            let (depth, rest, _) =
+                strip_blockquote_markers_with_column_and_open_depth(line, usize::MAX, 1);
             if depth > 0 {
                 stripped.push_str(rest);
                 continue;
@@ -13716,6 +13721,24 @@ mod tests {
     fn streamed_duplicate_reference_definition_keeps_definition_item_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n[ref]: https://x\n[ref]: https://x\n    \n: def\n\n[ref]";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_reference_definition_tab_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = ">      - x\n    <div>\n- item\n> [ref]:\n\t> y\n\nAfter\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
