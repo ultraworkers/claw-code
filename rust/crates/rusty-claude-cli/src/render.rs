@@ -3150,11 +3150,11 @@ fn find_stream_safe_boundary_from_with_fences(
         // container, so track the inline list; otherwise the first blank line
         // splits the footnote and its continuation is parsed as a top-level
         // definition item.
-        let inline_footnote_list_item = footnote_definition_content(line_without_newline)
+        let inline_footnote_list_item = footnote_definition_inline_content(line_without_newline)
             .and_then(list_item_content)
             .is_some();
         let list_item_candidate = list_item_content(line_without_newline).or_else(|| {
-            footnote_definition_content(line_without_newline).and_then(list_item_content)
+            footnote_definition_inline_content(line_without_newline).and_then(list_item_content)
         });
         let list_item = list_item_candidate.filter(|(marker_indent, _, _)| {
             // A marker that closes a deeper list item is measured against the
@@ -13160,6 +13160,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> para\n> 1) \n</pre>\n1. - x\n1. - x\n   ---\n1. > \n  \n---\n";
         let expected = "\u{2502} para\n\u{2502} 1)\n\u{2502} </pre>\n\n1. \n  \u{2022} x\n2. \n  \u{2022} x\n3. \n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_chained_footnote_inline_list_definition_items_match_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[^1]:[^1]:2. item\n  \n  : more\n  \n  : more\n```rust\n";
+        let expected = "2. item\n\n: more\n\n: more\n\n\u{256d}\u{2500} rust\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
