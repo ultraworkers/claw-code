@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.349] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown treats a setext underline line at a shallower quote depth than an open quoted paragraph as lazy paragraph text, so a following ordered list keeps continuing numbering instead of splitting at a blank line and restarting (#4180)
+
 ## [0.1.348] - 2026-12-27
 
 ### Fixed
