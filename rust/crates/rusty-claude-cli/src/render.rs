@@ -2508,6 +2508,43 @@ fn find_stream_safe_boundary_from_with_fences(
                     );
                 previous_quote_depth > 0 && is_empty_footnote_definition(previous_rest.trim_start())
             });
+        // Unquoted empty footnote definitions following a quoted empty
+        // footnote (`> [^1]:` then `[^2]:`) stay lazily inside that quoted
+        // footnote container, so a following unquoted fence line is inside
+        // the quote and closes as soon as the next unquoted line arrives.
+        let previous_line_in_lazy_quoted_footnote_chain = {
+            let previous_container_indent = list_stack
+                .last()
+                .map(|&(_, content, _)| content)
+                .into_iter()
+                .chain(definition_stack.last().copied())
+                .max()
+                .unwrap_or(0);
+            let mut cursor = index;
+            let mut found = false;
+            while cursor > 0 {
+                let line = lines[cursor - 1];
+                let line = line.strip_suffix('\n').unwrap_or(line);
+                let line = line.trim_end_matches('\r');
+                let (quote_depth, rest, _) =
+                    strip_blockquote_markers_with_column_and_open_depth_and_container(
+                        line,
+                        usize::MAX,
+                        0,
+                        previous_container_indent,
+                    );
+                if quote_depth > 0 && is_empty_footnote_definition(rest.trim_start()) {
+                    found = true;
+                    break;
+                }
+                if quote_depth == 0 && is_empty_footnote_definition(line) {
+                    cursor -= 1;
+                    continue;
+                }
+                break;
+            }
+            found
+        };
         let line_quote_paragraph_open_at_start = quote_paragraph_open;
         let previous_line_was_quoted_paragraph_continuation =
             previous_line_quote_paragraph_open_at_start;
@@ -3932,7 +3969,7 @@ fn find_stream_safe_boundary_from_with_fences(
             // quoted and already closed so a later fence line opens a fresh
             // top-level fence instead of closing this one.
             let lazy_quoted_footnote_fence =
-                quote_depth == 0 && previous_line_was_quoted_empty_footnote;
+                quote_depth == 0 && previous_line_in_lazy_quoted_footnote_chain;
             if lazy_quoted_footnote_fence {
                 paragraph_term_indent = None;
                 continue;
@@ -13519,6 +13556,24 @@ mod tests {
     fn streamed_metadata_pluses_list_separator_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "- \n  +++\n   - nested\n+++\n  - item\n- [ ] task\n+++\n \n+++\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_chained_quoted_footnote_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n> [^1]:\n[^2]:\n```\ncode\n```\n\nAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
