@@ -4191,10 +4191,28 @@ fn find_stream_safe_boundary_from_with_fences(
             }
         }
         let in_quote_table = quote_table_depth.is_some_and(|depth| quote_depth >= depth);
+        // A quoted reference definition keeps the quote paragraph logically
+        // open for lazy continuation, but a following quoted setext underline
+        // is paragraph text in pulldown-cmark rather than an underline of
+        // that hidden definition.
+        let previous_line_quoted_reference_definition = index
+            .checked_sub(1)
+            .and_then(|previous| lines.get(previous))
+            .is_some_and(|previous| {
+                let (previous_quote_depth, previous_rest, previous_column) =
+                    strip_blockquote_markers_with_column(previous, usize::MAX);
+                previous_quote_depth == quote_depth
+                    && reference_definition_line_end_at(previous_rest, previous_column).is_some()
+            });
+        let quote_reference_definition_setext = quote_paragraph_open
+            && quote_depth <= quote_open_depth
+            && previous_line_quoted_reference_definition
+            && is_setext_underline(quote_content)
+            && !is_thematic_break(quote_content);
         let quote_line_continues = quote_depth > 0
             && !in_quote_block
             && !in_quote_table
-            && blockquote_line_continues_paragraph_at_with_base(
+            && (blockquote_line_continues_paragraph_at_with_base(
                 quote_depth,
                 quote_rest,
                 quote_column,
@@ -4204,7 +4222,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 // instead of lazily continuing that paragraph.
                 quote_paragraph_open && quote_depth <= quote_open_depth,
                 quote_fence_base_indent,
-            );
+            ) || quote_reference_definition_setext);
         if (at_block_start || was_after_reference_definition)
             && quote_depth == 0
             && !in_quote_block
@@ -13574,6 +13592,24 @@ mod tests {
     fn streamed_chained_quoted_footnote_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n: def\n> [^1]:\n[^2]:\n```\ncode\n```\n\nAfter";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_reference_definition_setext_underline_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n> ===\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n      ~~~\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
