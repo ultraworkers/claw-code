@@ -804,6 +804,31 @@ Standard chat model ids have no vendor prefix (for example `deepseek-v4-pro`, `g
 
 `GET https://api.ainestracloud.com/v1/models` with your bearer key lists the exact ids available to that key. See the [Ainestra Cloud model catalog](https://ainestracloud.com/models/) and [Ainestra Cloud docs](https://docs.ainestracloud.com/) for setup details.
 
+## Voight
+
+[Voight](https://voight.xyz) is a prepaid API for open and commercial models from Qwen, Z.ai, Google, Mistral, Meta and OpenAI (open-weight) on one key. It serves OpenAI Chat Completions at `https://gateway.voight.xyz/v1`. The model list, with context lengths, output limits and prices in USD per million tokens, is public and needs no key:
+
+```bash
+curl -fsS --max-time 30 https://gateway.voight.xyz/v1/models |
+  jq -r 'def usd: tonumber * 1e9 | round / 1000;
+    .data[] | [.id, .context_length, .max_output_tokens,
+      (.pricing.prompt | usd), (.pricing.completion | usd)] | @tsv'
+```
+
+For a live, billable prompt, create a key in the [Voight dashboard](https://dashboard.voight.xyz/keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://gateway.voight.xyz/v1" \
+OPENAI_API_KEY="${VOIGHT_API_KEY:?Set VOIGHT_API_KEY first}" \
+  claw --model "local/z-ai/glm-5.3-flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Voight ids are vendor-prefixed (`z-ai/glm-5.3-flash`, `qwen/qwen4-35b-a3b`, `google/gemini-3.8-flash`). Keep `local/` in front of every one: Claw removes it before sending the request, and the catalog id reaches Voight unchanged. Without it, `qwen/` ids would take the DashScope route.
+
+When Claw asks for more output tokens than a model can write, Voight lowers the request to the model's limit (`max_output_tokens` in the list above) instead of rejecting it. It checks that the balance covers that longest answer before it runs the request, and charges the real use afterwards, so a nearly empty account can get a `402` even for a short prompt.
+
+See the [Voight docs](https://docs.voight.xyz/gateway/quickstart) for keys and account setup.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
