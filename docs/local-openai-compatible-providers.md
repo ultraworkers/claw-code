@@ -191,11 +191,11 @@ curl -sS "https://llmtr.com/v1/models" \
 
 ## MartLLM
 
-[MartLLM](https://martllm.com) is a pay-as-you-go OpenAI-compatible gateway (prepaid, no free tier). Set `OPENAI_BASE_URL` to `https://api.martllm.com/v1` and `OPENAI_API_KEY` to a bearer key (`ull_...`).
+[MartLLM](https://martllm.com) is a pay-as-you-go OpenAI-compatible gateway (prepaid, no free tier). Set `OPENAI_BASE_URL` to `https://api.martllm.com/v1` and `OPENAI_API_KEY` to a bearer key (`mart_...`; keys made before the rename start with `ull_` and still work).
 
 ```bash
 export OPENAI_BASE_URL="https://api.martllm.com/v1"
-export OPENAI_API_KEY="ull_..."
+export OPENAI_API_KEY="mart_..."
 claw --model "local/deepseek/deepseek-v4-flash" prompt "Reply exactly HELLO_WORLD_123"
 ```
 
