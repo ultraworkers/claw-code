@@ -3500,6 +3500,7 @@ fn find_stream_safe_boundary_from_with_fences(
                     });
             // A lazy continuation of an open blockquote paragraph is paragraph
             // text, so it cannot open a metadata block.
+            let mut footnote_metadata_opener = false;
             let metadata_marker = if metadata_quote_depth == 0 {
                 if in_container {
                     let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
@@ -3660,6 +3661,16 @@ fn find_stream_safe_boundary_from_with_fences(
                             metadata_block_opener(content)
                         }
                     })
+                    .or_else(|| {
+                        // A footnote definition whose inline content is a
+                        // metadata delimiter (for example `[^1]:---`) opens a
+                        // metadata block inside the footnote container when a
+                        // later closing delimiter exists.
+                        let content = footnote_definition_inline_content(line_without_newline)?;
+                        let marker = metadata_block_opener(content)?;
+                        footnote_metadata_opener = true;
+                        Some(marker)
+                    })
             });
             if let Some(marker) = metadata_marker {
                 let next_line = lines.get(index + 1).and_then(|next| {
@@ -3669,7 +3680,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 if next_line.is_some_and(|next| {
                     !is_markdown_blank(next) && !is_metadata_block_closing(next, marker)
                 }) {
-                    if metadata_quote_depth == 0 && !in_container {
+                    if metadata_quote_depth == 0 && !in_container && !footnote_metadata_opener {
                         metadata_open = Some(marker);
                         at_block_start = false;
                     } else {
@@ -12941,6 +12952,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "1. <!--\n> [^1]:\t\t- \n</pre>\n~~~text\n  ~~~\n    ***\n";
         let expected = "1. \n\n<!--\n\n\u{2502} \u{256d}\u{2500} text\n\u{2502} \t- \n\u{2502} \u{2570}\u{2500}\n\n</pre>\n~~~text\n  ~~~\n    ***";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_footnote_inline_metadata_opener_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref]: /url\n[^1]:---\n[ref]: /url[^1]:\n<div>\n<div>\n\n---";
+        let expected = "[ref]: /url[^1]:\n<div>\n<div>";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
