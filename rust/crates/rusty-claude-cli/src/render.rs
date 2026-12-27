@@ -2439,6 +2439,9 @@ fn find_stream_safe_boundary_from_with_fences(
     // link-reference deferral so an unclosed opener cannot buffer the rest
     // of the stream indefinitely.
     let mut pending_metadata_openers: Vec<(char, usize)> = Vec::new();
+    // A pending metadata block closed by the previous line holds boundaries
+    // like a top-level metadata close until a visible block arrives.
+    let mut closed_pending_metadata_block = false;
 
     let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let nested_fence_scan = scan_nested_fences_with_state(markdown, initial_nested_fences);
@@ -2531,6 +2534,13 @@ fn find_stream_safe_boundary_from_with_fences(
             .any(|&(marker, _)| is_metadata_block_closing(line_without_newline, marker));
         pending_metadata_openers
             .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
+        if closed_pending_metadata_block {
+            hold_after_metadata = true;
+            closed_pending_metadata_block = false;
+        }
+        if closes_pending_metadata_opener && pending_metadata_openers.is_empty() {
+            closed_pending_metadata_block = true;
+        }
         let was_after_reference_definition = after_reference_definition;
         after_reference_definition = false;
         let nested_fence_open = nested_fence_scan
@@ -3861,6 +3871,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 if next_line.is_some_and(|next| {
                     !is_markdown_blank(next) && !is_metadata_block_closing(next, marker)
                 }) {
+                    closed_pending_metadata_block = false;
                     if metadata_quote_depth == 0 && !in_container && !footnote_metadata_opener {
                         metadata_open = Some(marker);
                         at_block_start = false;
@@ -13490,6 +13501,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n[ref]: https://x\n    \n: def\n\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_pluses_list_separator_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- \n  +++\n   - nested\n+++\n  - item\n- [ ] task\n+++\n \n+++\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
