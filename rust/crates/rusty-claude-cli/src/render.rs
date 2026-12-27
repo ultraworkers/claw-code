@@ -2745,6 +2745,18 @@ fn find_stream_safe_boundary_from_with_fences(
             }
             hold_after_metadata = false;
         }
+        let rewrite_fence = |mut fence: FenceMarker, line_index: usize| -> FenceMarker {
+            if let Some(rewrite) = nested_fence_scan
+                .rewrites
+                .get(line_index)
+                .copied()
+                .flatten()
+            {
+                fence.character = rewrite.char;
+                fence.length = rewrite.new_len;
+            }
+            fence
+        };
         if let Some((top, top_index)) = open_fences.last().copied() {
             quote_open_depth = 0;
             let container_ended = !is_markdown_blank(line_without_newline)
@@ -2868,7 +2880,12 @@ fn find_stream_safe_boundary_from_with_fences(
                 in_indented_code = false;
             } else {
                 if let Some(fence) = parse_fence_opener_at(line_without_newline, top.base_indent) {
-                    if !fence.has_info && line_closes_fence(line_without_newline, top) {
+                    let fence = rewrite_fence(fence, index);
+                    if !fence.has_info
+                        && fence.character == top.character
+                        && fence.length >= top.length
+                        && fence.closes_fence
+                    {
                         let raw_closed_opener = nested_fence_scan
                             .closed_opener_line
                             .get(index)
@@ -2927,7 +2944,7 @@ fn find_stream_safe_boundary_from_with_fences(
                         // fence-like content line inside a fence the scan
                         // does not track must not close the outer fence
                         // early.
-                        open_fences.push((fence, index));
+                        open_fences.push((rewrite_fence(fence, index), index));
                     }
                 }
                 paragraph_term_indent = None;
@@ -3989,7 +4006,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 paragraph_term_indent = None;
                 continue;
             }
-            open_fences.push((opener, index));
+            open_fences.push((rewrite_fence(opener, index), index));
             in_indented_code = false;
             quote_paragraph_open = false;
             quote_open_depth = if quote_depth > 0 { quote_depth } else { 0 };
@@ -13673,6 +13690,24 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "Before.\n\n[ref]: https://example.com\n    [^1]: note\n    \n  : more\na\nAfter.\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_widened_opener_nested_fence_tracking_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1.\n   ```\n|\n\t```\n   ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
