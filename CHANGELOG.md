@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.345] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown holds the chunk after a pending metadata block closes until a visible block arrives, keeping one-shot separator spacing after metadata blocks inside list or container content (#4172)
+
 ## [0.1.344] - 2026-12-27
 
 ### Fixed
