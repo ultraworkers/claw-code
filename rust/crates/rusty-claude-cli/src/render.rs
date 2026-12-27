@@ -4209,6 +4209,13 @@ fn find_stream_safe_boundary_from_with_fences(
             && previous_line_quoted_reference_definition
             && is_setext_underline(quote_content)
             && !is_thematic_break(quote_content);
+        // Fewer quote markers than the paragraph's quote depth lazily
+        // continues that paragraph, where a setext underline line is plain
+        // paragraph text rather than an underline of the outer quote.
+        let quote_nested_lazy_setext = quote_paragraph_open
+            && quote_depth < quote_open_depth
+            && is_setext_underline(quote_content)
+            && !is_thematic_break(quote_content);
         let quote_line_continues = quote_depth > 0
             && !in_quote_block
             && !in_quote_table
@@ -4222,7 +4229,8 @@ fn find_stream_safe_boundary_from_with_fences(
                 // instead of lazily continuing that paragraph.
                 quote_paragraph_open && quote_depth <= quote_open_depth,
                 quote_fence_base_indent,
-            ) || quote_reference_definition_setext);
+            ) || quote_reference_definition_setext
+                || quote_nested_lazy_setext);
         if (at_block_start || was_after_reference_definition)
             && quote_depth == 0
             && !in_quote_block
@@ -13610,6 +13618,24 @@ mod tests {
     fn streamed_quoted_reference_definition_setext_underline_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "text\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n> ===\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n      ~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_quote_lazy_setext_then_ordered_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = ">   > quoted\n> ===\n    more\n  : def\n2. b\n\n10. a\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
