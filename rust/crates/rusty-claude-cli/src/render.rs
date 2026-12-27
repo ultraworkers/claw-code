@@ -3671,6 +3671,57 @@ fn find_stream_safe_boundary_from_with_fences(
                         footnote_metadata_opener = true;
                         Some(marker)
                     })
+                    .or_else(|| {
+                        // The same footnote metadata opener inside a quoted
+                        // line (for example `> [^1]:---`): the footnote
+                        // definition starts a block at the quote level.
+                        if metadata_quote_depth == 0 {
+                            return None;
+                        }
+                        let (rest_bytes, rest_indent) =
+                            leading_whitespace(metadata_quote_rest, metadata_quote_column);
+                        let content = &metadata_quote_rest[rest_bytes..];
+                        let inner = footnote_definition_inline_content(content)?;
+                        let marker = metadata_block_opener(inner)?;
+                        let previous_quote_depth = index
+                            .checked_sub(1)
+                            .and_then(|previous| lines.get(previous))
+                            .and_then(|line| line.strip_suffix('\n'))
+                            .map_or(0, |line| {
+                                strip_blockquote_markers_with_column_and_open_depth_and_container(
+                                    line.trim_end_matches('\r'),
+                                    usize::MAX,
+                                    quote_open_depth,
+                                    container_indent,
+                                )
+                                .0
+                            });
+                        let quoted_list_content_indent = quote_list_content_indent
+                            .filter(|&(depth, _)| depth == metadata_quote_depth)
+                            .map(|(_, content_indent)| content_indent);
+                        let follows_quoted_list_item = quoted_list_at_line_start
+                            .is_some_and(|(depth, _)| depth == metadata_quote_depth);
+                        let starts_block = if in_container {
+                            rest_indent == 0
+                                && !quote_lazy_continuation
+                                && (container_block_start
+                                    || at_block_start
+                                    || line_closed_list_item
+                                    || after_empty_definition_marker
+                                    || closes_pending_metadata_opener)
+                        } else {
+                            (rest_indent == 0 || Some(rest_indent) == quoted_list_content_indent)
+                                && (at_block_start
+                                    || metadata_quote_depth != previous_quote_depth
+                                    || quote_open_depth > metadata_quote_depth
+                                    || follows_quoted_list_item)
+                        };
+                        if !starts_block {
+                            return None;
+                        }
+                        footnote_metadata_opener = true;
+                        Some(marker)
+                    })
             });
             if let Some(marker) = metadata_marker {
                 let next_line = lines.get(index + 1).and_then(|next| {
@@ -12975,6 +13026,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "[ref]: /url\n[^1]:---\n[ref]: /url[^1]:\n<div>\n<div>\n\n---";
         let expected = "[ref]: /url[^1]:\n<div>\n<div>";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_footnote_inline_metadata_opener_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref]: /url\n> [^1]:---\n---[ref]: /url[^1]:\n<div>\n \n\n---";
+        let expected = "---[ref](/url): /url[1]:\n\n<div>\n\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
