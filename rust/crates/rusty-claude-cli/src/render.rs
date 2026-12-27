@@ -3822,7 +3822,13 @@ fn find_stream_safe_boundary_from_with_fences(
                                     || metadata_quote_depth != previous_quote_depth
                                     || quote_open_depth > metadata_quote_depth
                                     || follows_quoted_list_item
-                                    || follows_quoted_reference_definition)
+                                    || follows_quoted_reference_definition
+                                    // A quoted footnote definition interrupts a
+                                    // quoted paragraph, so its inline metadata
+                                    // delimiter starts a block even while the
+                                    // paragraph is open at the same quote level.
+                                    || (quote_paragraph_open
+                                        && metadata_quote_depth == previous_quote_depth))
                         };
                         if !starts_block {
                             return None;
@@ -13368,6 +13374,45 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "Term\n: ```\n   ```---\n  ```\n\n```rust\nfn main() {}\n```\n\n  ```\n  code\n  ```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn dbg_223p() {
+        use pulldown_cmark::{Options, Parser};
+        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+        for m in [
+            "> quote\n> [^1]:---\n",
+            "> quote\n> [^1]:---\n---\n",
+            "> quote\n> [^1]: text\n",
+            "> quote\n> [^1]: text\n\nAfter\n",
+            "> quote\n> [^1]:\t- x\n\nAfter\n",
+            "> quote\n> [^1]:---\n---[ref]: /url[^1]:\n",
+            "> quote\n> ---\n",
+            "> quote\n> [^1]:---\n<div>\n \n---\n",
+        ] {
+            let evs: Vec<String> = Parser::new_ext(m, options)
+                .map(|e| format!("{e:?}"))
+                .collect();
+            eprintln!("DBG223P M={m:?} -> {}", evs.join(" | "));
+        }
+    }
+
+    #[test]
+    fn streamed_quoted_footnote_metadata_after_quoted_paragraph_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [ref]: /url\n> quote\n> [^1]:---\n---[ref]: /url[^1]:\n<div>\n \n---";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
