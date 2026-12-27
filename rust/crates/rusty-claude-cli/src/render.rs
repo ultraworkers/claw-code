@@ -2258,6 +2258,24 @@ fn reference_definition_line_end_at(markdown: &str, base_indent: usize) -> Optio
         .or(Some(original_end))
 }
 
+/// Returns the byte offset just past a reference definition that
+/// pulldown-cmark recognizes only because it continues an open reference
+/// definition paragraph. A line such as `    [^1]: x` after `[ref]: /u` parses
+/// as a second reference definition with label `^1` (paragraph continuations
+/// strip indentation and cannot open footnote definitions), while the same
+/// line on its own parses as indented code or a footnote definition.
+fn following_reference_definition_line_end(markdown: &str) -> Option<usize> {
+    let (indent_bytes, _) = leading_whitespace(markdown, 0);
+    let prefix = "[gjc-followup-ref]: /gjc-followup-ref\n";
+    let mut combined = String::with_capacity(prefix.len() + markdown.len());
+    combined.push_str(prefix);
+    combined.push_str(markdown);
+    let definition_start = prefix.len() + indent_bytes;
+    let end = parsed_reference_definition_line_end(&combined, definition_start)?;
+    let consumed = end.checked_sub(prefix.len())?;
+    (consumed > 0 && consumed <= markdown.len()).then_some(consumed)
+}
+
 fn is_nested_fence_like_line(line: &str) -> bool {
     let (quote_depth, quote_rest, quote_column) =
         strip_blockquote_markers_with_column(line, usize::MAX);
@@ -2620,9 +2638,14 @@ fn find_stream_safe_boundary_from_with_fences(
             } else {
                 0
             };
-            if let Some(consumed) =
+            let reference_definition_end =
                 reference_definition_line_end_at(&markdown[line_start..], definition_base_indent)
-            {
+                    .or_else(|| {
+                        was_after_reference_definition.then(|| {
+                            following_reference_definition_line_end(&markdown[line_start..])
+                        })?
+                    });
+            if let Some(consumed) = reference_definition_end {
                 reference_definition_until = line_start + consumed;
                 // A reference definition acts as paragraph content for lazy
                 // continuations; a following type-7 HTML block or list marker
@@ -4096,9 +4119,14 @@ fn find_stream_safe_boundary_from_with_fences(
             } else {
                 container_indent
             };
-            if let Some(consumed) =
+            let reference_definition_end =
                 reference_definition_line_end_at(&markdown[line_start..], definition_base_indent)
-            {
+                    .or_else(|| {
+                        was_after_reference_definition.then(|| {
+                            following_reference_definition_line_end(&markdown[line_start..])
+                        })?
+                    });
+            if let Some(consumed) = reference_definition_end {
                 reference_definition_until = line_start + consumed;
                 paragraph_term_indent = None;
                 quote_paragraph_open = false;
@@ -13218,6 +13246,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n: def\n    > [^1]:\n```\ncode\n```\n\nAfter";
         let expected = "a\ndef\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\ncode\n\n\u{256d}\u{2500} code\n\nAfter\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_footnote_reference_after_metadata_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\nx\n---\n[ref]: /u\n    [^1]:\t\t- \n   \n---\n";
+        let expected = "x\n---";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
