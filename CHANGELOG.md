@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.347] - 2026-12-27
+
+### Documentation
+
+- Document HaryAI as an OpenAI-compatible provider, including the `local/` prefix for unprefixed ids and the prepaid `402 insufficient_user_quota` error (#4176)
+
 ## [0.1.346] - 2026-12-27
 
 ### Fixed
