@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.337] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown starts a new paragraph level when a blockquote line adds quote markers, so indented continuations in nested quotes keep their code block boundaries and match one-shot rendering (#4155)
+
+### Documentation
+
+- Add Voight OpenAI-compatible provider setup to the local provider documentation (#4154)
+
 ## [0.1.336] - 2026-12-27
 
 ### Fixed
