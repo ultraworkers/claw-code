@@ -3070,6 +3070,7 @@ fn find_stream_safe_boundary_from_with_fences(
             // inside that code block, while any other block makes the blank
             // line a safe boundary.
             let defer_blank_before_indented_code = (open_quote_before_blank
+                || footnote_open
                 || (nested_fence_open && !nested_fence_blocks))
                 && lines[index + 1..]
                     .iter()
@@ -13770,6 +13771,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n    \n[ref]: https://x\n    \n: def\n    \n[ref]";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_footnote_indented_code_blank_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> quote\n[^1]:  > ```\n    cont\n\n    more\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
