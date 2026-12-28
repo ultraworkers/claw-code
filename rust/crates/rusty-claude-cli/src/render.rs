@@ -3494,6 +3494,23 @@ fn find_stream_safe_boundary_from_with_fences(
                 nested_content = nested_rest;
                 nested_base_indent = nested_content_indent;
             }
+            // List-item padding beyond four columns collapses to one column
+            // of padding, leaving an indented code block as the item's
+            // content (the same rule as definition items). Track that code
+            // block so the following line at the item's content indent ends
+            // it and starts a new block (such as a metadata delimiter).
+            let mut item_content = content;
+            while let Some((_, _, nested)) = list_item_content(item_content) {
+                item_content = nested;
+            }
+            if !item_content.trim().is_empty() && leading_whitespace(item_content, 0).1 > 0 {
+                in_indented_code = true;
+                at_block_start = false;
+                quote_open_depth = 0;
+                quote_paragraph_open = false;
+                quote_block = None;
+                quote_list_content_indent = None;
+            }
             if !boundaries_blocked {
                 deferred_boundary = None;
             }
@@ -13832,6 +13849,24 @@ mod tests {
     fn streamed_metadata_block_definitions_with_continuation_title_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "---\ntitle: y\n  : x\n---\n[ref]: /url\n    [z]: /g\n  \"Title\"\n\n  : x\n<div>\n</pre>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_item_indented_code_then_metadata_opener_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  - \t    code\n\t---\ntext\n\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
