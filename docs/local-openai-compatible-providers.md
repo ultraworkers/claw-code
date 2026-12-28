@@ -873,6 +873,28 @@ HaryAI ids have no vendor prefix (`deepseek-flash`, `kimi-k3.1-pro`, `claude-son
 
 The account is prepaid: a request that costs more than the balance gets a `402` with code `insufficient_user_quota`. See the [HaryAI API docs](https://haryai.com/en/docs/api) for the model table and error codes.
 
+## OakLM
+
+[OakLM](https://oaklm.com) is a hosted API for DeepSeek, GLM, Kimi, Qwen and other models, paid with prepaid credit or a 30-day plan. It serves OpenAI Chat Completions at `https://api.oaklm.com/v1`. `GET /v1/models` needs a key and lists the models that can answer now, with their context lengths:
+
+```bash
+curl -fsS --max-time 30 https://api.oaklm.com/v1/models \
+  -H "Authorization: Bearer ${OAKLM_API_KEY:?Set OAKLM_API_KEY first}" |
+  jq -r '.data[] | [.id, .context_length] | @tsv'
+```
+
+For a live, billable prompt, create a key in the [OakLM console](https://oaklm.com/docs) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://api.oaklm.com/v1" \
+OPENAI_API_KEY="${OAKLM_API_KEY:?Set OAKLM_API_KEY first}" \
+  claw --model "local/deepseek-flash-4.1-cyber" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+OakLM ids have no vendor prefix (`deepseek-flash-4.1-cyber`, `glm-5.3`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches OakLM unchanged.
+
+Claw asks for up to 64,000 output tokens by default. OakLM accepts that and ends the reply at the model's own limit, which is 16,384 tokens for `deepseek-flash-4.1-cyber`. The models read text only. A request without enough credit gets a `402`. See the [OakLM quickstart](https://oaklm.com/docs) for the limits of each model.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
