@@ -804,6 +804,30 @@ Standard chat model ids have no vendor prefix (for example `deepseek-v4-pro`, `g
 
 `GET https://api.ainestracloud.com/v1/models` with your bearer key lists the exact ids available to that key. See the [Ainestra Cloud model catalog](https://ainestracloud.com/models/) and [Ainestra Cloud docs](https://docs.ainestracloud.com/) for setup details.
 
+## Anubis Router
+
+[Anubis Router](https://anubisrouter.com) is a prepaid gateway: one key for Claude, GPT, Gemini, Grok, DeepSeek, Qwen, Kimi and GLM models, and for abliterated variants of some open-weight ones. It passes each request to the lab that made the model or to a partner that hosts it. It serves OpenAI Chat Completions at `https://api.anubisrouter.com/v1`. Context lengths and rates are in the public [model catalog](https://anubisrouter.com/models). `GET /v1/models` needs a key and lists the ids that key can use:
+
+```bash
+curl -fsS --max-time 30 https://api.anubisrouter.com/v1/models \
+  -H "Authorization: Bearer ${ANUBIS_ROUTER_API_KEY:?Set ANUBIS_ROUTER_API_KEY first}" |
+  jq -r '.data[].id'
+```
+
+For a live, billable prompt, create a key in the [Anubis Router console](https://anubisrouter.com/console/keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://api.anubisrouter.com/v1" \
+OPENAI_API_KEY="${ANUBIS_ROUTER_API_KEY:?Set ANUBIS_ROUTER_API_KEY first}" \
+  claw --model "local/deepseek/deepseek-v4.1-flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Anubis Router ids are `lab/model` pairs (`deepseek/deepseek-v4.1-flash`, `anthropic/claude-haiku-5.5`, `qwen/qwen4-35b-abliterated`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id goes out unchanged. Without it, an `anthropic/` id picks the native Anthropic route and a `qwen/` id the DashScope one.
+
+Claw asks for up to 64,000 output tokens on these routes, or 32,000 when the id contains `opus`. Anubis Router sets aside the cost of the longest answer before it runs the request and charges the real use afterwards, so a nearly empty account can get a `402` (`insufficient_credits`) even for a short prompt.
+
+See the [Anubis Router docs](https://anubisrouter.com/docs) for keys, limits and errors.
+
 ## Voight
 
 [Voight](https://voight.xyz) is a prepaid API for open and commercial models from Qwen, Z.ai, Google, Mistral, Meta and OpenAI (open-weight) on one key. It serves OpenAI Chat Completions at `https://gateway.voight.xyz/v1`. The model list, with context lengths, output limits and prices in USD per million tokens, is public and needs no key:
