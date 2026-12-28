@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.357] - 2026-12-28
+
+### Fixed
+
+- Streamed Markdown tracks a list item's indented code block after collapsed marker padding so a following line at the item's content indent can start a metadata opener and match one-shot rendering (#4196)
+
 ## [0.1.356] - 2026-12-28
 
 ### Fixed
