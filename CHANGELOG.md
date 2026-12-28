@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.355] - 2026-12-28
+
+### Fixed
+
+- Streamed Markdown defers a blank-line boundary inside an open footnote definition before an indented continuation line, keeping the footnote's indented code block intact and matching one-shot rendering (#4192)
+
 ## [0.1.354] - 2026-12-28
 
 ### Fixed
