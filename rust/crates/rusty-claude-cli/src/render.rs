@@ -2432,6 +2432,11 @@ fn find_stream_safe_boundary_from_with_fences(
     // keep the following block in the same chunk instead of inserting a
     // blank-line separator between them.
     let mut hold_after_metadata = false;
+    // Start offset of the hidden run of reference definitions that follows a
+    // closed metadata block. A definition's continuation line (for example a
+    // multi-line title) is only recognized relative to the whole run, so
+    // keep the run start to test the accumulated hidden prefix.
+    let mut metadata_definition_start: Option<usize> = None;
     // A quoted paragraph can be continued by unquoted lazy lines. A list
     // marker on such a line ends the blockquote instead, even when an ordered
     // list starting above 1 could not interrupt a top-level paragraph.
@@ -2590,6 +2595,7 @@ fn find_stream_safe_boundary_from_with_fences(
             .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
         if closed_pending_metadata_block {
             hold_after_metadata = true;
+            metadata_definition_start = None;
             closed_pending_metadata_block = false;
         }
         if closes_pending_metadata_opener && pending_metadata_openers.is_empty() {
@@ -2691,6 +2697,7 @@ fn find_stream_safe_boundary_from_with_fences(
             if is_metadata_block_closing(line_without_newline, marker) {
                 metadata_open = None;
                 hold_after_metadata = true;
+                metadata_definition_start = None;
                 at_block_start = true;
             }
             paragraph_term_indent = None;
@@ -2701,6 +2708,7 @@ fn find_stream_safe_boundary_from_with_fences(
             if is_markdown_blank(line_without_newline) {
                 at_block_start = true;
                 footnote_open = false;
+                metadata_definition_start = None;
                 continue;
             }
             // Reference definitions are hidden and do not add a separator
@@ -2720,11 +2728,27 @@ fn find_stream_safe_boundary_from_with_fences(
                             following_reference_definition_line_end(&markdown[line_start..])
                         })?
                     });
+            let continues_definition_run = reference_definition_end.is_none()
+                && was_after_reference_definition
+                && metadata_definition_start
+                    .is_some_and(|start| is_reference_definition_chunk(&markdown[start..line_end]));
             if let Some(consumed) = reference_definition_end {
+                if metadata_definition_start.is_none() {
+                    metadata_definition_start = Some(line_start);
+                }
                 reference_definition_until = line_start + consumed;
                 // A reference definition acts as paragraph content for lazy
                 // continuations; a following type-7 HTML block or list marker
                 // must see the state a normal definition produces.
+                at_block_start = false;
+                after_reference_definition = true;
+                continue;
+            }
+            if continues_definition_run {
+                // A continuation line (such as an indented title) of the
+                // hidden definition run is part of the preceding definitions,
+                // so keep holding the chunk until visible content arrives.
+                reference_definition_until = line_end;
                 at_block_start = false;
                 after_reference_definition = true;
                 continue;
@@ -2751,6 +2775,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 continue;
             }
             hold_after_metadata = false;
+            metadata_definition_start = None;
         }
         let rewrite_fence = |mut fence: FenceMarker, line_index: usize| -> FenceMarker {
             if let Some(rewrite) = nested_fence_scan
@@ -13789,6 +13814,24 @@ mod tests {
     fn streamed_footnote_indented_code_blank_line_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "> quote\n[^1]:  > ```\n    cont\n\n    more\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_block_definitions_with_continuation_title_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\ntitle: y\n  : x\n---\n[ref]: /url\n    [z]: /g\n  \"Title\"\n\n  : x\n<div>\n</pre>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
