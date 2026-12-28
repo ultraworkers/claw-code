@@ -1342,6 +1342,18 @@ fn starts_with_reference_definition_block(markdown: &str) -> bool {
 fn strip_leading_reference_definitions(markdown: &str) -> &str {
     let mut rest = markdown;
     loop {
+        let blank_len = rest
+            .split_inclusive('\n')
+            .take_while(|line| {
+                let content = line
+                    .strip_suffix('\n')
+                    .unwrap_or(line)
+                    .trim_end_matches('\r');
+                line.ends_with('\n') && is_markdown_blank(content)
+            })
+            .map(str::len)
+            .sum::<usize>();
+        rest = &rest[blank_len..];
         let mut end = 0usize;
         let mut definition_len = 0usize;
         for line in rest.split_inclusive('\n') {
@@ -13739,6 +13751,25 @@ mod tests {
     fn streamed_quoted_reference_definition_tab_continuation_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = ">      - x\n    <div>\n- item\n> [ref]:\n\t> y\n\nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_item_after_blank_line_and_reference_definition_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n    \n[ref]: https://x\n    \n: def\n    \n[ref]";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
