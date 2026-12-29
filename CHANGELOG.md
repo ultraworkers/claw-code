@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.360] - 2026-12-29
+
+### Fixed
+
+- Streamed Markdown keeps the ordered-list continuation after a quoted footnote reference definition consistent with one-shot rendering (#4209)
+- Streamed Markdown closes a stale nested quote depth after a shallower quoted reference definition, so a later indented `---` line stays inside the code block and matches one-shot rendering (#4211)
+
 ## [0.1.359] - 2026-12-29
 
 ### Fixed
