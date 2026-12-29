@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.358] - 2026-12-29
+
+### Fixed
+
+- Streamed Markdown keeps an indented code block after a quoted empty footnote definition and an unquoted HTML block line in one piece, matching one-shot rendering (#4203)
+
+### Documentation
+
+- Document CodingPass, Anubis Router and OakLM as OpenAI-compatible providers, including the `local/` prefix for unprefixed or vendor-prefixed ids and each provider's quota and error notes (#4198, #4199, #4200)
+- Describe Flatkey's image, video and text models and note that Claw uses its text models (#4204)
+
 ## [0.1.357] - 2026-12-28
 
 ### Fixed
