@@ -1882,6 +1882,7 @@ struct ChunkFenceScan {
     open_after_line: Vec<bool>,
     needs_opener_rewrite_after_line: Vec<bool>,
     open_fence_from_container_continuation: Vec<bool>,
+    open_fence_indented_after_line: Vec<bool>,
     closed_opener_line: Vec<Option<usize>>,
 }
 
@@ -1898,6 +1899,10 @@ struct NestedFenceScan {
     // container can still be widened by later indented fences, so ending the
     // container must not release the stream hold for it.
     open_fence_from_container_continuation: Vec<bool>,
+    // Whether an open fence frame is indented relative to its container.
+    // Such an opener inside an ended container can still be widened by later
+    // fence lines even after ordinary paragraphs, so do not release its hold.
+    open_fence_indented_after_line: Vec<bool>,
     // Line index of the opener closed by each line in the normalization scan,
     // so boundary tracking can tell a nested closer from the outer fence.
     closed_opener_line: Vec<Option<usize>>,
@@ -1925,6 +1930,12 @@ impl NestedFenceState {
             .any(|frame| frame.from_container_continuation)
     }
 
+    fn open_stack_indented(&self) -> bool {
+        self.stack
+            .iter()
+            .any(|frame| frame.fence.offset > frame.fence.base_indent)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn scan_lines(&mut self, lines: &[&str]) -> ChunkFenceScan {
         let mut fence_info: Vec<Option<FenceLine>> = vec![None; lines.len()];
@@ -1932,6 +1943,7 @@ impl NestedFenceState {
         let mut open_after_line = vec![false; lines.len()];
         let mut needs_opener_rewrite_after_line = vec![false; lines.len()];
         let mut open_fence_from_container_continuation = vec![false; lines.len()];
+        let mut open_fence_indented_after_line = vec![false; lines.len()];
         let mut closed_opener_line: Vec<Option<usize>> = vec![None; lines.len()];
 
         for (i, line) in lines.iter().enumerate() {
@@ -1982,6 +1994,7 @@ impl NestedFenceState {
                 needs_opener_rewrite_after_line[i] = self.open_stack_needs_opener_rewrite();
                 open_fence_from_container_continuation[i] =
                     self.open_stack_from_container_continuation();
+                open_fence_indented_after_line[i] = self.open_stack_indented();
                 continue;
             }
 
@@ -1993,6 +2006,7 @@ impl NestedFenceState {
                 needs_opener_rewrite_after_line[i] = self.open_stack_needs_opener_rewrite();
                 open_fence_from_container_continuation[i] =
                     self.open_stack_from_container_continuation();
+                open_fence_indented_after_line[i] = self.open_stack_indented();
                 continue;
             }
 
@@ -2095,6 +2109,7 @@ impl NestedFenceState {
             needs_opener_rewrite_after_line[i] = self.open_stack_needs_opener_rewrite();
             open_fence_from_container_continuation[i] =
                 self.open_stack_from_container_continuation();
+            open_fence_indented_after_line[i] = self.open_stack_indented();
         }
 
         for frame in &mut self.stack {
@@ -2107,6 +2122,7 @@ impl NestedFenceState {
             open_after_line,
             needs_opener_rewrite_after_line,
             open_fence_from_container_continuation,
+            open_fence_indented_after_line,
             closed_opener_line,
         }
     }
@@ -2153,6 +2169,7 @@ fn scan_nested_fences_with_state(
         open_after_line: scan.open_after_line,
         needs_opener_rewrite_after_line: scan.needs_opener_rewrite_after_line,
         open_fence_from_container_continuation: scan.open_fence_from_container_continuation,
+        open_fence_indented_after_line: scan.open_fence_indented_after_line,
         closed_opener_line: scan.closed_opener_line,
         rewrites: scan.rewrites,
     }
@@ -2641,6 +2658,11 @@ fn find_stream_safe_boundary_from_with_fences(
             .get(index)
             .copied()
             .unwrap_or(false);
+        let nested_fence_indented = nested_fence_scan
+            .open_fence_indented_after_line
+            .get(index)
+            .copied()
+            .unwrap_or(false);
         let nested_fence_fence_like = is_nested_fence_like_line(line_without_newline);
         if !nested_fence_open || nested_fence_line {
             nested_fence_container_ended = false;
@@ -2651,6 +2673,7 @@ fn find_stream_safe_boundary_from_with_fences(
             if nested_fence_fence_like {
                 nested_fence_fence_like_after_end = true;
             } else if !nested_fence_from_container_continuation
+                && !nested_fence_indented
                 && !nested_fence_fence_like_after_end
                 && nested_fence_can_release_hold(line_without_newline)
                 && index
@@ -2918,6 +2941,7 @@ fn find_stream_safe_boundary_from_with_fences(
                     nested_fence_release_paragraphs = 0;
                     if !nested_fence_hold_released
                         && !nested_fence_from_container_continuation
+                        && !nested_fence_indented
                         && !nested_fence_fence_like_after_end
                         && nested_fence_can_release_hold(line_without_newline)
                         && !nested_fence_line
@@ -3023,6 +3047,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 nested_fence_release_paragraphs = 0;
                 if !nested_fence_hold_released
                     && !nested_fence_from_container_continuation
+                    && !nested_fence_indented
                     && !nested_fence_fence_like_after_end
                     && nested_fence_can_release_hold(line_without_newline)
                     && !nested_fence_line
@@ -14064,6 +14089,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> - item\n> ===\n    more\n  : def\n2. b\n  : def\n\n10. a\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_three_html_block_paragraphs_before_nested_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\n\ntext\n\ntext\n```\n```\n~~~\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
