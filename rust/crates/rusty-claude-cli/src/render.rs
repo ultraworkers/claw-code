@@ -2545,28 +2545,6 @@ fn find_stream_safe_boundary_from_with_fences(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
-        let previous_line_was_quoted_empty_footnote = index
-            .checked_sub(1)
-            .and_then(|previous| lines.get(previous))
-            .is_some_and(|previous| {
-                let previous = previous.strip_suffix('\n').unwrap_or(previous);
-                let previous = previous.trim_end_matches('\r');
-                let previous_container_indent = list_stack
-                    .last()
-                    .map(|&(_, content, _)| content)
-                    .into_iter()
-                    .chain(definition_stack.last().copied())
-                    .max()
-                    .unwrap_or(0);
-                let (previous_quote_depth, previous_rest, _) =
-                    strip_blockquote_markers_with_column_and_open_depth_and_container(
-                        previous,
-                        usize::MAX,
-                        0,
-                        previous_container_indent,
-                    );
-                previous_quote_depth > 0 && is_empty_footnote_definition(previous_rest.trim_start())
-            });
         // Unquoted empty footnote definitions following a quoted empty
         // footnote (`> [^1]:` then `[^2]:`) stay lazily inside that quoted
         // footnote container, so a following unquoted fence line is inside
@@ -4410,7 +4388,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 // definition lazily continues a quoted empty footnote
                 // container, the container ends at the next unquoted line and
                 // that line starts a new block.
-                at_block_start = previous_line_was_quoted_empty_footnote;
+                at_block_start = previous_line_in_lazy_quoted_footnote_chain;
                 after_reference_definition = true;
                 quote_open_depth = 0;
                 continue;
@@ -14022,6 +14000,25 @@ mod tests {
     {
         let renderer = TerminalRenderer::new();
         let markdown = "- \n  +++\n   > quote\n+++\n  - item- [ ] task\n+++\n \n+++\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_ordered_list_after_chained_quoted_footnote_reference_definitions_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [^1]:\n[x]: /a\n[x]: /a\n2) y\n  \n    ```x\n\t```x\n</pre>\n   \t```\n2) y\n\t```\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
