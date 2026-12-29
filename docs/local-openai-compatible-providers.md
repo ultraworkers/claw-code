@@ -897,6 +897,36 @@ HaryAI ids have no vendor prefix (`deepseek-flash`, `kimi-k3.1-pro`, `claude-son
 
 The account is prepaid: a request that costs more than the balance gets a `402` with code `insufficient_user_quota`. See the [HaryAI API docs](https://haryai.com/en/docs/api) for the model table and error codes.
 
+## CodingPass
+
+[CodingPass](https://codingpass.ai) is a monthly coding plan for models from Anthropic, OpenAI, Google, DeepSeek, Moonshot AI, Zhipu, MiniMax, Alibaba and others on one key. Usage is metered against the plan's allowance at each lab's official API prices. It serves OpenAI Chat Completions and Responses at `https://codingpass.ai/v1`, and the Anthropic Messages API at `https://codingpass.ai`. `GET /v1/models` needs a key and lists the models that key's plan includes, with context and output limits:
+
+```bash
+curl -fsS --max-time 30 https://codingpass.ai/v1/models \
+  -H "Authorization: Bearer ${CODINGPASS_API_KEY:?Set CODINGPASS_API_KEY first}" |
+  jq -r '.data[] | [.id, .context_length, .max_output_tokens] | @tsv'
+```
+
+For a live prompt that counts against your allowance, create a key on the [CodingPass Keys page](https://codingpass.ai/app/keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://codingpass.ai/v1" \
+OPENAI_API_KEY="${CODINGPASS_API_KEY:?Set CODINGPASS_API_KEY first}" \
+  claw --model "local/deepseek-v4.1-flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+CodingPass ids have no vendor prefix (`deepseek-v4.1-flash`, `glm-5.3-flash`, `gpt-6-luna`, `claude-sonnet-5-6`). Keep `local/` in front of every one on this route: Claw removes it before sending the request, and the id reaches CodingPass unchanged.
+
+Claude models can also use Claw's Anthropic route. Pass the key as `ANTHROPIC_AUTH_TOKEN` (sent as a bearer token), not `ANTHROPIC_API_KEY`, and leave `/v1` off the base URL:
+
+```bash
+ANTHROPIC_BASE_URL="https://codingpass.ai" \
+ANTHROPIC_AUTH_TOKEN="${CODINGPASS_API_KEY:?Set CODINGPASS_API_KEY first}" \
+  claw --model "claude-sonnet-5-6" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+There is no overage charge. When a 5-hour, weekly or monthly cap is reached, requests return `429` with the reset time in the message and a `retry-after` header; `GET /v1/quota` with the same key shows what is left. A model outside the key's plan returns `404` with the message `Model '<id>' not found in your plan`. See the [CodingPass docs](https://codingpass.ai/docs) for every error code.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
