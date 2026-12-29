@@ -736,7 +736,7 @@ See the [AIGROW setup guide](https://aigrow.gg/ai-api/guide) for keys and accoun
 
 ## Flatkey
 
-[Flatkey](https://flatkey.ai) is a prepaid gateway: one OpenAI-compatible API key for more than 100 models, including DeepSeek, GLM, Kimi, Qwen and Gemini. It serves Chat Completions at `https://router.flatkey.ai/v1`. The text models and their prices in USD per million tokens are public and need no key:
+[Flatkey](https://flatkey.ai) is a prepaid AI infrastructure platform: one API key for more than 100 image, video and text models, among them Nano Banana 3, GPT Image, Seedance, Gemini and DeepSeek. Claw uses the text models, over the OpenAI-compatible Chat Completions at `https://router.flatkey.ai/v1`. The text models and their prices in USD per million tokens are public and need no key:
 
 ```bash
 curl -fsS --max-time 30 https://flatkey.ai/api/models/price-index |
