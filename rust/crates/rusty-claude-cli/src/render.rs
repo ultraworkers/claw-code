@@ -4490,11 +4490,16 @@ fn find_stream_safe_boundary_from_with_fences(
                     || HtmlBlockKind::opens_on(rest, true).is_some()
             });
         if quote_depth > 0 {
+            let continues_deeper_quote_paragraph =
+                quote_line_continues && quote_paragraph_open && quote_depth < quote_open_depth;
             quote_paragraph_open = quote_line_continues;
             // A line with fewer quote markers can lazily continue the open
             // paragraph of a deeper nested blockquote, so keep that paragraph
-            // depth until a block at the surviving level closes it.
-            quote_open_depth = if quote_line_continues {
+            // depth until a block at the surviving level closes it. Without
+            // an open paragraph at the deeper level (for example after a
+            // quoted code block), the shallower line closes that quote level
+            // so a later deeper quote opener starts a new nested block.
+            quote_open_depth = if continues_deeper_quote_paragraph {
                 quote_open_depth.max(quote_depth)
             } else {
                 quote_depth
@@ -14019,6 +14024,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n[x]: /a\n[x]: /a\n2) y\n  \n    ```x\n\t```x\n</pre>\n   \t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_shallower_reference_definition_closes_nested_quote_before_indented_code_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> > \t```\n  > [z]: /e\n</pre>\n> > \t- x\n  > \t```\n\t- \n   \n   \n   \t---\n1. - x\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
