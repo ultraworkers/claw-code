@@ -318,6 +318,7 @@ impl TerminalRenderer {
             .0
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_stream_chunk(
         &self,
         markdown: &str,
@@ -326,8 +327,10 @@ impl TerminalRenderer {
         new_reference_definitions: &mut String,
         definition_continuation: bool,
         continue_definition_list: bool,
+        definition_list_loose: bool,
     ) -> (
         String,
+        bool,
         bool,
         bool,
         usize,
@@ -338,7 +341,7 @@ impl TerminalRenderer {
         bool,
     ) {
         let normalized = normalize_nested_fences_with_state(markdown, nested_fences);
-        let separator = if continue_definition_list {
+        let separator = if continue_definition_list && !definition_list_loose {
             "\n"
         } else {
             "\n\n"
@@ -393,6 +396,7 @@ impl TerminalRenderer {
             &mut new_definitions,
             false,
             false,
+            false,
         );
         let Some(rest) = rendered.strip_prefix(STREAM_PARAGRAPH_PROBE) else {
             return rendered;
@@ -407,6 +411,7 @@ impl TerminalRenderer {
         new_reference_definitions: &mut String,
     ) -> (
         String,
+        bool,
         bool,
         bool,
         usize,
@@ -469,6 +474,8 @@ impl TerminalRenderer {
         let mut last_block_was_definition_list = false;
         let mut last_block_was_paragraph_text = false;
         let mut definition_continuation_newlines = 0usize;
+        let mut definition_list_loose_stack = Vec::new();
+        let mut last_definition_list_loose = false;
         let mut saw_events = false;
         while let Some(event) = events.next() {
             saw_events = true;
@@ -556,6 +563,20 @@ impl TerminalRenderer {
                     .take_while(|&character| character == '\n')
                     .count();
             }
+            match &event {
+                Event::Start(Tag::DefinitionList) => definition_list_loose_stack.push(false),
+                Event::Start(Tag::Paragraph) => {
+                    definition_list_loose_stack.fill(true);
+                }
+                Event::End(TagEnd::DefinitionList) => {
+                    if let Some(loose) = definition_list_loose_stack.pop() {
+                        if definition_list_loose_stack.is_empty() {
+                            last_definition_list_loose = loose;
+                        }
+                    }
+                }
+                _ => {}
+            }
             self.render_event(
                 event,
                 &mut state,
@@ -578,6 +599,7 @@ impl TerminalRenderer {
             output[..trimmed_len].to_string(),
             last_block_was_paragraph,
             last_block_was_definition_list,
+            last_definition_list_loose,
             definition_continuation_newlines,
             saw_events,
             trailing_whitespace,
@@ -1223,6 +1245,9 @@ pub struct MarkdownStreamState {
     // definition marker continues that list even after a code block or other
     // nested block ended the previous chunk.
     last_block_was_definition_list: bool,
+    // The last definition list wrapped its definitions in paragraphs (loose),
+    // so continuation definitions keep that paragraph spacing.
+    last_definition_list_loose: bool,
     // Newlines that ended the last definition item before the stream wrapper
     // closed the definition list. The next definition item reuses this
     // spacing instead of a full block separator.
@@ -1590,12 +1615,14 @@ impl MarkdownStreamState {
 
         let definition_continuation = self.starts_definition_continuation(&ready);
         let continue_definition_list = self.last_block_was_definition_list;
+        let definition_list_loose = self.last_definition_list_loose;
         let mut new_definitions = String::new();
         let mut nested_fences = self.nested_fences.clone();
         let (
             mut rendered,
             ends_with_paragraph,
             ends_with_definition_list,
+            ends_with_definition_list_loose,
             continuation_newlines,
             saw_events,
             trailing_whitespace,
@@ -1609,6 +1636,7 @@ impl MarkdownStreamState {
             &mut new_definitions,
             definition_continuation,
             continue_definition_list,
+            definition_list_loose,
         );
         if forced_release {
             if release_all_labels {
@@ -1658,6 +1686,8 @@ impl MarkdownStreamState {
             if saw_events {
                 self.last_block_was_paragraph = ends_with_paragraph;
                 self.last_block_was_definition_list = ends_with_definition_list;
+                self.last_definition_list_loose =
+                    ends_with_definition_list && ends_with_definition_list_loose;
                 self.definition_continuation_newlines = if ends_with_definition_list {
                     continuation_newlines
                 } else {
@@ -1698,6 +1728,8 @@ impl MarkdownStreamState {
         self.needs_separator = !rendered.ends_with('\n');
         self.last_block_was_paragraph = ends_with_paragraph;
         self.last_block_was_definition_list = ends_with_definition_list;
+        self.last_definition_list_loose =
+            ends_with_definition_list && ends_with_definition_list_loose;
         self.definition_continuation_newlines = if ends_with_definition_list {
             continuation_newlines
         } else {
@@ -1736,11 +1768,13 @@ impl MarkdownStreamState {
             }
             let definition_continuation = self.starts_definition_continuation(&pending);
             let continue_definition_list = self.last_block_was_definition_list;
+            let definition_list_loose = self.last_definition_list_loose;
             let mut new_definitions = String::new();
             let (
                 mut rendered,
                 ends_with_paragraph,
                 ends_with_definition_list,
+                ends_with_definition_list_loose,
                 continuation_newlines,
                 saw_events,
                 _,
@@ -1754,6 +1788,7 @@ impl MarkdownStreamState {
                 &mut new_definitions,
                 definition_continuation,
                 continue_definition_list,
+                definition_list_loose,
             );
             self.paragraph_open_at_end = ends_with_paragraph_text && !ends_with_blank;
             self.reference_definitions.push_str(&new_definitions);
@@ -1784,6 +1819,8 @@ impl MarkdownStreamState {
             if saw_events || !rendered.is_empty() {
                 self.last_block_was_paragraph = ends_with_paragraph;
                 self.last_block_was_definition_list = ends_with_definition_list;
+                self.last_definition_list_loose =
+                    ends_with_definition_list && ends_with_definition_list_loose;
                 self.definition_continuation_newlines = if ends_with_definition_list {
                     continuation_newlines
                 } else {
@@ -13922,6 +13959,24 @@ mod tests {
             expected,
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_loose_definition_list_continuation_after_code_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n   1. item\n\n  : more\n\n : last\n    ```\n  : more\n  : last\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
