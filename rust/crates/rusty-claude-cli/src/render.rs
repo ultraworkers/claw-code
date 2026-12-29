@@ -5059,6 +5059,8 @@ fn is_empty_footnote_definition(line: &str) -> bool {
     let Some(content) = footnote_definition_content(line) else {
         return false;
     };
+    let (_, content) = strip_blockquote_markers(content, usize::MAX);
+    let content = content.trim_start();
     is_markdown_blank(content) || is_empty_footnote_definition(content)
 }
 
@@ -14044,6 +14046,30 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "> > \t```\n  > [z]: /e\n</pre>\n> > \t- x\n  > \t```\n\t- \n   \n   \n   \t---\n1. - x\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_chained_quoted_empty_footnote_fence_holds_trailing_fence_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n> [^1]:> [^1]:\n```\n    ~~~\ncode\n```\n\nAfter";
+        let expected = "a\ndef\n\n\u{2502} \u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2502} \u{2570}\u{2500}\n\n\u{256d}\u{2500} text\n~~~\n\u{2570}\u{2500}\n\ncode\n\n\u{256d}\u{2500} code\n\nAfter\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
