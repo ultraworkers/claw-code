@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.362] - 2026-12-29
+
+### Fixed
+
+- Streamed Markdown holds an indented HTML-nested fence opener across intervening paragraphs, matching one-shot rendering (#4216)
+- Streamed Markdown keeps a quoted setext paragraph after a hidden definition chain, matching one-shot rendering (#4218)
+- Streamed Markdown keeps a quoted footnote's indented code across blank lines, matching one-shot rendering (#4219)
+- Streamed Markdown ends an empty list item before tracking the top-level fence, matching one-shot rendering (#4220)
+
 ## [0.1.361] - 2026-12-29
 
 ### Fixed
