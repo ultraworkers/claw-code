@@ -4827,7 +4827,9 @@ fn blockquote_line_continues_paragraph_at_with_base(
     }
     if is_atx_heading(content)
         || is_thematic_break(content)
-        || (paragraph_open && is_setext_underline(content))
+        // A setext underline cannot be a lazy continuation line in a list
+        // item, so a dedented quoted underline stays paragraph text.
+        || (paragraph_open && is_setext_underline(content) && indent >= base_indent)
         || parse_fence_opener(content).is_some()
         || HtmlBlockKind::opens_on(content, true).is_some()
     {
@@ -14070,6 +14072,25 @@ mod tests {
             expected,
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_lazy_setext_then_definition_and_ordered_list_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> - item\n> ===\n    more\n  : def\n2. b\n  : def\n\n10. a\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
