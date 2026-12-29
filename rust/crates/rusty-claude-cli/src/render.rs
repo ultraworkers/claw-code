@@ -3574,8 +3574,12 @@ fn find_stream_safe_boundary_from_with_fences(
                 )
                 .max()
                 .unwrap_or(0);
+            // A delimiter closing a pending metadata block ends any
+            // container opened inside it, so it cannot lazily continue the
+            // item's paragraph even if quoted content left a paragraph open.
             let lazy_continuation = deferred_boundary.is_none()
                 && !preceded_by_blank
+                && !closes_pending_metadata_opener
                 && (paragraph_term_indent.is_some()
                     || quote_paragraph_open
                     || was_after_reference_definition)
@@ -13999,6 +14003,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n[x]: /a\n</pre>\n2) y\n  \n    ```x\n\t```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_block_closer_reopen_after_quoted_list_content_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- \n  +++\n   > quote\n+++\n  - item- [ ] task\n+++\n \n+++\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
