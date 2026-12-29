@@ -2478,6 +2478,11 @@ fn find_stream_safe_boundary_from_with_fences(
     // marker on such a line ends the blockquote instead, even when an ordered
     // list starting above 1 could not interrupt a top-level paragraph.
     let mut quote_paragraph_open = false;
+    // The open quote paragraph state came only from hidden reference
+    // definition lines (including unquoted lazy continuations). A following
+    // quoted setext underline is paragraph text rather than an underline of
+    // that hidden definition.
+    let mut quote_paragraph_is_reference_definition = false;
     // Content indent of the paragraph that can become a definition-list term.
     // Blank lines keep the tentative term; another block clears it.
     let mut paragraph_term_indent: Option<usize> = initial_term_indent;
@@ -4324,7 +4329,8 @@ fn find_stream_safe_boundary_from_with_fences(
             });
         let quote_reference_definition_setext = quote_paragraph_open
             && quote_depth <= quote_open_depth
-            && previous_line_quoted_reference_definition
+            && (quote_paragraph_is_reference_definition
+                || previous_line_quoted_reference_definition)
             && is_setext_underline(quote_content)
             && !is_thematic_break(quote_content);
         // Fewer quote markers than the paragraph's quote depth lazily
@@ -4489,10 +4495,18 @@ fn find_stream_safe_boundary_from_with_fences(
                     || parse_fence_opener(rest).is_some()
                     || HtmlBlockKind::opens_on(rest, true).is_some()
             });
+        let line_is_quoted_reference_definition = quote_depth > 0
+            && !in_quote_block
+            && reference_definition_line_end_at(quote_rest, quote_column).is_some();
+        let line_continues_hidden_reference_definition = quote_lazy_continuation
+            && (reference_definition_line_end_at(line_without_newline, 0).is_some()
+                || following_reference_definition_line_end(line).is_some());
         if quote_depth > 0 {
             let continues_deeper_quote_paragraph =
                 quote_line_continues && quote_paragraph_open && quote_depth < quote_open_depth;
             quote_paragraph_open = quote_line_continues;
+            quote_paragraph_is_reference_definition =
+                quote_line_continues && line_is_quoted_reference_definition;
             // A line with fewer quote markers can lazily continue the open
             // paragraph of a deeper nested blockquote, so keep that paragraph
             // depth until a block at the surviving level closes it. Without
@@ -4507,8 +4521,13 @@ fn find_stream_safe_boundary_from_with_fences(
         } else if at_block_start || is_footnote_definition(line_without_newline) {
             quote_paragraph_open = false;
             quote_open_depth = 0;
+            quote_paragraph_is_reference_definition = false;
         } else if !quote_paragraph_open {
             quote_open_depth = 0;
+            quote_paragraph_is_reference_definition = false;
+        } else if quote_lazy_continuation {
+            quote_paragraph_is_reference_definition = quote_paragraph_is_reference_definition
+                && line_continues_hidden_reference_definition;
         }
     }
 
@@ -14090,6 +14109,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> - item\n> ===\n    more\n  : def\n2. b\n  : def\n\n10. a\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_reference_definition_chain_setext_underline_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n    [z]: /g\n> ===\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---          ~~~\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
