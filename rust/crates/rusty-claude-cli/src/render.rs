@@ -4395,7 +4395,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 // starts an indented code block inside the nested quote
                 // instead of lazily continuing that paragraph.
                 quote_paragraph_open && quote_depth <= quote_open_depth,
-                quote_fence_base_indent,
+                quote_content_base_indent,
             ) || quote_reference_definition_setext
                 || quote_nested_lazy_setext);
         if (at_block_start || was_after_reference_definition)
@@ -14236,6 +14236,26 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> quote\n> [^1]:  > ```\n    cont\n\n  \n    more\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_setext_underline_before_indented_code_and_html_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "> foo\n  > -   \n\t1) x\n  > \tz\n</pre>\n   ```---\n ```  \n     - <div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
