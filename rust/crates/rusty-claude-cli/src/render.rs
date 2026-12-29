@@ -1871,7 +1871,7 @@ struct NestedFenceFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct NestedFenceState {
     stack: Vec<NestedFenceFrame>,
-    list_stack: Vec<(usize, usize)>,
+    list_stack: Vec<(usize, usize, bool)>,
     definition_content_indent: Option<usize>,
     deferred: bool,
 }
@@ -2024,35 +2024,53 @@ impl NestedFenceState {
             }
 
             let list_item = list_item_content(trimmed);
-            if let Some((marker_indent, content_indent, _)) = list_item {
+            if let Some((marker_indent, content_indent, content)) = list_item {
                 while self
                     .list_stack
                     .last()
-                    .is_some_and(|&(_, content_indent)| content_indent > marker_indent)
+                    .is_some_and(|&(_, content_indent, _)| content_indent > marker_indent)
                 {
                     self.list_stack.pop();
                 }
+                let has_content = !content.trim().is_empty();
                 if let Some(top) = self
                     .list_stack
                     .last_mut()
-                    .filter(|(marker, _)| *marker == marker_indent)
+                    .filter(|(marker, _, _)| *marker == marker_indent)
                 {
                     top.1 = content_indent;
+                    top.2 = has_content;
                 } else {
-                    self.list_stack.push((marker_indent, content_indent));
+                    self.list_stack
+                        .push((marker_indent, content_indent, has_content));
                 }
                 self.deferred = false;
             } else if !self.list_stack.is_empty() {
                 let indent = leading_whitespace(trimmed, 0).1;
-                let lazy_continuation =
-                    !self.deferred && !starts_non_definition_block_after_paragraph(trimmed);
-                if !lazy_continuation {
+                let lazy_continuation = !self.deferred
+                    && !starts_non_definition_block_after_paragraph(trimmed)
+                    && self
+                        .list_stack
+                        .last()
+                        .is_some_and(|&(_, content_indent, has_content)| {
+                            has_content || indent >= content_indent
+                        });
+                if lazy_continuation {
+                    if let Some(top) = self.list_stack.last_mut() {
+                        top.2 = true;
+                    }
+                } else {
                     while self
                         .list_stack
                         .last()
-                        .is_some_and(|&(_, content)| content > indent)
+                        .is_some_and(|&(_, content, _)| content > indent)
                     {
                         self.list_stack.pop();
+                    }
+                    for (_, content_indent, has_content) in &mut self.list_stack {
+                        if *content_indent <= indent {
+                            *has_content = true;
+                        }
                     }
                     self.deferred = false;
                 }
@@ -2081,7 +2099,7 @@ impl NestedFenceState {
                 let base_indent = self
                     .list_stack
                     .last()
-                    .map(|&(_, content)| content)
+                    .map(|&(_, content, _)| content)
                     .into_iter()
                     .chain(self.definition_content_indent)
                     .max()
@@ -14170,6 +14188,23 @@ mod tests {
     fn streamed_three_html_block_paragraphs_before_nested_fences_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\n\ntext\n\ntext\n```\n```\n~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+    #[test]
+    fn streamed_empty_ordered_item_keeps_top_level_fence_open_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1.\nterm\n   ```\n|\n\t```\n   ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
