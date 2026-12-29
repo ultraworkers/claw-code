@@ -2582,8 +2582,8 @@ fn find_stream_safe_boundary_from_with_fences(
             let mut cursor = index;
             let mut found = false;
             while cursor > 0 {
-                let line = lines[cursor - 1];
-                let line = line.strip_suffix('\n').unwrap_or(line);
+                let raw_line = lines[cursor - 1];
+                let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
                 let line = line.trim_end_matches('\r');
                 let (quote_depth, rest, _) =
                     strip_blockquote_markers_with_column_and_open_depth_and_container(
@@ -2597,6 +2597,10 @@ fn find_stream_safe_boundary_from_with_fences(
                     break;
                 }
                 if quote_depth == 0 && is_empty_footnote_definition(line) {
+                    cursor -= 1;
+                    continue;
+                }
+                if quote_depth == 0 && reference_definition_line_end(raw_line).is_some() {
                     cursor -= 1;
                     continue;
                 }
@@ -13976,6 +13980,25 @@ mod tests {
     fn streamed_loose_definition_list_continuation_after_code_block_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "text\n   1. item\n\n  : more\n\n : last\n    ```\n  : more\n  : last\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_continuation_after_quoted_footnote_reference_definition_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [^1]:\n[x]: /a\n</pre>\n2) y\n  \n    ```x\n\t```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
