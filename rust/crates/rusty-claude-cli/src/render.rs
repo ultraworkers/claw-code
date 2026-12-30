@@ -1949,6 +1949,10 @@ impl NestedFenceState {
         // markers that cannot interrupt a paragraph (for example an empty
         // ordered item) do not corrupt the container indent used for fences.
         let mut paragraph_open = false;
+        // Content indent of a paragraph that can become a definition-list
+        // term, mirroring the boundary scanner so a `: definition` line
+        // without a preceding term is not treated as a definition item.
+        let mut paragraph_term_indent: Option<usize> = None;
 
         for (i, line) in lines.iter().enumerate() {
             let trimmed = fence_line_without_ending(line);
@@ -2000,6 +2004,7 @@ impl NestedFenceState {
                     self.open_stack_from_container_continuation();
                 open_fence_indented_after_line[i] = self.open_stack_indented();
                 paragraph_open = false;
+                paragraph_term_indent = None;
                 continue;
             }
 
@@ -2013,10 +2018,16 @@ impl NestedFenceState {
                     self.open_stack_from_container_continuation();
                 open_fence_indented_after_line[i] = self.open_stack_indented();
                 paragraph_open = false;
+                paragraph_term_indent = None;
                 continue;
             }
 
-            let definition_item = definition_item_content(trimmed);
+            let definition_item =
+                definition_item_content(trimmed).filter(|(marker_indent, _, _)| {
+                    self.definition_content_indent.is_some()
+                        || paragraph_term_indent
+                            .is_some_and(|term_indent| *marker_indent >= term_indent)
+                });
             if let Some((_, content_indent, _)) = definition_item {
                 self.definition_content_indent = Some(content_indent);
                 self.deferred = false;
@@ -2148,6 +2159,21 @@ impl NestedFenceState {
             paragraph_open = !is_markdown_blank(trimmed)
                 && !is_reference_definition
                 && !starts_non_definition_block_after_paragraph(trimmed);
+            paragraph_term_indent = if let Some((_, content_indent, content)) = definition_item {
+                (!content.trim().is_empty()).then_some(content_indent)
+            } else if let Some((_, content_indent, content)) = list_item {
+                list_item_paragraph_term_indent(content, content_indent)
+            } else if paragraph_open && !is_setext_underline_at(trimmed, definition_base_indent) {
+                let content_indent = self
+                    .list_stack
+                    .last()
+                    .map(|&(_, content_indent, _)| content_indent)
+                    .unwrap_or(0);
+                (leading_whitespace(trimmed, 0).1 < content_indent.saturating_add(4))
+                    .then_some(content_indent)
+            } else {
+                None
+            };
         }
 
         for frame in &mut self.stack {
@@ -14424,6 +14450,25 @@ mod tests {
     fn streamed_quoted_fence_then_indented_code_then_metadata_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "|---|---|      code\n: \n  > ```\n      - <div>\n  ---\n>   key: value\n  \n---\nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_colon_line_after_empty_ordered_item_keeps_top_level_fence_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1.\n: def\n   ```\n|\n\t```\n   ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
