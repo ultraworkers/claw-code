@@ -3600,6 +3600,7 @@ fn find_stream_safe_boundary_from_with_fences(
             let surviving_container_indent = surviving_list_indent.max(surviving_definition_indent);
             *marker_indent < surviving_container_indent.saturating_add(4)
                 && !is_thematic_break_at(line_without_newline, surviving_container_indent)
+                && !is_table_delimiter_after_header_line(&lines, index, line_without_newline)
                 && !indented
                 && (at_block_start
                     || inline_footnote_list_item
@@ -4934,6 +4935,33 @@ fn table_delimiter_cell_count(line: &str) -> Option<usize> {
 /// Returns whether `line` is a GFM table delimiter row.
 fn is_table_delimiter_line(line: &str) -> bool {
     table_delimiter_cell_count(line).is_some()
+}
+
+/// Returns whether `line` is a table delimiter row for the previous line's
+/// table header, which takes precedence over parsing this line as a list item
+/// (for example `   - |---|` after `| a | b |`).
+fn is_table_delimiter_after_header_line(lines: &[&str], index: usize, line: &str) -> bool {
+    let Some(cells) = table_delimiter_cell_count(line) else {
+        return false;
+    };
+    let Some(previous) = index
+        .checked_sub(1)
+        .and_then(|previous| lines.get(previous))
+        .and_then(|line| line.strip_suffix('\n'))
+        .map(|line| line.trim_end_matches('\r'))
+    else {
+        return false;
+    };
+    let (previous_depth, previous_rest) = strip_blockquote_markers(previous, usize::MAX);
+    previous_depth == 0
+        && (table_header_cell_count(previous_rest) == Some(cells)
+            || list_item_content(previous_rest).is_some_and(|(_, _, content)| {
+                let mut content = content;
+                while let Some((_, _, nested)) = list_item_content(content) {
+                    content = nested;
+                }
+                table_header_cell_count(content) == Some(cells)
+            }))
 }
 
 /// Returns the cell count when `line` can be a GFM table header row.
@@ -14694,6 +14722,25 @@ mod tests {
     fn streamed_nested_list_after_quoted_empty_footnote_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n| a |\t|\n   \n   - \n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_table_and_indented_backtick_info_line_keeps_ordered_item_outside_text_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "| a\\|b | c |\n   - |---|\n\t---\n| a\\|b | c |\n\t - > x\n      ```xa\tb\n\t1. - <div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
