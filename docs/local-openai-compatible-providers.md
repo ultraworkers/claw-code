@@ -949,6 +949,18 @@ OakLM ids have no vendor prefix (`deepseek-flash-4.1-cyber`, `glm-5.3`). Keep `l
 
 Claw asks for up to 64,000 output tokens by default. OakLM accepts that and ends the reply at the model's own limit, which is 16,384 tokens for `deepseek-flash-4.1-cyber`. The models read text only. A request without enough credit gets a `402`. See the [OakLM quickstart](https://oaklm.com/docs) for the limits of each model.
 
+## Nodecode
+
+For [Cyber v1](https://nodecode.ai/cyber), set `NODECODE_API_KEY` from the [keys page](https://nodecode.ai/account/keys). This example makes one billable prompt without changing the OpenAI settings for later commands:
+
+```bash
+OPENAI_BASE_URL="https://api.nodecode.ai/v1" \
+OPENAI_API_KEY="${NODECODE_API_KEY:?Set NODECODE_API_KEY first}" \
+  claw --model "local/nodecode-cyber-v1" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+Keep `local/` in the Claw command. It selects Chat Completions even with Anthropic credentials set. Claw removes the prefix and sends `nodecode-cyber-v1` to [Nodecode](https://nodecode.ai/docs/cyber).
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
