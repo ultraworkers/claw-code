@@ -4478,7 +4478,10 @@ fn find_stream_safe_boundary_from_with_fences(
                                 content = nested;
                             }
                             table_header_cell_count(content) == Some(cells)
-                        })
+                        }) || container_continuation_table_header_cell_count(
+                            previous_rest,
+                            container_indent,
+                        ) == Some(cells)
                     })
             });
             if previous_is_header && list_stack.is_empty() && definition_stack.is_empty() {
@@ -4923,6 +4926,22 @@ fn table_header_cell_count(line: &str) -> Option<usize> {
         return None;
     }
     Some(count_table_header_cells(rest))
+}
+
+/// Returns the cell count when `line` is a table header continuation line
+/// indented at an open list or definition container.
+fn container_continuation_table_header_cell_count(
+    line: &str,
+    container_indent: usize,
+) -> Option<usize> {
+    if container_indent == 0 {
+        return None;
+    }
+    let (indent_bytes, indent) = leading_whitespace(line, 0);
+    if indent < container_indent || indent - container_indent > 3 {
+        return None;
+    }
+    table_header_cell_count(&line[indent_bytes..])
 }
 
 /// Counts header cells on a table header row that lazily continues an open
@@ -14543,6 +14562,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "1.\n: def\n   ```\n|\n\t```\n   ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_container_table_ends_list_before_fence_like_paragraph_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            " 1. - [x]: /a\n\t\t- - ---\n\t    |---|\n\t    |---|\nx\n\t ```x|---|\n text\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
