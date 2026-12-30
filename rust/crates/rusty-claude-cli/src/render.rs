@@ -1581,6 +1581,40 @@ impl MarkdownStreamState {
         })
     }
 
+    /// Returns whether `markdown` uses a deferred reference label again. A
+    /// repeated reference may still be resolved by a definition later in the
+    /// stream, so releasing the earlier use now would leave the two uses out
+    /// of sync with one-shot rendering.
+    fn contains_deferred_reference(&self, markdown: &str) -> bool {
+        if self.deferred_labels.is_empty() {
+            return false;
+        }
+        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+        let labels = Rc::new(RefCell::new(Vec::new()));
+        let callback_labels = Rc::clone(&labels);
+        let parser = Parser::new_with_broken_link_callback(
+            markdown,
+            options,
+            Some(move |link: BrokenLink<'_>| {
+                if matches!(
+                    link.link_type,
+                    LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                ) {
+                    callback_labels
+                        .borrow_mut()
+                        .push(link.reference.into_string());
+                }
+                None
+            }),
+        );
+        for _ in parser {}
+        let found = labels
+            .borrow()
+            .iter()
+            .any(|label| self.deferred_definition_label_matches(label));
+        found
+    }
+
     #[must_use]
     pub fn push(&mut self, renderer: &TerminalRenderer, delta: &str) -> Option<String> {
         self.pending.push_str(delta);
@@ -1625,6 +1659,7 @@ impl MarkdownStreamState {
                         && !is_only_blank_thematic_break_fence_quote_or_list_blocks(
                             &self.pending[boundary..],
                         )
+                        && !self.contains_deferred_reference(&self.pending[boundary..])
                         // An unfinished trailing block (for example a
                         // paragraph or list item that has not been closed by
                         // a blank line) may still receive a blank line and a
@@ -14857,6 +14892,24 @@ mod tests {
     fn streamed_metadata_block_hidden_footnote_reference_definition_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "---\n- item\n---\n[^1]:[x]: /a\n  \n1. \n\nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_repeated_forward_reference_before_quoted_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "See [docs][ref].\n\npara\n\nSee [docs][ref].\npara\n  > [ref]: /url\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
