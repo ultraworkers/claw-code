@@ -5130,8 +5130,11 @@ fn blockquote_line_continues_paragraph_at_with_base(
         return false;
     }
     // An empty list item cannot interrupt an open paragraph, so its marker
-    // line (for example `> 1) `) stays part of the paragraph text.
+    // line (for example `> 1) `) stays part of the paragraph text. A marker
+    // dedented below the open item's content indent closes that item instead
+    // of continuing its paragraph.
     if paragraph_open
+        && indent >= base_indent
         && list_item_content(content).is_some_and(|(_, _, item)| item.trim().is_empty())
     {
         return true;
@@ -14788,6 +14791,26 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "|---|---|\n      code\n: \n     - <div>\n      code\n  ---\n    key: value\n  \n---\n      \nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_empty_list_item_before_html_block_keeps_fence_like_lines_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "  > -   \n> \t1) x\n     > \tz\n  > -   \n </pre>\n   ```---\n ```  \n      - <div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
