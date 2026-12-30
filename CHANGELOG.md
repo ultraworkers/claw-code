@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.369] - 2026-12-30
+
+### Fixed
+
+- Streamed Markdown keeps a definition container across a lazy quoted footnote fence, matching one-shot rendering (#4248)
+- Streamed Markdown stops a dedented quoted empty list marker from continuing an open paragraph, matching one-shot rendering (#4247)
+
 ## [0.1.368] - 2026-12-30
 
 ### Fixed
