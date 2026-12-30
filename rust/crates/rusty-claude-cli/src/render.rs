@@ -4529,7 +4529,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 quote_content_base_indent,
             ) || quote_reference_definition_setext
                 || quote_nested_lazy_setext);
-        if (at_block_start || was_after_reference_definition)
+        if (at_block_start || was_after_reference_definition || after_empty_definition_marker)
             && quote_depth == 0
             && !in_quote_block
             && !in_quote_table
@@ -14543,6 +14543,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "1.\n: def\n   ```\n|\n\t```\n   ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_reference_definition_after_empty_definition_before_metadata_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "|---|---|\n: \n  [z]: /c\n  ---\n  key: value\n  \n---\nAfter\n\tcode\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
