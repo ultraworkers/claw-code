@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.363] - 2026-12-30
+
+### Fixed
+
+- Streamed Markdown keeps a lazily quoted footnote paragraph open across a list boundary, matching one-shot rendering (#4222)
+
 ## [0.1.362] - 2026-12-29
 
 ### Fixed
