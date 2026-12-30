@@ -9,6 +9,9 @@
   <a href="https://github.com/Yeachan-Heo/gajae-code">
     <img src="https://img.shields.io/badge/Gajae--Code-red--claw%20agent%20harness-B22222?style=for-the-badge&logo=github&logoColor=white" alt="Gajae-Code banner" />
   </a>
+  <a href="https://github.com/Yeachan-Heo/gajae-way">
+    <img src="https://img.shields.io/badge/gajae--way-agent%20to%20employee-EE4D37?style=for-the-badge&logo=github&logoColor=white" alt="gajae-way banner" />
+  </a>
 </p>
 
 <p align="center">
@@ -18,10 +21,13 @@
 
 <p align="center">
   <a href="https://github.com/code-yeongyu/lazycodex">
-    <img src="https://opengraph.githubassets.com/lazycodex-card/code-yeongyu/lazycodex" alt="LazyCodex GitHub card" width="280" />
+    <img src="https://opengraph.githubassets.com/lazycodex-card/code-yeongyu/lazycodex" alt="LazyCodex GitHub card" width="260" />
   </a>
   <a href="https://github.com/Yeachan-Heo/gajae-code">
-    <img src="https://opengraph.githubassets.com/gajae-code-card/Yeachan-Heo/gajae-code" alt="Gajae-Code GitHub card" width="280" />
+    <img src="https://opengraph.githubassets.com/gajae-code-card/Yeachan-Heo/gajae-code" alt="Gajae-Code GitHub card" width="260" />
+  </a>
+  <a href="https://github.com/Yeachan-Heo/gajae-way">
+    <img src="https://opengraph.githubassets.com/gajae-way-card/Yeachan-Heo/gajae-way" alt="gajae-way GitHub card" width="260" />
   </a>
 </p>
 
@@ -31,6 +37,8 @@
   <a href="https://github.com/code-yeongyu/lazycodex"><b>github.com/code-yeongyu/lazycodex</b></a>
   <br/>
   <a href="https://github.com/Yeachan-Heo/gajae-code"><b>github.com/Yeachan-Heo/gajae-code</b></a>
+  <br/>
+  <a href="https://github.com/Yeachan-Heo/gajae-way"><b>github.com/Yeachan-Heo/gajae-way</b></a>
 </p>
 
 <p align="center">
@@ -39,6 +47,9 @@
   </a>
   <a href="https://github.com/Yeachan-Heo/gajae-code">
     <img src="https://img.shields.io/badge/Open-Gajae--Code-B22222?style=flat-square&logo=github&logoColor=white" alt="Open Gajae-Code on GitHub" />
+  </a>
+  <a href="https://github.com/Yeachan-Heo/gajae-way">
+    <img src="https://img.shields.io/badge/Open-gajae--way-EE4D37?style=flat-square&logo=github&logoColor=white" alt="Open gajae-way on GitHub" />
   </a>
 </p>
 
@@ -49,6 +60,9 @@
   <a href="https://discord.gg/4Rt79F7dF">
     <img src="https://img.shields.io/badge/Discord-join%20the%20crab%20tank-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the crab tank on Discord" />
   </a>
+  <a href="https://x.com/layofflabs">
+    <img src="https://img.shields.io/badge/Follow-@layofflabs-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @layofflabs on X" />
+  </a>
 </p>
 
 <p align="center">
@@ -56,6 +70,9 @@
   <a href="https://discord.gg/GtjhvgjnV"><b>ultraworkers discord</b></a>
   ·
   <a href="https://discord.gg/4Rt79F7dF"><b>gajae-code discord</b></a>
+  <br/>
+  在 X 上关注：
+  <a href="https://x.com/layofflabs"><b>@layofflabs</b></a>
 </p>
 
 > [!IMPORTANT]
@@ -64,7 +81,7 @@
 >
 > 正如项目理念中所描述的，这并不旨在像普通产品代码库那样由人工操作。它是一个**由智能体管理的展品 (agent-managed exhibit)**：当螃蟹保持水箱运转时，工具会规划、执行、验证、标记并保存该工件。
 >
-> 如果你想要实际运行工作任务，请从 **[LazyCodex](https://github.com/code-yeongyu/lazycodex)** 或 **[Gajae-Code](https://github.com/Yeachan-Heo/gajae-code)** 开始。如果你想研究 Claw Code 时刻这个奇怪的小化石，请继续往下看。
+> 如果你想要实际运行工作任务，请从 **[LazyCodex](https://github.com/code-yeongyu/lazycodex)** 或 **[Gajae-Code](https://github.com/Yeachan-Heo/gajae-code)** 开始。如果你想让编程智能体进驻团队的 Slack、Discord 或 Telegram，请使用 **[gajae-way](https://github.com/Yeachan-Heo/gajae-way)**。如果你想研究 Claw Code 时刻这个奇怪的小化石，请继续往下看。
 >
 > 有关这一理念背后更详细的公开解释，请参阅[这里](https://x.com/realsigridjin/status/2039472968624185713)。
 
@@ -298,6 +315,8 @@ Claw Code 是在开源环境下与更广泛的 UltraWorkers 工具链一起构�
 - [oh-my-claudecode](https://github.com/Yeachan-Heo/oh-my-claudecode)
 - [oh-my-codex](https://github.com/Yeachan-Heo/oh-my-codex)
 - [gajae-code](https://github.com/Yeachan-Heo/gajae-code)
+- [gajae-way](https://github.com/Yeachan-Heo/gajae-way) — 让 CLI 编程智能体进驻 Slack、Discord 或 Telegram
+- [Layoff Labs](https://layofflabs.com) — gajae-code 与 gajae-way 背后的实验室，X 账号 [@layofflabs](https://x.com/layofflabs)
 - [UltraWorkers Discord](https://discord.gg/5TUQKqFWd)
 
 ## 所有权 / 附属声明
