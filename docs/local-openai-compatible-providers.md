@@ -956,10 +956,10 @@ For [Cyber v1](https://nodecode.ai/cyber), set `NODECODE_API_KEY` from the [keys
 ```bash
 OPENAI_BASE_URL="https://api.nodecode.ai/v1" \
 OPENAI_API_KEY="${NODECODE_API_KEY:?Set NODECODE_API_KEY first}" \
-  claw --model "openai/nodecode-cyber-v1" prompt "Reply exactly HELLO_WORLD_123"
+  claw --model "local/nodecode-cyber-v1" prompt "Reply exactly HELLO_WORLD_123"
 ```
 
-Keep `openai/` in the Claw command. It selects Chat Completions even with Anthropic credentials set. Claw strips the prefix and sends `nodecode-cyber-v1` to [Nodecode](https://nodecode.ai/docs/cyber).
+Keep `local/` in the Claw command. It selects Chat Completions even with Anthropic credentials set. Claw removes the prefix and sends `nodecode-cyber-v1` to [Nodecode](https://nodecode.ai/docs/cyber).
 
 ## Local skills install from disk
 
