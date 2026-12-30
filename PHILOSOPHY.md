@@ -24,6 +24,8 @@ A person can type a sentence from a phone, walk away, sleep, or do something els
 
 That is the philosophy: **humans set direction; claws perform the labor.**
 
+[gajae-way](https://github.com/Yeachan-Heo/gajae-way) turns that interface into a standalone tool: it puts a CLI coding agent in Slack, Discord, or Telegram and runs the coding work in the background.
+
 ## The Three-Part System
 
 ### 1. OmX (`oh-my-codex`)

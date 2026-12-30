@@ -10,6 +10,7 @@ Use the lightest support path that fits the request:
   public issue.
 - **Community discussion:** use the UltraWorkers Discord linked from
   [README.md](./README.md).
+- **News:** follow [@layofflabs](https://x.com/layofflabs) on X.
 
 When asking for help, include:
 

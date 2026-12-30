@@ -341,6 +341,12 @@ impl TerminalRenderer {
         bool,
     ) {
         let normalized = normalize_nested_fences_with_state(markdown, nested_fences);
+        let normalized =
+            if continue_definition_list && definition_list_loose && !definition_continuation {
+                separate_loose_definition_list_title(&normalized)
+            } else {
+                normalized
+            };
         let separator = if continue_definition_list && !definition_list_loose {
             "\n"
         } else {
@@ -4532,7 +4538,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 quote_content_base_indent,
             ) || quote_reference_definition_setext
                 || quote_nested_lazy_setext);
-        if (at_block_start || was_after_reference_definition)
+        if (at_block_start || was_after_reference_definition || after_empty_definition_marker)
             && quote_depth == 0
             && !in_quote_block
             && !in_quote_table
@@ -5494,6 +5500,37 @@ fn definition_item_content(line: &str) -> Option<(usize, usize, &str)> {
 fn definition_item_content_indent(line: &str) -> Option<(usize, usize)> {
     definition_item_content(line)
         .map(|(marker_indent, content_indent, _)| (marker_indent, content_indent))
+}
+
+/// Inserts a blank line between a continuation definition list's title and its
+/// first definition marker so a chunk re-parsed without the list's earlier
+/// blank line stays loose.
+fn separate_loose_definition_list_title(markdown: &str) -> String {
+    let mut offset = 0usize;
+    let mut saw_title = false;
+    for line in markdown.split_inclusive('\n') {
+        let bare = line.strip_suffix('\n').unwrap_or(line);
+        let bare = bare.strip_suffix('\r').unwrap_or(bare);
+        if is_markdown_blank(bare) {
+            return markdown.to_string();
+        }
+        if definition_item_content_indent(bare).is_some() {
+            if !saw_title {
+                return markdown.to_string();
+            }
+            let mut separated = String::with_capacity(markdown.len() + 1);
+            separated.push_str(&markdown[..offset]);
+            separated.push('\n');
+            separated.push_str(&markdown[offset..]);
+            return separated;
+        }
+        if starts_non_definition_block(bare) || leading_whitespace(bare, 0).1 > 3 {
+            return markdown.to_string();
+        }
+        saw_title = true;
+        offset += line.len();
+    }
+    markdown.to_string()
 }
 
 /// Returns whether `line` starts a block that ends an open definition list.
@@ -14558,6 +14595,25 @@ mod tests {
     }
 
     #[test]
+    fn streamed_loose_definition_list_title_continuation_after_code_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n   1. item\n\n  : more\n\n  : last\n    ```\n  [z]: /c  > [z]: /e\n  : more\n  : last\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
     fn streamed_colon_line_after_empty_ordered_item_keeps_top_level_fence_matches_one_shot_rendering(
     ) {
         let renderer = TerminalRenderer::new();
@@ -14581,6 +14637,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             " 1. - [x]: /a\n\t\t- - ---\n\t    |---|\n\t    |---|\nx\n\t ```x|---|\n text\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_reference_definition_after_empty_definition_before_metadata_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "|---|---|\n: \n  [z]: /c\n  ---\n  key: value\n  \n---\nAfter\n\tcode\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
