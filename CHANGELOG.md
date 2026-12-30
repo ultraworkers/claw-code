@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.366] - 2026-12-30
+
+### Added
+
+- Documented gajae-way and @layofflabs links in README/PHILOSOPHY/SUPPORT docs (#4237)
+
+### Fixed
+
+- Streamed Markdown keeps a loose definition-list title continuation loose after a code block, matching one-shot rendering (#4234)
+- Streamed Markdown recognizes reference definitions after empty definition markers, matching one-shot rendering (#4236)
+
 ## [0.1.365] - 2026-12-30
 
 ### Added
