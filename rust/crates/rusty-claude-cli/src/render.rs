@@ -2646,12 +2646,17 @@ fn find_stream_safe_boundary_from_with_fences(
             .first()
             .is_some_and(|&(_, start)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
         // A delimiter can close one pending metadata block and open the next
-        // one on the same line (for example `+++` closing and reopening).
-        let closes_pending_metadata_opener = pending_metadata_openers
-            .iter()
-            .any(|&(marker, _)| is_metadata_block_closing(line_without_newline, marker));
-        pending_metadata_openers
-            .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
+        // one on the same line (for example `+++` closing and reopening), but
+        // a line inside an HTML block is literal HTML content and cannot close
+        // a metadata block opened in an earlier container.
+        let closes_pending_metadata_opener = html_block.is_none()
+            && pending_metadata_openers
+                .iter()
+                .any(|&(marker, _)| is_metadata_block_closing(line_without_newline, marker));
+        if html_block.is_none() {
+            pending_metadata_openers
+                .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
+        }
         if closed_pending_metadata_block {
             hold_after_metadata = true;
             metadata_definition_start = None;
@@ -14282,6 +14287,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "> foo\n  > -   \n\t1) x\n  > \tz\n</pre>\n   ```---\n ```  \n     - <div>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_metadata_opener_after_html_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "- \t- x\n   \n      ---\n   <div>\n---\n  \n1.\t- \n\t---  </div>\n1. - x\n   ---\n1. > \n  \n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
