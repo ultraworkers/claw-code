@@ -3547,7 +3547,11 @@ fn find_stream_safe_boundary_from_with_fences(
                 if !boundaries_blocked {
                     deferred_boundary = None;
                 }
-            } else if starts_non_definition_block(line_without_newline) {
+            } else if starts_non_definition_block(line_without_newline)
+                && !(previous_line_in_lazy_quoted_footnote_chain
+                    && strip_blockquote_markers(line_without_newline, usize::MAX).0 == 0
+                    && parse_fence_opener(line_without_newline).is_some())
+            {
                 while definition_stack
                     .last()
                     .is_some_and(|&content_indent| content_indent > indent)
@@ -14791,6 +14795,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "|---|---|\n      code\n: \n     - <div>\n      code\n  ---\n    key: value\n  \n---\n      \nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_list_html_block_after_lazy_footnote_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n    > [^1]:\n```\n   <div>\n> code\n```\n\nAfterAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
