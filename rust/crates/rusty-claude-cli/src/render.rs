@@ -3097,6 +3097,13 @@ fn find_stream_safe_boundary_from_with_fences(
                 }
                 nested_fence_blocks = nested_fence_open
                     && (!nested_fence_hold_released || nested_fence_needs_opener_rewrite);
+            } else if nested_fence_open {
+                // The HTML block ended on a fence-like line, so the
+                // normalization scan keeps that opener open. An unrelated
+                // container ending must not release the hold for it before
+                // later fences decide whether to widen the opener.
+                nested_fence_fence_like_after_end = true;
+                nested_fence_blocks = true;
             }
             if container_ended {
                 at_block_start = true;
@@ -14338,6 +14345,24 @@ mod tests {
     fn streamed_lazily_quoted_footnote_fence_before_top_level_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n: def\n> [^1]:\n```\n> [^1]:\n```\n\nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+    #[test]
+    fn streamed_html_block_fence_line_before_list_fence_keeps_widened_opener_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n~~~\n\n\n- ```\ntext\n\ntext\n```\n```\n~~~\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
