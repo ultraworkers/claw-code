@@ -942,7 +942,7 @@ For a live, billable prompt, create a key in the [OakLM console](https://oaklm.c
 ```bash
 OPENAI_BASE_URL="https://api.oaklm.com/v1" \
 OPENAI_API_KEY="${OAKLM_API_KEY:?Set OAKLM_API_KEY first}" \
-  claw --model "local/deepseek-flash-4.1-cyber" prompt "Reply exactly HELLO_WORLD_123"
+  claw --model "local/deepseek-v4.1-flash-1214" prompt "Reply exactly HELLO_WORLD_123"
 ```
 
 OakLM ids have no vendor prefix (`deepseek-flash-4.1-cyber`, `glm-5.3`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches OakLM unchanged.
