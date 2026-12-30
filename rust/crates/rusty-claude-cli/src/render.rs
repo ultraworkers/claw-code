@@ -1323,15 +1323,70 @@ fn is_reference_definition_chunk(markdown: &str) -> bool {
 /// the span at column zero without those markers would stop parsing it as a
 /// definition when it is prepended to a later streamed chunk.
 fn strip_reference_definition_blockquote_markers(definition: &str) -> String {
+    let stripped = strip_reference_definition_blockquote_markers_with_container(definition, 0);
+    if is_reference_definition_chunk(&definition_with_trailing_newline(&stripped)) {
+        return stripped;
+    }
+    let max_indent = definition
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let mut column = 0usize;
+            for ch in line.chars() {
+                match ch {
+                    ' ' => column += 1,
+                    '\t' => column += 4 - column % 4,
+                    _ => break,
+                }
+            }
+            column
+        })
+        .max()
+        .unwrap_or(0);
+    for container_indent in 1..=max_indent {
+        let candidate = strip_reference_definition_blockquote_markers_with_container(
+            definition,
+            container_indent,
+        );
+        if candidate != stripped
+            && is_reference_definition_chunk(&definition_with_trailing_newline(&candidate))
+        {
+            return candidate;
+        }
+    }
+    stripped
+}
+
+fn definition_with_trailing_newline(definition: &str) -> String {
+    if definition.ends_with('\n') {
+        definition.to_string()
+    } else {
+        let mut with_newline = String::with_capacity(definition.len() + 1);
+        with_newline.push_str(definition);
+        with_newline.push('\n');
+        with_newline
+    }
+}
+
+fn strip_reference_definition_blockquote_markers_with_container(
+    definition: &str,
+    container_indent: usize,
+) -> String {
     let mut stripped = String::with_capacity(definition.len());
     for (index, line) in definition.split_inclusive('\n').enumerate() {
         if index > 0 {
             // The definition span comes from inside an original blockquote,
             // so its continuation lines continue that open quote; a leading
             // tab that crosses the three-column boundary still introduces a
-            // `>` marker there.
+            // `>` marker there. The span can also be inside an open list
+            // container, whose content indent precedes the quote marker.
             let (depth, rest, _) =
-                strip_blockquote_markers_with_column_and_open_depth(line, usize::MAX, 1);
+                strip_blockquote_markers_with_column_and_open_depth_and_container(
+                    line,
+                    usize::MAX,
+                    1,
+                    container_indent,
+                );
             if depth > 0 {
                 stripped.push_str(rest);
                 continue;
@@ -14432,6 +14487,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "|\n1.\n   ```\n|\n\t```\n   ```\n     ```x   ```\n--\n>   https://example.com\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_quoted_reference_definition_tab_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            ">      - x\n>      - x\n    <div>\n- item\n   > [ref]:\n    \t> y\n\nAfter\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
