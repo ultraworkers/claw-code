@@ -2714,13 +2714,32 @@ fn find_stream_safe_boundary_from_with_fences(
                 let raw_line = lines[cursor - 1];
                 let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
                 let line = line.trim_end_matches('\r');
-                let (quote_depth, rest, _) =
+                let (mut quote_depth, mut rest, _) =
                     strip_blockquote_markers_with_column_and_open_depth_and_container(
                         line,
                         usize::MAX,
                         0,
                         previous_container_indent,
                     );
+                if quote_depth == 0 {
+                    // A list item can carry the quoted empty footnote (`- > [^1]:`);
+                    // unwrap item markers so the same lazy-continuation chain is
+                    // recognized.
+                    let mut item_content = line;
+                    let mut unwrapped = false;
+                    while let Some((_, _, nested)) = list_item_content(item_content) {
+                        item_content = nested;
+                        unwrapped = true;
+                    }
+                    if unwrapped {
+                        let (item_quote_depth, item_rest, _) =
+                            strip_blockquote_markers_with_column(item_content, usize::MAX);
+                        if item_quote_depth > 0 {
+                            quote_depth = item_quote_depth;
+                            rest = item_rest;
+                        }
+                    }
+                }
                 if quote_depth > 0 && is_empty_footnote_definition(rest.trim_start()) {
                     found = true;
                     break;
@@ -3745,7 +3764,8 @@ fn find_stream_safe_boundary_from_with_fences(
                 && !closes_pending_metadata_opener
                 && (paragraph_term_indent.is_some()
                     || quote_paragraph_open
-                    || was_after_reference_definition)
+                    || was_after_reference_definition
+                    || previous_line_in_lazy_quoted_footnote_chain)
                 && !starts_non_definition_block_after_paragraph_at(
                     line_without_newline,
                     surviving_container_indent,
@@ -14684,6 +14704,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "|---|---|\n: \n  [z]: /c\n  ---\n  key: value\n  \n---\nAfter\n\tcode\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_list_after_quoted_empty_footnote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > [^1]:\n| a |\t|\n   \n   - \n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
