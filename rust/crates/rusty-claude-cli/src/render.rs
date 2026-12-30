@@ -1945,6 +1945,10 @@ impl NestedFenceState {
         let mut open_fence_from_container_continuation = vec![false; lines.len()];
         let mut open_fence_indented_after_line = vec![false; lines.len()];
         let mut closed_opener_line: Vec<Option<usize>> = vec![None; lines.len()];
+        // Track whether the previous line left an open paragraph so list
+        // markers that cannot interrupt a paragraph (for example an empty
+        // ordered item) do not corrupt the container indent used for fences.
+        let mut paragraph_open = false;
 
         for (i, line) in lines.iter().enumerate() {
             let trimmed = fence_line_without_ending(line);
@@ -1995,6 +1999,7 @@ impl NestedFenceState {
                 open_fence_from_container_continuation[i] =
                     self.open_stack_from_container_continuation();
                 open_fence_indented_after_line[i] = self.open_stack_indented();
+                paragraph_open = false;
                 continue;
             }
 
@@ -2007,6 +2012,7 @@ impl NestedFenceState {
                 open_fence_from_container_continuation[i] =
                     self.open_stack_from_container_continuation();
                 open_fence_indented_after_line[i] = self.open_stack_indented();
+                paragraph_open = false;
                 continue;
             }
 
@@ -2023,7 +2029,8 @@ impl NestedFenceState {
                 }
             }
 
-            let list_item = list_item_content(trimmed);
+            let list_item = list_item_content(trimmed)
+                .filter(|_| !paragraph_open || list_item_interrupts_paragraph(trimmed));
             if let Some((marker_indent, content_indent, content)) = list_item {
                 while self
                     .list_stack
@@ -2128,6 +2135,19 @@ impl NestedFenceState {
             open_fence_from_container_continuation[i] =
                 self.open_stack_from_container_continuation();
             open_fence_indented_after_line[i] = self.open_stack_indented();
+            let definition_base_indent = self
+                .list_stack
+                .last()
+                .map(|&(_, content, _)| content)
+                .into_iter()
+                .chain(self.definition_content_indent)
+                .max()
+                .unwrap_or(0);
+            let is_reference_definition = !paragraph_open
+                && reference_definition_line_end_at(line, definition_base_indent).is_some();
+            paragraph_open = !is_markdown_blank(trimmed)
+                && !is_reference_definition
+                && !starts_non_definition_block_after_paragraph(trimmed);
         }
 
         for frame in &mut self.stack {
@@ -14338,6 +14358,25 @@ mod tests {
     fn streamed_lazily_quoted_footnote_fence_before_top_level_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n: def\n> [^1]:\n```\n> [^1]:\n```\n\nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_empty_ordered_item_after_paragraph_keeps_fenced_tail_inside_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "|\n1.\n   ```\n|\n\t```\n   ```\n     ```x   ```\n--\n>   https://example.com\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
