@@ -3335,11 +3335,15 @@ fn find_stream_safe_boundary_from_with_fences(
         if indented
             && !continues_open_quote
             && (in_indented_code
-                || (at_block_start && definition_stack.is_empty())
-                // An empty definition item (`: `) leaves no paragraph behind,
-                // so an indented line starts an indented code block inside
-                // the definition container; a following dedented line at the
+                // An indented line at a block start inside a container starts
+                // an indented code block (for example after a quoted fence
+                // inside a definition); a following dedented line at the
                 // container indent then starts a new block.
+                || at_block_start
+                // An empty definition item (`: `) leaves no paragraph behind
+                // while `at_block_start` is still false on the next line, so
+                // an indented line starts an indented code block inside the
+                // definition container.
                 || (after_empty_definition_marker && !definition_stack.is_empty()))
         {
             in_indented_code = true;
@@ -14377,6 +14381,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "|\n1.\n   ```\n|\n\t```\n   ```\n     ```x   ```\n--\n>   https://example.com\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_fence_then_indented_code_then_metadata_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "|---|---|      code\n: \n  > ```\n      - <div>\n  ---\n>   key: value\n  \n---\nAfter\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
