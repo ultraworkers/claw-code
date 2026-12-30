@@ -2969,7 +2969,13 @@ fn find_stream_safe_boundary_from_with_fences(
             } else {
                 line_without_newline
             };
-            if is_empty_footnote_definition(hidden_line) {
+            let hidden_footnote_content = footnote_definition_content(hidden_line).map(|content| {
+                let (_, content) = strip_blockquote_markers(content, usize::MAX);
+                content.trim_start()
+            });
+            let hidden_footnote_reference = hidden_footnote_content
+                .is_some_and(|content| reference_definition_line_end_at(content, 0).is_some());
+            if is_empty_footnote_definition(hidden_line) || hidden_footnote_reference {
                 // The definition is hidden, so keep holding the chunk, but
                 // track it as a footnote container opener so following
                 // indented blocks keep their footnote context. A quoted
@@ -14833,6 +14839,24 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "  > -   \n> \t1) x\n     > \tz\n  > -   \n </pre>\n   ```---\n ```  \n      - <div>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_block_hidden_footnote_reference_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\n- item\n---\n[^1]:[x]: /a\n  \n1. \n\nAfter\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
