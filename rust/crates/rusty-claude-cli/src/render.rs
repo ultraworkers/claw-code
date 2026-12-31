@@ -1641,6 +1641,40 @@ impl MarkdownStreamState {
         found
     }
 
+    /// Returns deferred labels used by an explicit reference (`[text][label]`
+    /// or `[label][]`) in `markdown`. An explicit reference may still be
+    /// resolved by a definition later in the stream even after an intervening
+    /// block, so releasing it as one-off bracket text would make later uses
+    /// diverge from one-shot rendering.
+    fn explicit_deferred_reference_labels(&self, markdown: &str) -> Vec<String> {
+        if self.deferred_labels.is_empty() {
+            return Vec::new();
+        }
+        let options = Options::all() & !Options::ENABLE_SMART_PUNCTUATION;
+        let labels = Rc::new(RefCell::new(Vec::new()));
+        let callback_labels = Rc::clone(&labels);
+        let parser = Parser::new_with_broken_link_callback(
+            markdown,
+            options,
+            Some(move |link: BrokenLink<'_>| {
+                if matches!(link.link_type, LinkType::Reference | LinkType::Collapsed) {
+                    callback_labels
+                        .borrow_mut()
+                        .push(link.reference.into_string());
+                }
+                None
+            }),
+        );
+        for _ in parser {}
+        let found: Vec<String> = labels
+            .borrow()
+            .iter()
+            .filter(|label| self.deferred_definition_label_matches(label))
+            .cloned()
+            .collect();
+        found
+    }
+
     #[must_use]
     pub fn push(&mut self, renderer: &TerminalRenderer, delta: &str) -> Option<String> {
         self.pending.push_str(delta);
@@ -1767,12 +1801,13 @@ impl MarkdownStreamState {
                 // Keep labels that still have pending definition evidence or
                 // occur more than once; abandon one-off ordinary bracket text
                 // so later streamed output is not stalled.
+                let explicit_labels = self.explicit_deferred_reference_labels(&ready);
                 for label in std::mem::take(&mut self.deferred_labels) {
                     let occurrences = unresolved_references
                         .iter()
                         .filter(|unresolved| **unresolved == label)
                         .count();
-                    if occurrences <= 1 {
+                    if occurrences <= 1 && !explicit_labels.contains(&label) {
                         self.released_labels.push(label);
                     }
                 }
@@ -15236,6 +15271,25 @@ mod tests {
             expected,
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_explicit_forward_reference_after_intervening_paragraph_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "See [docs][ref].\n\npara\n\npara\nSee [docs][ref].\n  > [ref]: /url\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
