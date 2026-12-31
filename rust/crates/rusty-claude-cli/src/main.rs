@@ -12175,10 +12175,7 @@ fn resolve_export_path(
     let cwd = env::current_dir()?;
     let file_name =
         requested_path.map_or_else(|| default_export_filename(session), ToOwned::to_owned);
-    let final_name = if Path::new(&file_name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
-    {
+    let final_name = if Path::new(&file_name).extension().is_some() {
         file_name
     } else {
         format!("{file_name}.txt")
@@ -17521,6 +17518,22 @@ mod tests {
                 output_format: CliOutputFormat::Text,
             }
         );
+    }
+
+    #[test]
+    fn slash_export_keeps_the_requested_extension_104() {
+        let _guard = cwd_guard();
+        let session = Session::new();
+        for (requested, expected) in [
+            ("notes.md", "notes.md"),
+            ("report.json", "report.json"),
+            ("notes.txt", "notes.txt"),
+            ("notes", "notes.txt"),
+        ] {
+            let path = super::resolve_export_path(Some(requested), &session)
+                .expect("export path should resolve");
+            assert!(path.ends_with(expected), "/export {requested}: {path:?}");
+        }
     }
 
     #[test]
