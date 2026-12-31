@@ -5291,7 +5291,7 @@ fn blockquote_line_continues_paragraph_at_with_base(
         // item, so a dedented quoted underline stays paragraph text.
         || (paragraph_open && is_setext_underline(content) && indent >= base_indent)
         || parse_fence_opener(content).is_some()
-        || HtmlBlockKind::opens_on(content, true).is_some()
+        || HtmlBlockKind::opens_on(content, !paragraph_open).is_some()
     {
         return false;
     }
@@ -15353,6 +15353,25 @@ mod tests {
     fn streamed_hidden_reference_after_nested_quoted_metadata_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "> > ---\nx\n> > ---\n> ---\n[ref]: /u\n---\n>     [^1]:\t\t- \n   \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_complete_html_tag_lazy_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "  > - x\n> </pre>\n</pre>\n </pre>\n> -\t\n \t1. > [x]: /a\n  \n  \n      ~~~-->\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
