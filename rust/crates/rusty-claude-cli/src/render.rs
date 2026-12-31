@@ -3586,7 +3586,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 // an indented code block (for example after a quoted fence
                 // inside a definition); a following dedented line at the
                 // container indent then starts a new block.
-                || at_block_start
+                // A reference definition keeps a lazy paragraph open, so a
+                // following indented line is paragraph continuation text
+                // rather than indented code.
+                || (at_block_start && !was_after_reference_definition)
                 // An empty definition item (`: `) leaves no paragraph behind
                 // while `at_block_start` is still false on the next line, so
                 // an indented line starts an indented code block inside the
@@ -14517,6 +14520,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n[x]: /a\n</pre>\n2) y\n  \n    ```x\n\t```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_continuation_after_quoted_footnote_reference_definition_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [^1]:\n [x]: /a\n\t```\n</pre>\n2) y\n  \n    ```x\n\t```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
