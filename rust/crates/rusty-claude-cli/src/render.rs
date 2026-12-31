@@ -4113,6 +4113,10 @@ fn find_stream_safe_boundary_from_with_fences(
                         || line_closed_list_item
                         || after_empty_definition_marker
                         || closes_pending_metadata_opener
+                        // A quoted reference definition is hidden and does not
+                        // leave a paragraph open in pulldown-cmark, so a
+                        // following quoted delimiter starts a new block.
+                        || quote_paragraph_is_reference_definition
                         // A quote whose open paragraph is not continuing
                         // starts a block in the container, even after an
                         // unquoted paragraph line inside the same item.
@@ -14965,6 +14969,25 @@ mod tests {
     fn streamed_fence_closer_after_stale_list_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "1.\n   ```\n|\n```\n\t```\n   ```\n     ```x   ```1.\n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n--\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_reference_definition_before_container_metadata_opener_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- - \n  > [z]: /e\n  > ---\n]]>\n____\n\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
