@@ -7366,8 +7366,15 @@ fn run_repl(
                 }
                 match SlashCommand::parse(&trimmed) {
                     Ok(Some(command)) => {
-                        if cli.handle_repl_command(command)? {
-                            cli.persist_session()?;
+                        let outcome = cli.handle_repl_command(command).and_then(|changed| {
+                            if changed {
+                                cli.persist_session()
+                            } else {
+                                Ok(())
+                            }
+                        });
+                        if let Err(error) = outcome {
+                            report_repl_error(error.as_ref());
                         }
                         continue;
                     }
@@ -7384,12 +7391,12 @@ fn run_repl(
                 if let Some(prompt) = try_resolve_bare_skill_prompt(&cwd, &trimmed) {
                     editor.push_history(input);
                     cli.record_prompt_history(&trimmed);
-                    cli.run_turn(&prompt)?;
+                    cli.run_repl_turn(&prompt);
                     continue;
                 }
                 editor.push_history(input);
                 cli.record_prompt_history(&trimmed);
-                cli.run_turn(&trimmed)?;
+                cli.run_repl_turn(&trimmed);
             }
             input::ReadOutcome::Cancel => {}
             input::ReadOutcome::Exit => {
@@ -7400,6 +7407,13 @@ fn run_repl(
     }
 
     Ok(())
+}
+
+/// Prints why a REPL command or turn failed; the REPL itself keeps running.
+fn report_repl_error(error: &dyn std::error::Error) {
+    let message = error.to_string();
+    let kind = classify_error_kind(&message);
+    eprintln!("[error-kind: {kind}]\nerror: {message}");
 }
 
 #[derive(Debug, Clone)]
@@ -8066,6 +8080,13 @@ impl LiveCli {
         Ok(())
     }
 
+    /// Runs one REPL turn. A failed turn is reported and the REPL goes on.
+    fn run_repl_turn(&mut self, input: &str) {
+        if let Err(error) = self.run_turn(input) {
+            report_repl_error(error.as_ref());
+        }
+    }
+
     fn run_turn(&mut self, input: &str) -> Result<(), Box<dyn std::error::Error>> {
         let terminal_tail = TerminalTail::new();
         let (mut runtime, hook_abort_monitor, turn_interrupt_signal) =
@@ -8102,6 +8123,9 @@ impl LiveCli {
             monitor.stop();
         }
         hook_abort_monitor.stop();
+        // The turn ran on a clone. Keep its prompt and finished tool calls, also if it failed.
+        let mut session = runtime.session().clone();
+        *self.runtime.session_mut() = session.clone();
         match result {
             Ok(summary) => {
                 self.replace_runtime(runtime)?;
@@ -8285,6 +8309,15 @@ impl LiveCli {
                                 return Ok(());
                             }
                             Err(retry_error) => {
+                                // The retry got as far as a tool call: go on from there.
+                                if new_runtime
+                                    .session()
+                                    .messages
+                                    .last()
+                                    .is_some_and(|message| message.role == MessageRole::Tool)
+                                {
+                                    session = new_runtime.session().clone();
+                                }
                                 let retry_str = retry_error.to_string();
                                 let still_context_window = retry_str.contains("context_window")
                                     || retry_str.contains("Context window")
@@ -8319,14 +8352,17 @@ impl LiveCli {
                                     continue;
                                 }
 
-                                // Not a context window error, or out of rounds
+                                // Not a context window error, or out of rounds.
+                                // Drop a compaction that led nowhere.
+                                *self.runtime.session_mut() = session;
                                 return Err(Box::new(retry_error));
                             }
                         }
                     }
                 }
 
-                // If not a context window error, return original error
+                // If not a context window error, or compacting led nowhere, return original error
+                *self.runtime.session_mut() = session;
                 Err(Box::new(error))
             }
         }
@@ -8544,7 +8580,7 @@ impl LiveCli {
             }
             SlashCommand::Skills { args } => {
                 match classify_skills_slash_command(args.as_deref()) {
-                    SkillSlashDispatch::Invoke(prompt) => self.run_turn(&prompt)?,
+                    SkillSlashDispatch::Invoke(prompt) => self.run_repl_turn(&prompt),
                     SkillSlashDispatch::Local => {
                         if let Err(error) =
                             Self::print_skills(args.as_deref(), CliOutputFormat::Text)
@@ -8843,7 +8879,7 @@ impl LiveCli {
 
         let previous = self.permission_mode.as_str().to_string();
         let session = self.runtime.session().clone();
-        self.permission_mode = permission_mode_from_label(normalized);
+        let permission_mode = permission_mode_from_label(normalized);
         let runtime = build_runtime(
             session,
             &self.session.id,
@@ -8853,10 +8889,11 @@ impl LiveCli {
             true,
             TerminalTail::new(),
             self.allowed_tools.clone(),
-            self.permission_mode,
+            permission_mode,
             None,
         )?;
         self.replace_runtime(runtime)?;
+        self.permission_mode = permission_mode;
         println!(
             "{}",
             format_permissions_switch_report(&previous, normalized)
@@ -8874,10 +8911,10 @@ impl LiveCli {
 
         let previous_session = self.session.clone();
         let session_state = new_cli_session()?;
-        self.session = create_managed_session_handle(&session_state.session_id)?;
+        let session = create_managed_session_handle(&session_state.session_id)?;
         let runtime = build_runtime(
-            session_state.with_persistence_path(self.session.path.clone()),
-            &self.session.id,
+            session_state.with_persistence_path(session.path.clone()),
+            &session.id,
             self.model.clone(),
             self.system_prompt.clone(),
             true,
@@ -8888,6 +8925,7 @@ impl LiveCli {
             None,
         )?;
         self.replace_runtime(runtime)?;
+        self.session = session;
         println!(
             "Session cleared\n  Mode             fresh session\n  Previous session {}\n  Resume previous  /resume {}\n  Preserved model  {}\n  Permission mode  {}\n  New session      {}\n  Session file     {}",
             previous_session.id,
@@ -18306,6 +18344,71 @@ mod tests {
 
         fs::remove_dir_all(root).expect("cleanup temp dir");
         std::env::remove_var("ANTHROPIC_API_KEY");
+    }
+
+    fn with_live_cli<T>(base_url: &str, f: impl FnOnce(&mut LiveCli, &Path) -> T) -> T {
+        let _guard = env_lock();
+        let root = temp_dir();
+        let config_home = root.join("config");
+        fs::create_dir_all(&config_home).expect("config home dir");
+        std::env::set_var("CLAW_CONFIG_HOME", &config_home);
+        std::env::set_var("ANTHROPIC_API_KEY", "test-dummy-key-for-live-cli");
+        std::env::set_var("ANTHROPIC_BASE_URL", base_url);
+        let result = with_current_dir(&root, || {
+            let mut cli = LiveCli::new(
+                "anthropic/claude-sonnet-4-6".to_string(),
+                true,
+                None,
+                PermissionMode::ReadOnly,
+            )
+            .expect("cli should initialize");
+            f(&mut cli, &config_home)
+        });
+        for name in [
+            "CLAW_CONFIG_HOME",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+        ] {
+            std::env::remove_var(name);
+        }
+        fs::remove_dir_all(root).expect("cleanup temp dir");
+        result
+    }
+
+    #[test]
+    fn repl_keeps_the_messages_of_a_failed_turn() {
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should build");
+        let server = runtime
+            .block_on(mock_anthropic_service::MockAnthropicService::spawn())
+            .expect("mock service should start");
+        // Longer than the session file stores, so a reload from there would cut it.
+        let prompt = format!("PARITY_SCENARIO:stream_then_error {}", "x".repeat(20_000));
+
+        let messages = with_live_cli(&server.base_url(), |cli, _| {
+            cli.run_repl_turn(&prompt);
+            cli.run_repl_turn("PARITY_SCENARIO:streaming_text");
+            cli.runtime.session().messages.clone()
+        });
+
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0], ConversationMessage::user_text(prompt));
+        assert_eq!(messages[2].role, MessageRole::Assistant);
+    }
+
+    #[test]
+    fn failed_permissions_and_clear_commands_keep_the_current_state() {
+        with_live_cli("http://127.0.0.1:1", |cli, config_home| {
+            let session_id = cli.session.id.clone();
+            fs::write(config_home.join("settings.json"), "{ broken").expect("write settings");
+
+            cli.set_permissions(Some("danger-full-access".to_string()))
+                .expect_err("the runtime cannot be rebuilt");
+            cli.clear_session(true)
+                .expect_err("the runtime cannot be rebuilt");
+
+            assert_eq!(cli.permission_mode, PermissionMode::ReadOnly);
+            assert_eq!(cli.session.id, session_id);
+        });
     }
 
     #[test]
