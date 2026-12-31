@@ -4797,6 +4797,11 @@ fn find_stream_safe_boundary_from_with_fences(
             || (quote_depth > 0 && !quote_line_continues)
             || is_atx_heading_at(line_without_newline, container_indent)
             || is_thematic_break_at(line_without_newline, container_indent)
+            // An inline thematic break inside a footnote definition
+            // (`[^1]:---`) is a block of its own, so the next line starts a
+            // new block (such as a metadata block delimiter).
+            || footnote_definition_inline_content(line_without_newline)
+                .is_some_and(is_thematic_break)
             || setext_underline
             || is_empty_footnote_definition(line_without_newline)
             // An empty list item has no paragraph to continue, so the next
@@ -15223,6 +15228,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > - > >   [z]: /c\ntext  \n\t\t1. y\n  \n    ```x\n";
         let expected = "• \n│ │   • \n│ │ │ │ text\n│ │ │ │ 1. y\n\n╭─ x\n╰─";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_footnote_thematic_break_before_metadata_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref]: /url\n[^1]:---\n---\n<div>\n<div>\n\n---\n";
+        let expected = "---\n\n<div>\n<div>";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,
