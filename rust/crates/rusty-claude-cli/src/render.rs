@@ -4613,9 +4613,13 @@ fn find_stream_safe_boundary_from_with_fences(
             && quote_depth < quote_open_depth
             && is_setext_underline(quote_content)
             && !is_thematic_break(quote_content);
+        let empty_list_item_shallower_than_paragraph = quote_paragraph_open
+            && quote_depth < quote_open_depth
+            && is_empty_list_marker_line(quote_content);
         let quote_line_continues = quote_depth > 0
             && !in_quote_block
             && !in_quote_table
+            && !empty_list_item_shallower_than_paragraph
             && (blockquote_line_continues_paragraph_at_with_base(
                 quote_depth,
                 quote_rest,
@@ -14980,6 +14984,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> ---\nx\n---\n  [ref]: /u\n---\n>     [^1]:\t\t- \n   \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_shallower_quoted_empty_list_before_html_block_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > -   \n  > \tz\n> > quote\n  > -   \n  \t1) x\n  > \tz\n </pre>\n   ```---\n ```  \n***\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
