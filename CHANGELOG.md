@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.380] - 2026-12-31
+
+### Fixed
+
+- `/export` in the REPL keeps the requested file extension instead of appending `.txt` to any name not already ending in it (#4283)
+- Streamed Markdown keeps an indented continuation after a quoted footnote reference definition, matching one-shot rendering (#4284)
+
 ## [0.1.379] - 2026-12-31
 
 ### Fixed
