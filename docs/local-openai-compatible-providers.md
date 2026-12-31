@@ -961,6 +961,28 @@ OPENAI_API_KEY="${NODECODE_API_KEY:?Set NODECODE_API_KEY first}" \
 
 Keep `local/` in the Claw command. It selects Chat Completions even with Anthropic credentials set. Claw removes the prefix and sends `nodecode-cyber-v1` to [Nodecode](https://nodecode.ai/docs/cyber).
 
+## SUPERTOKEN
+
+[SUPERTOKEN](https://supertoken.id) is a prepaid AI API gateway: one OpenAI-compatible API key for prepaid API credits, paid once with no subscription and no auto-billing. It is an API-credit service, not a crypto or NFT product. Set `OPENAI_BASE_URL` to `https://api.supertoken.id/v1` and `OPENAI_API_KEY` to your SUPERTOKEN key.
+
+```bash
+export SUPERTOKEN_API_KEY=your-supertoken-key
+export OPENAI_BASE_URL="https://api.supertoken.id/v1"
+export OPENAI_API_KEY="$SUPERTOKEN_API_KEY"
+claw --model "local/st/GLM-5.3-Flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+SUPERTOKEN ids are prefixed (`st/GLM-5.3-Flash`). Put `local/` in front of every one: the hatch selects the OpenAI-compatible transport and is removed, so the catalog id goes out unchanged.
+
+The model list needs your key and shows the ids that key can call:
+
+```bash
+curl -sS "https://api.supertoken.id/v1/models" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" | jq -r '.data[].id'
+```
+
+See [SUPERTOKEN](https://supertoken.id) for keys and account setup.
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
