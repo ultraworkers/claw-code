@@ -472,7 +472,7 @@ impl TerminalRenderer {
                 }
             }
         }
-        let mut events = parser.peekable();
+        let mut events = parser.into_offset_iter().peekable();
         let mut tag_depth = 0usize;
         let mut verbatim_depth = 0usize;
         let mut table_depth = 0usize;
@@ -480,18 +480,18 @@ impl TerminalRenderer {
         let mut last_block_was_definition_list = false;
         let mut last_block_was_paragraph_text = false;
         let mut definition_continuation_newlines = 0usize;
-        let mut definition_list_loose_stack = Vec::new();
+        let mut definition_list_loose_stack: Vec<(bool, Option<usize>)> = Vec::new();
         let mut last_definition_list_loose = false;
         let mut saw_events = false;
-        while let Some(event) = events.next() {
+        while let Some((event, range)) = events.next() {
             saw_events = true;
             let event = match event {
                 Event::Html(html) => {
                     // pulldown-cmark emits multiline HTML blocks line-by-line;
                     // coalesce them so comments spanning lines are stripped.
                     let mut combined = String::from(html);
-                    while matches!(events.peek(), Some(Event::Html(_))) {
-                        if let Some(Event::Html(next)) = events.next() {
+                    while matches!(events.peek(), Some((Event::Html(_), _))) {
+                        if let Some((Event::Html(next), _)) = events.next() {
                             combined.push_str(&next);
                         }
                     }
@@ -570,12 +570,38 @@ impl TerminalRenderer {
                     .count();
             }
             match &event {
-                Event::Start(Tag::DefinitionList) => definition_list_loose_stack.push(false),
+                Event::Start(Tag::DefinitionList) => {
+                    definition_list_loose_stack.push((false, None));
+                }
+                Event::End(TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition) => {
+                    if let Some((_, last_end)) = definition_list_loose_stack.last_mut() {
+                        *last_end = Some(range.end);
+                    }
+                }
+                Event::Start(Tag::DefinitionListDefinition) => {
+                    if let Some((loose, Some(end))) = definition_list_loose_stack
+                        .last_mut()
+                        .map(|(loose, last_end)| (&mut *loose, *last_end))
+                    {
+                        // A blank line before a definition marker makes the list
+                        // loose even when the item contains only block children
+                        // and emits no paragraph event at this nesting level.
+                        if range.start > end
+                            && normalized
+                                .get(end..range.start)
+                                .is_some_and(|gap| gap.contains('\n'))
+                        {
+                            *loose = true;
+                        }
+                    }
+                }
                 Event::Start(Tag::Paragraph) => {
-                    definition_list_loose_stack.fill(true);
+                    for (loose, _) in &mut definition_list_loose_stack {
+                        *loose = true;
+                    }
                 }
                 Event::End(TagEnd::DefinitionList) => {
-                    if let Some(loose) = definition_list_loose_stack.pop() {
+                    if let Some((loose, _)) = definition_list_loose_stack.pop() {
                         if definition_list_loose_stack.is_empty() {
                             last_definition_list_loose = loose;
                         }
@@ -15085,6 +15111,25 @@ mod tests {
     fn streamed_indented_footnote_definition_in_definition_item_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n \n: def> [^1]:\n    [^2]:\n```\ncode\n```\n> \nAfter";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_loose_definition_list_block_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "text\n   1. item\n\nAfter\n\n  : last\n     : last\n    ```\n : more\n  : last\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
