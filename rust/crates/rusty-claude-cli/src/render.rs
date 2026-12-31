@@ -3528,7 +3528,7 @@ fn find_stream_safe_boundary_from_with_fences(
             continue;
         }
 
-        if is_footnote_definition(line_without_newline) {
+        if is_footnote_definition_at(line_without_newline, container_indent) {
             footnote_open = true;
             if footnote_definition_starts_indented_code(line_without_newline) {
                 in_indented_code = true;
@@ -15045,6 +15045,24 @@ mod tests {
     fn streamed_shallower_quoted_empty_list_before_html_block_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "  > -   \n  > \tz\n> > quote\n  > -   \n  \t1) x\n  > \tz\n </pre>\n   ```---\n ```  \n***\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_footnote_definition_in_definition_item_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n \n: def> [^1]:\n    [^2]:\n```\ncode\n```\n> \nAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
