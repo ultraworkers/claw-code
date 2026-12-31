@@ -2768,6 +2768,11 @@ fn find_stream_safe_boundary_from_with_fences(
     // inside that footnote until the next unquoted line ends the quote. Lines
     // inside that lazy fence must not start another lazy footnote chain.
     let mut lazy_quoted_footnote_fence_open = false;
+    let mut lazy_quoted_footnote_fence_start: Option<usize> = None;
+    // (opener index, closing line index) ranges for lazy quoted footnote
+    // fences that have already ended; quoted lines inside them are fence
+    // content, not footnote evidence for a later lazy chain scan.
+    let mut lazy_quoted_footnote_fence_content_ranges: Vec<(usize, usize)> = Vec::new();
     // Content indent of an open list item inside the current blockquote.
     // Fence openers indented to it are still at the start of the item's
     // content even when a tab advances past three columns.
@@ -2811,7 +2816,15 @@ fn find_stream_safe_boundary_from_with_fences(
             let mut cursor = index;
             let mut found = false;
             while cursor > 0 {
-                let raw_line = lines[cursor - 1];
+                let previous_index = cursor - 1;
+                if lazy_quoted_footnote_fence_content_ranges
+                    .iter()
+                    .any(|&(start, end)| previous_index > start && previous_index < end)
+                {
+                    cursor -= 1;
+                    continue;
+                }
+                let raw_line = lines[previous_index];
                 let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
                 let line = line.trim_end_matches('\r');
                 let (mut quote_depth, mut rest, _) =
@@ -2856,14 +2869,32 @@ fn find_stream_safe_boundary_from_with_fences(
             }
             found
         };
-        if lazy_quoted_footnote_fence_open
-            && strip_blockquote_markers(line_without_newline, usize::MAX).0 == 0
-        {
-            // The unquoted line ends the lazy quoted footnote and its fence,
-            // so a fence here opens a fresh top-level block instead of being
-            // skipped as another lazy quoted footnote fence.
-            previous_line_in_lazy_quoted_footnote_chain = false;
-            lazy_quoted_footnote_fence_open = false;
+        if lazy_quoted_footnote_fence_open {
+            let lazy_fence_container_indent = list_stack
+                .last()
+                .map(|&(_, content, _)| content)
+                .into_iter()
+                .chain(definition_stack.last().copied())
+                .max()
+                .unwrap_or(0);
+            let lazy_fence_line_quote_depth =
+                strip_blockquote_markers_with_column_and_open_depth_and_container(
+                    line_without_newline,
+                    usize::MAX,
+                    0,
+                    lazy_fence_container_indent,
+                )
+                .0;
+            if lazy_fence_line_quote_depth == 0 {
+                // The unquoted line ends the lazy quoted footnote and its fence,
+                // so a fence here opens a fresh top-level block instead of being
+                // skipped as another lazy quoted footnote fence.
+                previous_line_in_lazy_quoted_footnote_chain = false;
+                lazy_quoted_footnote_fence_open = false;
+                if let Some(start) = lazy_quoted_footnote_fence_start.take() {
+                    lazy_quoted_footnote_fence_content_ranges.push((start, index));
+                }
+            }
         }
         let line_quote_paragraph_open_at_start = quote_paragraph_open;
         let previous_line_was_quoted_paragraph_continuation =
@@ -4438,7 +4469,14 @@ fn find_stream_safe_boundary_from_with_fences(
                 .chain(definition_stack.last().copied())
                 .max()
                 .unwrap_or(0);
-            parse_fence_opener_at(line_without_newline, base_indent)
+            parse_fence_opener_at(line_without_newline, base_indent).or_else(|| {
+                // A fence line after a quoted empty footnote can still start
+                // a lazily quoted fence even when its container's content
+                // indent is deeper than the line's own indentation.
+                previous_line_in_lazy_quoted_footnote_chain
+                    .then(|| parse_fence_opener(line_without_newline))
+                    .flatten()
+            })
         };
         if let Some(opener) = fence_opener {
             // An empty footnote definition inside a blockquote (`> [^1]:`)
@@ -4451,6 +4489,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 quote_depth == 0 && previous_line_in_lazy_quoted_footnote_chain;
             if lazy_quoted_footnote_fence {
                 lazy_quoted_footnote_fence_open = true;
+                lazy_quoted_footnote_fence_start = Some(index);
                 paragraph_term_indent = None;
                 continue;
             }
@@ -15511,6 +15550,25 @@ mod tests {
     fn streamed_nested_list_after_lazy_quoted_footnote_definition_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n[^1]: note\n   \n   - \n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_lazy_quoted_footnote_fence_content_before_top_level_fence_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n    > [^1]:\n``` js\n    > [^1]:\n[^2]:\n```\ncode\n> ```\n\n``` js\n         ---\nAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
