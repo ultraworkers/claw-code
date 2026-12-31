@@ -3203,15 +3203,14 @@ fn find_stream_safe_boundary_from_with_fences(
                                 .fence_info
                                 .get(top_index)
                                 .is_some_and(Option::is_some)
-                            && (nested_fence_needs_opener_rewrite || nested_fence_line)
+                            && nested_fence_needs_opener_rewrite
                         {
                             // The normalization scan still tracks the boundary
-                            // fence's opener and either needs an opener rewrite
-                            // or recognized this line as a fence, so the fence
-                            // remains open in the normalized output. An opener
-                            // recognized outside a stale frame from an ended
-                            // container is not tracked by that scan and cannot
-                            // keep the boundary fence open.
+                            // fence's opener and needs an opener rewrite, so the
+                            // boundary fence remains open in the normalized
+                            // output. An opener recognized outside a stale frame
+                            // from an ended container is not tracked by that scan
+                            // and cannot keep the boundary fence open.
                         } else {
                             open_fences.pop();
                             if open_fences.is_empty() {
@@ -14917,6 +14916,24 @@ mod tests {
     fn streamed_repeated_forward_reference_before_quoted_definition_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "See [docs][ref].\n\npara\n\nSee [docs][ref].\npara\n  > [ref]: /url\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_stale_list_fence_before_nested_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- item\n   ```\n|\n```\n\t```\n   ```\n- \n```\n-\n- ```\n   ~~~\n   ~~~\n\t```\n  > quote\n--\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
