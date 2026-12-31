@@ -945,9 +945,9 @@ OPENAI_API_KEY="${OAKLM_API_KEY:?Set OAKLM_API_KEY first}" \
   claw --model "local/deepseek-v4.1-flash-1214" prompt "Reply exactly HELLO_WORLD_123"
 ```
 
-OakLM ids have no vendor prefix (`deepseek-flash-4.1-cyber`, `glm-5.3`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches OakLM unchanged.
+OakLM ids have no vendor prefix (`deepseek-v4.1-flash-1214`, `glm-5.3`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches OakLM unchanged.
 
-Claw asks for up to 64,000 output tokens by default. OakLM accepts that and ends the reply at the model's own limit, which is 16,384 tokens for `deepseek-flash-4.1-cyber`. The models read text only. A request without enough credit gets a `402`. See the [OakLM quickstart](https://oaklm.com/docs) for the limits of each model.
+Claw asks for up to 64,000 output tokens by default. OakLM accepts that and ends the reply at the model's own limit, which is 16,384 tokens for `deepseek-v4.1-flash-1214`. The models read text only. A request without enough credit gets a `402`. See the [OakLM quickstart](https://oaklm.com/docs) for the limits of each model.
 
 ## Nodecode
 
