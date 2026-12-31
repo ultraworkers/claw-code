@@ -3593,6 +3593,27 @@ fn find_stream_safe_boundary_from_with_fences(
             container_indent,
         )
         .0 > 0;
+        // A blockquote opened by the previous line inside the same container
+        // ends at this unquoted line, so the container starts a new block here
+        // even though `at_block_start` is still false. A metadata delimiter at
+        // the container's content indent therefore opens a (possibly empty)
+        // metadata block instead of rendering as a thematic break, and a
+        // reference definition starts a new hidden block.
+        let quoted_block_ended_here = !line_in_quote
+            && index
+                .checked_sub(1)
+                .and_then(|previous| lines.get(previous))
+                .is_some_and(|previous| {
+                    let previous = previous.strip_suffix('\n').unwrap_or(previous);
+                    let previous = previous.trim_end_matches('\r');
+                    let content = list_item_content(previous)
+                        .map(|(_, _, content)| content)
+                        .or_else(|| {
+                            definition_item_content(previous).map(|(_, _, content)| content)
+                        })
+                        .unwrap_or(previous);
+                    strip_blockquote_markers(content, usize::MAX).0 > 0
+                });
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
                 !(quote_paragraph_open && !line_in_quote)
@@ -4029,27 +4050,6 @@ fn find_stream_safe_boundary_from_with_fences(
                     container_indent,
                 );
             let in_container = !list_stack.is_empty() || !definition_stack.is_empty();
-            // A blockquote opened by the previous line inside the same
-            // container ends at this unquoted line, so the container starts a
-            // new block here even though `at_block_start` is still false. A
-            // metadata delimiter at the container's content indent therefore
-            // opens a (possibly empty) metadata block instead of rendering as
-            // a thematic break.
-            let quoted_block_ended_here = !line_in_quote
-                && index
-                    .checked_sub(1)
-                    .and_then(|previous| lines.get(previous))
-                    .is_some_and(|previous| {
-                        let previous = previous.strip_suffix('\n').unwrap_or(previous);
-                        let previous = previous.trim_end_matches('\r');
-                        let content = list_item_content(previous)
-                            .map(|(_, _, content)| content)
-                            .or_else(|| {
-                                definition_item_content(previous).map(|(_, _, content)| content)
-                            })
-                            .unwrap_or(previous);
-                        strip_blockquote_markers(content, usize::MAX).0 > 0
-                    });
             // A lazy continuation of an open blockquote paragraph is paragraph
             // text, so it cannot open a metadata block.
             let mut footnote_metadata_opener = false;
@@ -4688,7 +4688,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 quote_content_base_indent,
             ) || quote_reference_definition_setext
                 || quote_nested_lazy_setext);
-        if (at_block_start || was_after_reference_definition || after_empty_definition_marker)
+        if (at_block_start
+            || was_after_reference_definition
+            || after_empty_definition_marker
+            || (quoted_block_ended_here && !quote_lazy_continuation))
             && quote_depth == 0
             && !in_quote_block
             && !in_quote_table
@@ -15256,6 +15259,24 @@ mod tests {
             expected,
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_hidden_reference_after_nested_quoted_metadata_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> > ---\nx\n> > ---\n> ---\n[ref]: /u\n---\n>     [^1]:\t\t- \n   \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
