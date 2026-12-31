@@ -4580,7 +4580,10 @@ fn find_stream_safe_boundary_from_with_fences(
             quote_block = list_item_quote_block;
         }
         if let Some(depth) = quote_table_depth {
-            if quote_depth < depth || (quote_depth > 0 && is_markdown_blank(quote_rest)) {
+            if quote_depth < depth
+                || (quote_depth > 0
+                    && (is_markdown_blank(quote_rest) || starts_non_definition_block(quote_rest)))
+            {
                 quote_table_depth = None;
             }
         }
@@ -15313,6 +15316,26 @@ mod tests {
             expected,
             "one-shot: {markdown:?}"
         );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_item_after_quoted_table_with_lazy_continuation_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "1. >        > - a\tb\n   >|---|\n   >|---|\n   > - a\tb\n  x\n \n\t - > | a |";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
