@@ -3263,11 +3263,17 @@ fn find_stream_safe_boundary_from_with_fences(
                                 rewritten.length = rewrite.new_len;
                             }
                             open_fences.push((rewritten, index));
-                        } else if closed_opener.is_some_and(|opener_line| opener_line != top_index)
-                        {
+                        } else if closed_opener.is_some_and(|opener_line| {
+                            opener_line != top_index
+                                && open_fences
+                                    .iter()
+                                    .any(|&(_, open_index)| open_index == opener_line)
+                        }) {
                             // The normalization scan closed a different, nested
                             // frame on this line, so the outer fence is still
-                            // open in the normalized output.
+                            // open in the normalized output. A scan opener the
+                            // boundary scan never opened came from a dedented
+                            // container line and cannot keep this fence open.
                         } else if closed_opener.is_none()
                             && nested_fence_open
                             && nested_fence_scan
@@ -15372,6 +15378,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "  > - x\n> </pre>\n</pre>\n </pre>\n> -\t\n \t1. > [x]: /a\n  \n  \n      ~~~-->\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_fence_closer_after_dedented_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "1.\n   ```\n```\n\t```\n     ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n \t```\n     ```x   ```\n--\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
