@@ -51,6 +51,35 @@ fn compact_slash_command_in_repl_does_not_start_nested_tokio_runtime() {
     fs::remove_dir_all(&workspace).expect("workspace cleanup should succeed");
 }
 
+#[test]
+fn failed_slash_command_keeps_the_repl_open() {
+    let workspace = unique_temp_dir("repl-command-error");
+    let config_home = workspace.join("config-home");
+    let home = workspace.join("home");
+    fs::create_dir_all(&config_home).expect("config home should exist");
+    fs::create_dir_all(&home).expect("home should exist");
+
+    let output = run_claw_repl(
+        &workspace,
+        &config_home,
+        &home,
+        "/session switch missing\n/session exists missing\n/exit\n",
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("error: session not found: missing"),
+        "the failed command should be reported: {stderr:?}"
+    );
+    assert!(
+        stdout.contains("Exists           false") && output.status.success(),
+        "the next command should still run\nstdout:\n{stdout}\n\nstderr:\n{stderr}"
+    );
+
+    fs::remove_dir_all(&workspace).expect("workspace cleanup should succeed");
+}
+
 fn run_claw_repl(
     cwd: &std::path::Path,
     config_home: &std::path::Path,
