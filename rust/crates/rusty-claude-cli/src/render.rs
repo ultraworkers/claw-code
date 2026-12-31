@@ -3937,7 +3937,12 @@ fn find_stream_safe_boundary_from_with_fences(
                         // An unquoted empty footnote definition after a quoted
                         // empty footnote stays lazily inside the quoted container
                         // (and its enclosing list) instead of closing the list.
-                        || is_empty_footnote_definition(line_without_newline))));
+                        || is_empty_footnote_definition(line_without_newline)
+                        // An unquoted fence after a quoted empty footnote is
+                        // lazily inside that quoted container (and its enclosing
+                        // list) and closes as soon as the next unquoted line
+                        // arrives, so it must not close the list container.
+                        || parse_fence_opener(line_without_newline).is_some())));
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
                     top.2 = true;
@@ -15471,6 +15476,24 @@ mod tests {
     {
         let renderer = TerminalRenderer::new();
         let markdown = "Term\n: ```\n>    ```---\n  ```\n\n   ```rust\nfn main() {}\n```\n\n  ```\n   code\n  ```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_html_block_after_lazy_quoted_footnote_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n- item\n    > [^1]:\n```\n   <div>\n```\n\nAfterAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
