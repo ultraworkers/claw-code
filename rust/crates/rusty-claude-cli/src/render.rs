@@ -3844,10 +3844,11 @@ fn find_stream_safe_boundary_from_with_fences(
                     || quote_paragraph_open
                     || was_after_reference_definition
                     || previous_line_in_lazy_quoted_footnote_chain)
-                && !starts_non_definition_block_after_paragraph_at(
+                && (!starts_non_definition_block_after_paragraph_at(
                     line_without_newline,
                     surviving_container_indent,
-                );
+                ) || (previous_line_in_lazy_quoted_footnote_chain
+                    && strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0));
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
                     top.2 = true;
@@ -15129,6 +15130,24 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "text\n   1. item\n\nAfter\n\n  : last\n     : last\n    ```\n : more\n  : last\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_nested_list_after_quoted_empty_footnote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > [^1]:\n> | a |\t|\n   \n   - \n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
