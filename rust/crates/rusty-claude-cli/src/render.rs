@@ -5237,9 +5237,23 @@ fn blockquote_line_continues_paragraph_at_with_base(
     }
     // A list item inside the blockquote only leaves a paragraph open for lazy
     // continuation when its content does not start a nested block (such as an
-    // HTML block or fenced code block).
-    !list_item_content(content)
-        .is_some_and(|_| list_item_paragraph_term_indent(content, 0).is_none())
+    // HTML block or fenced code block). A nested blockquote inside the item
+    // can itself leave a paragraph open through its markers.
+    let Some((_, _, item_content)) = list_item_content(content) else {
+        return true;
+    };
+    let (item_quote_depth, item_rest, item_column) =
+        strip_blockquote_markers_with_column(item_content, usize::MAX);
+    if item_quote_depth > 0 {
+        return blockquote_line_continues_paragraph_at_with_base(
+            item_quote_depth,
+            item_rest,
+            item_column,
+            false,
+            0,
+        );
+    }
+    list_item_paragraph_term_indent(content, 0).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15149,6 +15163,29 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n> | a |\t|\n   \n   - \n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_nested_quoted_list_indented_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > - > >   [z]: /c\ntext  \n\t\t1. y\n  \n    ```x\n";
+        let expected = "• \n│ │   • \n│ │ │ │ text\n│ │ │ │ 1. y\n\n╭─ x\n╰─";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
         for chunk in markdown.split_inclusive('\n') {
