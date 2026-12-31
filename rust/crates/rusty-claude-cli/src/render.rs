@@ -3934,6 +3934,9 @@ fn find_stream_safe_boundary_from_with_fences(
                     surviving_container_indent,
                 ) || (previous_line_in_lazy_quoted_footnote_chain
                     && (strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0
+                        // An unquoted footnote definition after a quoted
+                        // footnote stays lazily inside the quoted container
+                        // (and its enclosing list) instead of closing the list.
                         || is_footnote_definition(line_without_newline))));
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
@@ -15430,6 +15433,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "1.\n   ```\n```\n\t```\n     ```\n     ```x   ```\n```\n-\n- ```\n   ~~~\n   ~~~\n \t```\n     ```x   ```\n--\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_lazy_footnote_chain_before_unclosed_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "a\n\n- > y\n: def\n    > [^1]:\n[^2]:\n```\ncode\n```\n\n``` js\n         ---\nAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
