@@ -2746,6 +2746,10 @@ fn find_stream_safe_boundary_from_with_fences(
     // Whether the previous line entered with a quoted paragraph already open,
     // so it was a paragraph continuation rather than a fresh table header.
     let mut previous_line_quote_paragraph_open_at_start = false;
+    // Whether that open quoted paragraph was only a hidden reference
+    // definition, which does not keep a quoted table header line from starting
+    // a table when a quoted delimiter row follows.
+    let mut previous_line_quote_paragraph_is_reference_definition_at_start = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -2830,6 +2834,12 @@ fn find_stream_safe_boundary_from_with_fences(
         let previous_line_was_quoted_paragraph_continuation =
             previous_line_quote_paragraph_open_at_start;
         previous_line_quote_paragraph_open_at_start = line_quote_paragraph_open_at_start;
+        let line_quote_paragraph_is_reference_definition_at_start =
+            quote_paragraph_is_reference_definition;
+        let previous_line_was_reference_definition_paragraph =
+            previous_line_quote_paragraph_is_reference_definition_at_start;
+        previous_line_quote_paragraph_is_reference_definition_at_start =
+            line_quote_paragraph_is_reference_definition_at_start;
         // A line that opens nothing but empty list items leaves no block
         // behind only when it was actually recognized as a list item; a
         // paragraph continuation that merely looks like one does not.
@@ -4568,6 +4578,20 @@ fn find_stream_safe_boundary_from_with_fences(
                             && !starts_non_definition_block_after_paragraph_at(line, 0)
                             && delimiter_cells.is_some_and(|cells| {
                                 lazy_quoted_table_header_cell_count(line) == Some(cells)
+                            }))
+                        // A quoted table header can also follow a quote
+                        // paragraph that only hid reference definitions. That
+                        // paragraph is not real paragraph content, so the
+                        // header line may still open a table and be indented
+                        // like a lazy quoted header.
+                        || (previous_depth == quote_depth
+                            && quote_depth > 0
+                            && quote_paragraph_open
+                            && previous_line_was_reference_definition_paragraph
+                            && !is_markdown_blank(previous_rest)
+                            && delimiter_cells.is_some_and(|cells| {
+                                lazy_quoted_table_header_cell_count(previous_rest)
+                                    == Some(cells)
                             }))
                 });
             if previous_quote_is_header {
@@ -15167,6 +15191,24 @@ mod tests {
     fn streamed_quoted_nested_list_after_quoted_empty_footnote_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n> | a |\t|\n   \n   - \n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_table_header_after_hidden_reference_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  ># h\n \t>[z]: /l\n >  \t-\t|---|\n\t> - |---|\n\t 1) z\n\n \n\t```x\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
