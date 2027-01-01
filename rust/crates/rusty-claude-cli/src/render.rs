@@ -3987,7 +3987,10 @@ fn find_stream_safe_boundary_from_with_fences(
             while let Some((_, _, nested)) = list_item_content(item_content) {
                 item_content = nested;
             }
-            if !item_content.trim().is_empty() && leading_whitespace(item_content, 0).1 > 0 {
+            if !item_content.trim().is_empty()
+                && (leading_whitespace(item_content, 0).1 > 0
+                    || footnote_definition_starts_indented_code(item_content))
+            {
                 in_indented_code = true;
                 at_block_start = false;
                 quote_open_depth = 0;
@@ -14758,6 +14761,24 @@ mod tests {
     {
         let renderer = TerminalRenderer::new();
         let markdown = "- \n  +++\n   > quote\n+++\n  - item- [ ] task\n+++\n \n+++\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_footnote_list_item_metadata_block_closer_reopen_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- [^1]:\t\t- \n  +++\n   > quote\n+++\n  - item- [ ] task\n+++\n \n+++\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
