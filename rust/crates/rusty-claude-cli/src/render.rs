@@ -2828,30 +2828,28 @@ fn find_stream_safe_boundary_from_with_fences(
                 let raw_line = lines[previous_index];
                 let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
                 let line = line.trim_end_matches('\r');
-                let (mut quote_depth, mut rest, _) =
-                    strip_blockquote_markers_with_column_and_open_depth_and_container(
-                        line,
-                        usize::MAX,
-                        0,
-                        previous_container_indent,
-                    );
-                if quote_depth == 0 {
-                    // A list item can carry the quoted empty footnote (`- > [^1]:`);
-                    // unwrap item markers so the same lazy-continuation chain is
-                    // recognized.
-                    let mut item_content = line;
-                    let mut unwrapped = false;
-                    while let Some((_, _, nested)) = list_item_content(item_content) {
-                        item_content = nested;
-                        unwrapped = true;
-                    }
-                    if unwrapped {
-                        let (item_quote_depth, item_rest, _) =
-                            strip_blockquote_markers_with_column(item_content, usize::MAX);
-                        if item_quote_depth > 0 {
-                            quote_depth = item_quote_depth;
-                            rest = item_rest;
+                let mut quote_depth = 0usize;
+                let mut rest = line;
+                loop {
+                    let (depth, after_quote, _) =
+                        strip_blockquote_markers_with_column_and_open_depth_and_container(
+                            rest,
+                            usize::MAX,
+                            0,
+                            previous_container_indent,
+                        );
+                    quote_depth += depth;
+                    rest = after_quote;
+                    // A list item (quoted or unquoted) can carry the quoted
+                    // empty footnote (`- > [^1]:`, `> - > > [^1]:`); unwrap
+                    // item markers so the same lazy-continuation chain is
+                    // recognized at any nesting depth.
+                    match list_item_content(rest) {
+                        Some((_, _, nested)) => {
+                            rest = nested;
+                            continue;
                         }
+                        None => break,
                     }
                 }
                 if quote_depth > 0 && is_empty_footnote_definition(rest.trim_start()) {
@@ -15655,6 +15653,24 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "> foo\n  > -   \n  > \tz\n</pre>\n  > \tz\n   ```---\n ```  \n     - <div>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+    #[test]
+    fn streamed_quoted_nested_list_empty_footnote_chain_before_table_and_nested_list_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > [^1]:\n> - > > [^1]:\n| a |\t|\n   \n   - ";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
