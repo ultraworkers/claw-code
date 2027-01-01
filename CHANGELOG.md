@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Streamed Markdown keeps the indented loose definition list title continuation loose, matching one-shot rendering (#4305)
+- Streamed Markdown keeps the quoted reference-definition paragraph open for indented continuation, matching one-shot rendering (#4306)
+- Streamed Markdown ends a nested footnote definition before a dedented fence, matching one-shot rendering (#4308)
 
 ## [0.1.386] - 2027-01-01
 
