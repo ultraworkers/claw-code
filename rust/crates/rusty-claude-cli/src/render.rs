@@ -5919,7 +5919,10 @@ fn separate_loose_definition_list_title(markdown: &str) -> String {
         }
         if starts_non_definition_block(bare)
             || (!saw_title && HtmlBlockKind::opens_on(bare, true).is_some())
-            || leading_whitespace(bare, 0).1 > 3
+            // Leading indentation only disqualifies the first title-like line
+            // (it would open an indented code block). After a title, an
+            // indented line remains a lazy continuation of that title.
+            || (!saw_title && leading_whitespace(bare, 0).1 > 3)
         {
             return markdown.to_string();
         }
@@ -15014,6 +15017,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "text\n   1. item\n\n  : more\n\n  : last\n    ```\n  [z]: /c  > [z]: /e\n  : more\n  : last\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_loose_definition_list_indented_title_lazy_continuation_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n   1. item\n\n  : more\n\n  : last\n    ```\n  [z]: /c  > [z]: /e\n      : more\n  : last\n  : last\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
