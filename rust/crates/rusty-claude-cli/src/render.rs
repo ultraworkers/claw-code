@@ -2831,7 +2831,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 let mut quote_depth = 0usize;
                 let mut rest = line;
                 loop {
-                    let (depth, after_quote, _) =
+                    let (depth, after_quote, after_quote_column) =
                         strip_blockquote_markers_with_column_and_open_depth_and_container(
                             rest,
                             usize::MAX,
@@ -2844,13 +2844,27 @@ fn find_stream_safe_boundary_from_with_fences(
                     // empty footnote (`- > [^1]:`, `> - > > [^1]:`); unwrap
                     // item markers so the same lazy-continuation chain is
                     // recognized at any nesting depth.
-                    match list_item_content(rest) {
-                        Some((_, _, nested)) => {
-                            rest = nested;
-                            continue;
-                        }
-                        None => break,
+                    if let Some((_, _, nested)) = list_item_content(rest) {
+                        rest = nested;
+                        continue;
                     }
+                    // A quoted list item keeps its content indent open, so a
+                    // nested quote marker indented to that content
+                    // (`>     > [^1]:`) is still inside the quote even though
+                    // it exceeds the three-column blockquote marker budget.
+                    if let Some((list_quote_depth, content_indent)) = quote_list_content_indent {
+                        if quote_depth == list_quote_depth {
+                            if let Some(after_indent) = consume_leading_whitespace_columns(
+                                rest,
+                                after_quote_column,
+                                content_indent,
+                            ) {
+                                rest = after_indent;
+                                continue;
+                            }
+                        }
+                    }
+                    break;
                 }
                 if quote_depth > 0 && is_empty_footnote_definition(rest.trim_start()) {
                     found = true;
@@ -5817,6 +5831,38 @@ fn leading_whitespace(line: &str, start_column: usize) -> (usize, usize) {
         }
     }
     (bytes, columns)
+}
+
+/// Consumes exactly `columns` columns of leading spaces and tabs, or returns
+/// `None` when the line is indented less (or a tab crosses the boundary).
+fn consume_leading_whitespace_columns(
+    line: &str,
+    start_column: usize,
+    columns: usize,
+) -> Option<&str> {
+    let mut bytes = 0usize;
+    let mut column = 0usize;
+    for ch in line.chars() {
+        if column >= columns {
+            break;
+        }
+        match ch {
+            ' ' => {
+                bytes += 1;
+                column += 1;
+            }
+            '\t' => {
+                let width = 4 - (start_column + column) % 4;
+                if column + width > columns {
+                    return None;
+                }
+                bytes += 1;
+                column += width;
+            }
+            _ => break,
+        }
+    }
+    (column >= columns).then_some(&line[bytes..])
 }
 
 /// Returns `(marker indent, content indent, content)` when `line` starts a definition.
@@ -15695,6 +15741,25 @@ mod tests {
     fn streamed_indented_code_after_quoted_metadata_opener_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "> > ---\nx\n> > ---\n> ---\n     code\n---\n>     [^1]:\t\t- \n   \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_nested_lazy_footnote_fence_before_html_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n> \t- x\n>     > [^1]:\n```\n   <div>\n> code\n```\nAfterAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
