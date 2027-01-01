@@ -4866,11 +4866,15 @@ fn find_stream_safe_boundary_from_with_fences(
                 // A new nested blockquote level interrupts any paragraph open
                 // at a shallower quote level, so an indented continuation
                 // starts an indented code block inside the nested quote
-                // instead of lazily continuing that paragraph. A reference
-                // definition on the previous line also keeps a lazy paragraph
-                // open, so an indented quoted continuation stays paragraph
-                // text.
-                quoted_paragraph_open || was_after_reference_definition,
+                // instead of lazily continuing that paragraph.
+                // A reference definition on the previous line also keeps a
+                // lazy paragraph open inside a lazily quoted footnote
+                // container, so an indented quoted continuation stays
+                // paragraph text. A fresh quote after the definition starts
+                // its own block instead.
+                quoted_paragraph_open
+                    || (was_after_reference_definition
+                        && previous_line_in_lazy_quoted_footnote_chain),
                 quote_content_base_indent,
             ) || quote_reference_definition_setext
                 || quote_nested_lazy_setext
@@ -15915,6 +15919,25 @@ mod tests {
     fn streamed_lazy_quoted_setext_after_hidden_reference_definition_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "text\n    [z]: /g\n\n> \t```\n\t```x\n- \n    [z]: /g\n> ===\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---          ~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_tab_code_after_hidden_definition_before_html_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > -   \n  > \tz\n> > quote\n  > -   \n[ref]: https://example.com\n  > \tz\n </pre>\n   ```---\n ```  \n***\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
