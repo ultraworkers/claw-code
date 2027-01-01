@@ -4120,7 +4120,17 @@ fn find_stream_safe_boundary_from_with_fences(
         {
             quote_list_content_indent = None;
         }
-        if quote_depth > 0 && quote_indent <= 3 {
+        // A quoted setext underline (`> -   `) is not an empty list item,
+        // even though it has list marker syntax. Recording a list content
+        // indent here would rebase a following tab-indented code line inside
+        // the quote so it looks like paragraph text and keeps lazy
+        // continuations alive after the quote ends.
+        if quote_depth > 0
+            && quote_indent <= 3
+            && !(quote_paragraph_open
+                && quote_indent >= quote_content_base_indent
+                && is_setext_underline(quote_content))
+        {
             if let Some((_, content_indent, _)) = list_item_content(quote_content) {
                 quote_list_content_indent = Some((quote_depth, quote_indent + content_indent));
             }
@@ -15569,6 +15579,26 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n: def\n    > [^1]:\n``` js\n    > [^1]:\n[^2]:\n```\ncode\n> ```\n\n``` js\n         ---\nAfter";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_setext_underline_before_tab_indented_code_and_html_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "> foo\n  > -   \n  > \tz\n</pre>\n  > \tz\n   ```---\n ```  \n     - <div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
