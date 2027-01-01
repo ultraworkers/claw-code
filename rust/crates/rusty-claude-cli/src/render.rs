@@ -4853,8 +4853,12 @@ fn find_stream_safe_boundary_from_with_fences(
                 // A new nested blockquote level interrupts any paragraph open
                 // at a shallower quote level, so an indented continuation
                 // starts an indented code block inside the nested quote
-                // instead of lazily continuing that paragraph.
-                quote_paragraph_open && quote_depth <= quote_open_depth,
+                // instead of lazily continuing that paragraph. A reference
+                // definition on the previous line also keeps a lazy paragraph
+                // open, so an indented quoted continuation stays paragraph
+                // text.
+                (quote_paragraph_open && quote_depth <= quote_open_depth)
+                    || was_after_reference_definition,
                 quote_content_base_indent,
             ) || quote_reference_definition_setext
                 || quote_nested_lazy_setext);
@@ -15835,6 +15839,24 @@ mod tests {
     {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n \n: def> [^1]:\n    [^2]:\n```\ncode\n```\n> \n \n  ~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_indented_fence_after_quoted_footnote_reference_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [^1]:\n [x]: /a\n>         ```\n</pre>\n2) y\n  \n    ```x\n```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
