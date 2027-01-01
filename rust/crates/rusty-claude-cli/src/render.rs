@@ -2682,6 +2682,7 @@ fn find_stream_safe_boundary_from_with_fences(
     // blank lines while a nested list or definition remains open. Splitting
     // inside one would turn a following continuation into a top-level block.
     let mut footnote_open = false;
+    let mut footnote_container_indent = 0usize;
     let mut at_block_start = true;
     let mut in_indented_code = false;
     let mut html_block: Option<HtmlBlockKind> = None;
@@ -3649,8 +3650,28 @@ fn find_stream_safe_boundary_from_with_fences(
             continue;
         }
 
-        if is_footnote_definition_at(line_without_newline, container_indent) {
+        // A footnote definition can be indented relative to the surviving
+        // outer container while a deeper nested list item on the same line
+        // is dedented; measure it against the surviving list/definition
+        // indent rather than the innermost open item.
+        let footnote_base_indent = list_stack
+            .iter()
+            .rev()
+            .map(|&(_, content, _)| content)
+            .find(|&content| content <= line_indent)
+            .into_iter()
+            .chain(
+                definition_stack
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&content| content <= line_indent),
+            )
+            .max()
+            .unwrap_or(0);
+        if is_footnote_definition_at(line_without_newline, footnote_base_indent) {
             footnote_open = true;
+            footnote_container_indent = footnote_base_indent;
             if footnote_definition_starts_indented_code(line_without_newline) {
                 in_indented_code = true;
                 if !boundaries_blocked {
@@ -4467,6 +4488,9 @@ fn find_stream_safe_boundary_from_with_fences(
                 .map(|&(_, content, _)| content)
                 .into_iter()
                 .chain(definition_stack.last().copied())
+                // A fence following a footnote definition is scoped to the
+                // footnote's container until a dedented line closes it.
+                .chain(footnote_open.then_some(footnote_container_indent))
                 .max()
                 .unwrap_or(0);
             parse_fence_opener_at(line_without_newline, base_indent).or_else(|| {
@@ -15564,6 +15588,24 @@ mod tests {
         assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 
+    #[test]
+    fn streamed_footnote_definition_after_nested_list_keeps_trailing_fence_open_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n>  \n1. - x\n: def> [^1]:\n    [^2]:\n```\ncode\n```\n> \nAfter";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
     #[test]
     fn streamed_lazy_quoted_footnote_fence_content_before_top_level_fence_matches_one_shot_rendering(
     ) {
