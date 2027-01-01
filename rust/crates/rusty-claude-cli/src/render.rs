@@ -3588,6 +3588,34 @@ fn find_stream_safe_boundary_from_with_fences(
             .max()
             .unwrap_or(0);
         let indented = line_indent >= container_indent.saturating_add(4);
+        let line_in_quote = strip_blockquote_markers_with_column_and_open_depth_and_container(
+            line_without_newline,
+            usize::MAX,
+            quote_open_depth,
+            container_indent,
+        )
+        .0 > 0;
+        // A blockquote opened by the previous line inside the same container
+        // ends at this unquoted line, so the container starts a new block here
+        // even though `at_block_start` is still false. A metadata delimiter at
+        // the container's content indent therefore opens a (possibly empty)
+        // metadata block instead of rendering as a thematic break, and a
+        // reference definition starts a new hidden block.
+        let quoted_block_ended_here = !line_in_quote
+            && index
+                .checked_sub(1)
+                .and_then(|previous| lines.get(previous))
+                .is_some_and(|previous| {
+                    let previous = previous.strip_suffix('\n').unwrap_or(previous);
+                    let previous = previous.trim_end_matches('\r');
+                    let content = list_item_content(previous)
+                        .map(|(_, _, content)| content)
+                        .or_else(|| {
+                            definition_item_content(previous).map(|(_, _, content)| content)
+                        })
+                        .unwrap_or(previous);
+                    strip_blockquote_markers(content, usize::MAX).0 > 0
+                });
         if in_indented_code && !indented {
             in_indented_code = false;
             at_block_start = true;
@@ -3617,6 +3645,12 @@ fn find_stream_safe_boundary_from_with_fences(
                 // following indented line is paragraph continuation text
                 // rather than indented code.
                 || (at_block_start && !was_after_reference_definition)
+                // A quoted metadata block ends at this unquoted indented line,
+                // so it starts an indented code block at the surviving level
+                // even though the blockquote kept `at_block_start` false.
+                || (quoted_block_ended_here
+                    && !quote_paragraph_open
+                    && !was_after_reference_definition)
                 // An empty definition item (`: `) leaves no paragraph behind
                 // while `at_block_start` is still false on the next line, so
                 // an indented line starts an indented code block inside the
@@ -3687,34 +3721,6 @@ fn find_stream_safe_boundary_from_with_fences(
             || list_stack
                 .last()
                 .is_some_and(|&(_, _, has_content)| !has_content);
-        let line_in_quote = strip_blockquote_markers_with_column_and_open_depth_and_container(
-            line_without_newline,
-            usize::MAX,
-            quote_open_depth,
-            container_indent,
-        )
-        .0 > 0;
-        // A blockquote opened by the previous line inside the same container
-        // ends at this unquoted line, so the container starts a new block here
-        // even though `at_block_start` is still false. A metadata delimiter at
-        // the container's content indent therefore opens a (possibly empty)
-        // metadata block instead of rendering as a thematic break, and a
-        // reference definition starts a new hidden block.
-        let quoted_block_ended_here = !line_in_quote
-            && index
-                .checked_sub(1)
-                .and_then(|previous| lines.get(previous))
-                .is_some_and(|previous| {
-                    let previous = previous.strip_suffix('\n').unwrap_or(previous);
-                    let previous = previous.trim_end_matches('\r');
-                    let content = list_item_content(previous)
-                        .map(|(_, _, content)| content)
-                        .or_else(|| {
-                            definition_item_content(previous).map(|(_, _, content)| content)
-                        })
-                        .unwrap_or(previous);
-                    strip_blockquote_markers(content, usize::MAX).0 > 0
-                });
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
                 !(quote_paragraph_open && !line_in_quote)
@@ -15671,6 +15677,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n> - > > [^1]:\n| a |\t|\n   \n   - ";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_indented_code_after_quoted_metadata_opener_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> > ---\nx\n> > ---\n> ---\n     code\n---\n>     [^1]:\t\t- \n   \n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
