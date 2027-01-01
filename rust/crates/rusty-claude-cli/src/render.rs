@@ -3693,6 +3693,17 @@ fn find_stream_safe_boundary_from_with_fences(
             continue;
         }
 
+        // An old-style footnote definition nested inside a list or definition
+        // container ends once that container ends and the next line is
+        // dedented below the footnote's container indent.
+        if footnote_open
+            && footnote_container_indent > 0
+            && definition_stack.is_empty()
+            && list_stack.is_empty()
+            && line_indent < footnote_container_indent
+        {
+            footnote_open = false;
+        }
         // A footnote definition can be indented relative to the surviving
         // outer container while a deeper nested list item on the same line
         // is dedented; measure it against the surviving list/definition
@@ -15806,6 +15817,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n---\n   \n     code\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+    #[test]
+    fn streamed_footnote_in_definition_item_ends_before_unclosed_fence_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n \n: def> [^1]:\n    [^2]:\n```\ncode\n```\n> \n \n  ~~~\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
