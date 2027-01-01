@@ -2741,9 +2741,10 @@ fn find_stream_safe_boundary_from_with_fences(
     // closer can turn it into a metadata delimiter. Bound the hold like the
     // link-reference deferral so an unclosed opener cannot buffer the rest
     // of the stream indefinitely.
-    // Stored as (marker, start, opener quote depth). Quoted metadata content
-    // is not paragraph text, so its quote paragraph state must stay closed.
-    let mut pending_metadata_openers: Vec<(char, usize, usize)> = Vec::new();
+    // Stored as (marker, start, opener quote depth, opened inside footnote).
+    // Quoted metadata content is not paragraph text, so its quote paragraph
+    // state must stay closed.
+    let mut pending_metadata_openers: Vec<(char, usize, usize, bool)> = Vec::new();
     // A pending metadata block closed by the previous line holds boundaries
     // like a top-level metadata close until a visible block arrives.
     let mut closed_pending_metadata_block = false;
@@ -2938,18 +2939,27 @@ fn find_stream_safe_boundary_from_with_fences(
         // before retiring the opener that this line closes.
         let boundaries_blocked = pending_metadata_openers
             .first()
-            .is_some_and(|&(_, start, _)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
+            .is_some_and(|&(_, start, _, _)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
         // A delimiter can close one pending metadata block and open the next
         // one on the same line (for example `+++` closing and reopening), but
         // a line inside an HTML block is literal HTML content and cannot close
-        // a metadata block opened in an earlier container.
+        // a metadata block opened in an earlier container. A closing delimiter
+        // consumed by a footnote container also ends the footnote, so it cannot
+        // reopen a metadata block on the same line.
         let closes_pending_metadata_opener = html_block.is_none()
             && pending_metadata_openers
                 .iter()
-                .any(|&(marker, _, _)| is_metadata_block_closing(line_without_newline, marker));
+                .any(|&(marker, _, _, _)| is_metadata_block_closing(line_without_newline, marker));
+        let closed_footnote_metadata_opener = html_block.is_none()
+            && pending_metadata_openers
+                .iter()
+                .any(|&(marker, _, _, footnote)| {
+                    footnote && is_metadata_block_closing(line_without_newline, marker)
+                });
         if html_block.is_none() {
-            pending_metadata_openers
-                .retain(|&(marker, _, _)| !is_metadata_block_closing(line_without_newline, marker));
+            pending_metadata_openers.retain(|&(marker, _, _, _)| {
+                !is_metadata_block_closing(line_without_newline, marker)
+            });
         }
         if closed_pending_metadata_block {
             hold_after_metadata = true;
@@ -4141,7 +4151,7 @@ fn find_stream_safe_boundary_from_with_fences(
         let in_pending_quoted_metadata_content =
             pending_metadata_openers
                 .iter()
-                .any(|&(_, _, opener_quote_depth)| {
+                .any(|&(_, _, opener_quote_depth, _)| {
                     opener_quote_depth > 0 && quote_depth >= opener_quote_depth
                 });
         if quote_block.is_some_and(|block| quote_depth < block.depth()) {
@@ -4216,7 +4226,7 @@ fn find_stream_safe_boundary_from_with_fences(
         // blocks (such as list items) are only recognized by pulldown-cmark
         // when a later raw closing delimiter exists, so hold boundaries until
         // that delimiter arrives instead of splitting before it.
-        if quote_block.is_none() {
+        if quote_block.is_none() && !closed_footnote_metadata_opener {
             let (metadata_quote_depth, metadata_quote_rest, metadata_quote_column) =
                 strip_blockquote_markers_with_column_and_open_depth_and_container(
                     line_without_newline,
@@ -4504,7 +4514,12 @@ fn find_stream_safe_boundary_from_with_fences(
                         metadata_open = Some(marker);
                         at_block_start = false;
                     } else {
-                        pending_metadata_openers.push((marker, line_start, metadata_quote_depth));
+                        pending_metadata_openers.push((
+                            marker,
+                            line_start,
+                            metadata_quote_depth,
+                            footnote_metadata_opener,
+                        ));
                     }
                     paragraph_term_indent = None;
                     quote_paragraph_open = false;
@@ -16004,6 +16019,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n: def\n    > [^1]:\n[^2]:\n```\ncode\n    > [^1]:\n```\n\n ``` js\n         ---After";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_closed_footnote_metadata_opener_before_footnote_thematic_break_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[^1]:---\n[ref]: /url\n---\n[^1]:---\n---\n| a | b |\n<div>\n\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
