@@ -4655,7 +4655,12 @@ fn find_stream_safe_boundary_from_with_fences(
                 // quote (lazily), where pulldown-cmark closes that empty
                 // quoted container as soon as the next unquoted line arrives.
                 // Do not swallow the following lines as a top-level HTML block.
+                // The unquoted line opens the quoted footnote paragraph, so a
+                // later lazily continued complete tag (such as `</pre>`) is
+                // inline HTML and cannot start a top-level HTML block.
                 paragraph_term_indent = None;
+                quote_paragraph_open = true;
+                at_block_start = false;
                 continue;
             }
             in_indented_code = false;
@@ -16082,6 +16087,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "[^1]:---\n[ref]: /url\n---\n[^1]:---\n---\n| a | b |\n<div>\n\n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_lazy_quoted_footnote_inline_html_before_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [^1]:\n[x]: /a\n</pre>\n</pre>\n2) y\n  \n    ```x\n```x\n</pre>\n>   \n   \n\t```\n2) y\n\t```\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
