@@ -4768,7 +4768,7 @@ fn find_stream_safe_boundary_from_with_fences(
                         // paragraph is not real paragraph content, so the
                         // header line may still open a table and be indented
                         // like a lazy quoted header.
-                        || (previous_depth == quote_depth
+                        || (previous_depth <= quote_depth
                             && quote_depth > 0
                             && quote_paragraph_open
                             && previous_line_was_reference_definition_paragraph
@@ -15960,6 +15960,26 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "a\n\n: def\n    > [^1]:\n   [^2]:\n```\ncode\n```\n\n``` js\n         ---\n     After";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_lazy_quoted_table_header_after_hidden_definition_before_indented_code_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "  ># h\n>  \t>[z]: /l\n >  \t-\t|---|\n> \t> - |---|\n\t 1) z\n\n \n\t```x\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
