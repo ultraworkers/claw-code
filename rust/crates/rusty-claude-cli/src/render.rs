@@ -4842,6 +4842,7 @@ fn find_stream_safe_boundary_from_with_fences(
         let empty_list_item_shallower_than_paragraph = quote_paragraph_open
             && quote_depth < quote_open_depth
             && is_empty_list_marker_line(quote_content);
+        let quoted_paragraph_open = quote_paragraph_open && quote_depth <= quote_open_depth;
         let quote_line_continues = quote_depth > 0
             && !in_quote_block
             && !in_quote_table
@@ -4857,11 +4858,19 @@ fn find_stream_safe_boundary_from_with_fences(
                 // definition on the previous line also keeps a lazy paragraph
                 // open, so an indented quoted continuation stays paragraph
                 // text.
-                (quote_paragraph_open && quote_depth <= quote_open_depth)
-                    || was_after_reference_definition,
+                quoted_paragraph_open || was_after_reference_definition,
                 quote_content_base_indent,
             ) || quote_reference_definition_setext
-                || quote_nested_lazy_setext);
+                || quote_nested_lazy_setext
+                // A hidden reference definition only acts as an open paragraph
+                // for indented lazy continuation; it cannot be underlined by a
+                // quoted setext marker. Without an actual quoted paragraph, a
+                // quoted `===` line starts a new paragraph that later unquoted
+                // type-7 HTML tag lines can lazily continue.
+                || (was_after_reference_definition
+                    && !quoted_paragraph_open
+                    && is_setext_underline(quote_content)
+                    && !is_thematic_break(quote_content)));
         if (at_block_start
             || was_after_reference_definition
             || after_empty_definition_marker
@@ -15857,6 +15866,24 @@ mod tests {
     fn streamed_list_indented_fence_after_quoted_footnote_reference_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n [x]: /a\n>         ```\n</pre>\n2) y\n  \n    ```x\n```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_lazy_quoted_setext_after_hidden_reference_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n    [z]: /g\n\n> \t```\n\t```x\n- \n    [z]: /g\n> ===\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---          ~~~\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
