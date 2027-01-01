@@ -3763,7 +3763,14 @@ fn find_stream_safe_boundary_from_with_fences(
                 .is_some_and(|&(_, _, has_content)| !has_content);
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
+                // A definition marker dedented below every open list item
+                // closes those list containers instead of continuing a
+                // definition list nested inside them.
+                let survives_list_container = list_stack
+                    .iter()
+                    .any(|&(_, content_indent, _)| content_indent <= *marker_indent);
                 !(quote_paragraph_open && !line_in_quote)
+                    && (list_stack.is_empty() || survives_list_container)
                     && (!definition_stack.is_empty()
                         || paragraph_term_indent
                             .is_some_and(|term_indent| *marker_indent >= term_indent))
@@ -4063,7 +4070,17 @@ fn find_stream_safe_boundary_from_with_fences(
                     .last()
                     .is_some_and(|&(_, content, _)| content > indent)
                 {
-                    list_stack.pop();
+                    let Some((_, content_indent, _)) = list_stack.pop() else {
+                        break;
+                    };
+                    // Definition items nested inside the closed list item end
+                    // with it instead of surviving as a stale container.
+                    while definition_stack
+                        .last()
+                        .is_some_and(|&definition_content| definition_content > content_indent)
+                    {
+                        definition_stack.pop();
+                    }
                     closed_item = true;
                 }
                 line_closed_list_item = closed_item;
@@ -16082,6 +16099,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "[^1]:---\n[ref]: /url\n---\n[^1]:---\n---\n| a | b |\n<div>\n\n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_list_after_list_dedent_before_paragraph_fence_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "      code\ntext\n- item\ntext\n      code\n\n  : more\n\n : last\n    ```\n</pre>\n   > quote\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
