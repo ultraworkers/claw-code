@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Streamed Markdown keeps a quoted setext line after a hidden reference definition as a paragraph, matching one-shot rendering (#4309)
+- Streamed Markdown keeps pending quoted metadata content out of lazy paragraphs, matching one-shot rendering (#4310)
 
 ## [0.1.387] - 2027-01-01
 
