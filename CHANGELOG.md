@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.392] - 2027-01-01
+
+### Fixed
+
+- Streamed Markdown keeps a footnote metadata closer from reopening a metadata block, matching one-shot rendering (#4320)
+- Streamed Markdown keeps a definition item across a lazy quoted footnote fence, matching one-shot rendering (#4321)
+- Streamed Markdown recognizes footnote indented code in list item content, matching one-shot rendering (#4322)
+
 ## [0.1.391] - 2027-01-01
 
 ### Fixed
