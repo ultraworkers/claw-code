@@ -2741,7 +2741,9 @@ fn find_stream_safe_boundary_from_with_fences(
     // closer can turn it into a metadata delimiter. Bound the hold like the
     // link-reference deferral so an unclosed opener cannot buffer the rest
     // of the stream indefinitely.
-    let mut pending_metadata_openers: Vec<(char, usize)> = Vec::new();
+    // Stored as (marker, start, opener quote depth). Quoted metadata content
+    // is not paragraph text, so its quote paragraph state must stay closed.
+    let mut pending_metadata_openers: Vec<(char, usize, usize)> = Vec::new();
     // A pending metadata block closed by the previous line holds boundaries
     // like a top-level metadata close until a visible block arrives.
     let mut closed_pending_metadata_block = false;
@@ -2933,7 +2935,7 @@ fn find_stream_safe_boundary_from_with_fences(
         // before retiring the opener that this line closes.
         let boundaries_blocked = pending_metadata_openers
             .first()
-            .is_some_and(|&(_, start)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
+            .is_some_and(|&(_, start, _)| line_end.saturating_sub(start) < MAX_DEFERRED_BYTES);
         // A delimiter can close one pending metadata block and open the next
         // one on the same line (for example `+++` closing and reopening), but
         // a line inside an HTML block is literal HTML content and cannot close
@@ -2941,10 +2943,10 @@ fn find_stream_safe_boundary_from_with_fences(
         let closes_pending_metadata_opener = html_block.is_none()
             && pending_metadata_openers
                 .iter()
-                .any(|&(marker, _)| is_metadata_block_closing(line_without_newline, marker));
+                .any(|&(marker, _, _)| is_metadata_block_closing(line_without_newline, marker));
         if html_block.is_none() {
             pending_metadata_openers
-                .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
+                .retain(|&(marker, _, _)| !is_metadata_block_closing(line_without_newline, marker));
         }
         if closed_pending_metadata_block {
             hold_after_metadata = true;
@@ -4125,6 +4127,15 @@ fn find_stream_safe_boundary_from_with_fences(
                 quote_open_depth,
                 container_indent,
             );
+        // Quoted lines inside a pending metadata opener are metadata content,
+        // not paragraph text, so they must not keep a lazy quote paragraph
+        // open for a following unquoted line.
+        let in_pending_quoted_metadata_content =
+            pending_metadata_openers
+                .iter()
+                .any(|&(_, _, opener_quote_depth)| {
+                    opener_quote_depth > 0 && quote_depth >= opener_quote_depth
+                });
         if quote_block.is_some_and(|block| quote_depth < block.depth()) {
             quote_block = None;
         }
@@ -4485,7 +4496,7 @@ fn find_stream_safe_boundary_from_with_fences(
                         metadata_open = Some(marker);
                         at_block_start = false;
                     } else {
-                        pending_metadata_openers.push((marker, line_start));
+                        pending_metadata_openers.push((marker, line_start, metadata_quote_depth));
                     }
                     paragraph_term_indent = None;
                     quote_paragraph_open = false;
@@ -4846,6 +4857,7 @@ fn find_stream_safe_boundary_from_with_fences(
             && !in_quote_block
             && !in_quote_table
             && !empty_list_item_shallower_than_paragraph
+            && !in_pending_quoted_metadata_content
             && (blockquote_line_continues_paragraph_at_with_base(
                 quote_depth,
                 quote_rest,
@@ -15857,6 +15869,25 @@ mod tests {
     fn streamed_list_indented_fence_after_quoted_footnote_reference_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n [x]: /a\n>         ```\n</pre>\n2) y\n  \n    ```x\n```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_metadata_lazy_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "> ---\n> x\n: def\n---\n      [ref]: /u\n---\n>     [^1]:\t\t- \n   \n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
