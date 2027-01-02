@@ -3809,6 +3809,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 // lazy quoted footnote fence), so a following paragraph starts
                 // outside the definition list.
                 || (at_block_start && paragraph_term_indent.is_none()))
+                // A hidden link reference definition inside the definition
+                // item does not close it; pulldown-cmark keeps the container
+                // open across the hidden definition line.
+                && reference_definition_line_end_at(line_without_newline, content_indent).is_none()
                 // A quoted line after a quoted empty footnote stays inside
                 // its enclosing container, and an unquoted fence or empty
                 // footnote stays lazily inside the quoted footnote; none
@@ -16151,6 +16155,24 @@ mod tests {
     fn streamed_lazy_quoted_footnote_inline_html_before_list_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n[x]: /a\n</pre>\n</pre>\n2) y\n  \n    ```x\n```x\n</pre>\n>   \n   \n\t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_item_reference_before_footnote_fence_pair_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n    > [^1]:\n[x]: /a\n   [^2]:\n```\ncode\n```\n\n``` js\n```\n \n     After";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
