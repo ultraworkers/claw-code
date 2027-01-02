@@ -5029,7 +5029,13 @@ fn find_stream_safe_boundary_from_with_fences(
                 // that line starts a new block.
                 at_block_start = previous_line_in_lazy_quoted_footnote_chain;
                 after_reference_definition = true;
-                quote_open_depth = 0;
+                // Keep the quote paragraph depth when the definition lazily
+                // continues a quoted empty footnote, so a following quoted
+                // line still continues that lazy paragraph instead of
+                // starting a new block that would end the paragraph early.
+                if !previous_line_in_lazy_quoted_footnote_chain {
+                    quote_open_depth = 0;
+                }
                 continue;
             }
         }
@@ -16324,6 +16330,24 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> ---\n       [ref]: /u\n> x\n: def\n---\n       [ref]: /u\n--->     [^1]:\t\t- \n   \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_lazy_quoted_reference_definition_and_tag_before_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [^1]:\n [x]: /a\n</pre>\n>         ```\n</pre>\n2) y\n  \n     ```x\n```x</pre>\n  \n   \n\t```\n2) y\n\t```\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
