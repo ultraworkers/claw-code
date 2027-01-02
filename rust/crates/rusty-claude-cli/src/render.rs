@@ -2921,6 +2921,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 // The unquoted line ends the lazy quoted footnote container
                 // too, so a following fence is not scoped to a stale indent.
                 footnote_open = false;
+                // The line also starts a fresh block in the outer container,
+                // so a dedented paragraph closes any open definition item
+                // instead of being treated as a lazy continuation.
+                at_block_start = true;
                 if let Some(start) = lazy_quoted_footnote_fence_start.take() {
                     lazy_quoted_footnote_fence_content_ranges.push((start, index));
                 }
@@ -16444,6 +16448,26 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "text\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n  \"Title\"\n> ===\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---          ~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    #[test]
+    fn streamed_definition_list_lazy_quoted_footnote_hidden_definition_fence_and_labeled_fence_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n    > [^1]:\n[^2]:\n```\n  > quote\ncode\n    > [^1]:\n```\n\n ``` js\n         ---After";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
