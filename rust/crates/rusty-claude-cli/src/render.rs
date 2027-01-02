@@ -2950,11 +2950,22 @@ fn find_stream_safe_boundary_from_with_fences(
             && pending_metadata_openers
                 .iter()
                 .any(|&(marker, _, _, _)| is_metadata_block_closing(line_without_newline, marker));
+        // A quoted footnote metadata opener ends when its blockquote closes, so a
+        // later unquoted closing delimiter belongs to a new block instead of the
+        // closed quote's opener.
+        let line_quote_depth = strip_blockquote_markers_with_column_and_open_depth(
+            line_without_newline,
+            usize::MAX,
+            quote_open_depth,
+        )
+        .0;
         let closed_footnote_metadata_opener = html_block.is_none()
             && pending_metadata_openers
                 .iter()
-                .any(|&(marker, _, _, footnote)| {
-                    footnote && is_metadata_block_closing(line_without_newline, marker)
+                .any(|&(marker, _, opener_quote_depth, footnote)| {
+                    footnote
+                        && opener_quote_depth <= line_quote_depth
+                        && is_metadata_block_closing(line_without_newline, marker)
                 });
         if html_block.is_none() {
             pending_metadata_openers.retain(|&(marker, _, _, _)| {
@@ -16413,6 +16424,26 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n<div>\n   \n     code\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_footnote_metadata_opener_before_footnote_metadata_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "[^1]:---\n[ref]: /url\n---\n> [^1]:---\n[^1]:---\n---\n| a | b |\n<div>\n\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
