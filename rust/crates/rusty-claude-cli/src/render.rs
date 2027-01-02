@@ -4173,12 +4173,17 @@ fn find_stream_safe_boundary_from_with_fences(
             );
         // Quoted lines inside a pending metadata opener are metadata content,
         // not paragraph text, so they must not keep a lazy quote paragraph
-        // open for a following unquoted line.
+        // open for a following unquoted line. Only an opener whose blockquote
+        // is still open applies: an unquoted line closes that quote, and a
+        // later quoted line starts a fresh paragraph (which a following
+        // unquoted delimiter cannot underline).
         let in_pending_quoted_metadata_content =
             pending_metadata_openers
                 .iter()
                 .any(|&(_, _, opener_quote_depth, _)| {
-                    opener_quote_depth > 0 && quote_depth >= opener_quote_depth
+                    opener_quote_depth > 0
+                        && quote_open_depth >= opener_quote_depth
+                        && quote_depth >= opener_quote_depth
                 });
         if quote_block.is_some_and(|block| quote_depth < block.depth()) {
             quote_block = None;
@@ -16211,6 +16216,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n[x]: /a\n> </pre>\n</pre>\n2) y\n  \n    ```x\n```x\n</pre>\n>   \n   \n  \t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_paragraph_after_indented_code_before_metadata_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> ---\n       [ref]: /u\n> x\n: def\n---\n       [ref]: /u\n--->     [^1]:\t\t- \n   \n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
