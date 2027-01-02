@@ -47,11 +47,15 @@ To make that binary available in new PowerShell windows:
 
 ```powershell
 $InstallRoot = "$env:LOCALAPPDATA\Programs\claw"
-[Environment]::SetEnvironmentVariable(
-  "Path",
-  [Environment]::GetEnvironmentVariable("Path", "User") + ";$InstallRoot",
-  "User"
-)
+# Read the user path without copying system entries into it.
+$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+# Skip the update if a previous installation already added this directory.
+if (($UserPath -split ';') -notcontains $InstallRoot) {
+  # Join only populated values so an empty user path starts with the install directory.
+  $NewPath = (@($UserPath, $InstallRoot) | Where-Object { $_ }) -join ';'
+  # Save the updated path for future PowerShell sessions.
+  [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+}
 ```
 
 Open a new terminal before running `claw --help` from another directory.
