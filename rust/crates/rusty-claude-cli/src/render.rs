@@ -2770,10 +2770,10 @@ fn find_stream_safe_boundary_from_with_fences(
     // fence would still need rewriting in a later chunk.
     let carried_nested_fence_released = !initial_nested_fences.stack.is_empty();
     let mut nested_fence_container_ended = carried_nested_fence_released;
-    // Number of releasable paragraph lines seen since an ended container
-    // released into the deferred release check. Releasing on the very first
-    // paragraph line lets a split happen before later nested fence pairs that
-    // can widen an opener inside the ended HTML block, so require two.
+    // Number of completed paragraphs seen since an ended container
+    // released into the deferred release check. Releasing on an earlier
+    // paragraph lets a split happen before later nested fence pairs that can
+    // widen an opener inside the ended HTML block, so require three.
     let mut nested_fence_release_paragraphs = 0usize;
     let mut nested_fence_hold_released = carried_nested_fence_released;
     let mut nested_fence_fence_like_after_end = false;
@@ -3046,7 +3046,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 // multi-line paragraph must not release the hold before a
                 // later fence pair can still widen the earlier opener.
                 nested_fence_release_paragraphs += 1;
-                if nested_fence_release_paragraphs >= 2 {
+                if nested_fence_release_paragraphs >= 3 {
                     nested_fence_hold_released = true;
                 }
             }
@@ -16521,6 +16521,24 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "  [z]: /c\n  > -   \n\t1) x\n  > \tz\n</pre>\n   ```---\n ```  \n     - <div>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_fence_with_info_before_nested_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n~~~text\n> > [ref]\n\ntext\n\ntext\n\ntext\n```\n```\n~~~\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
