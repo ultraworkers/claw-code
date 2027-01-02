@@ -3817,17 +3817,48 @@ fn find_stream_safe_boundary_from_with_fences(
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
                 // A definition marker dedented below every open list item
                 // closes those list containers instead of continuing a
-                // definition list nested inside them.
+                // definition list nested inside them. It can still continue
+                // an outer definition list after the nested containers end.
                 let survives_list_container = list_stack
                     .iter()
                     .any(|&(_, content_indent, _)| content_indent <= *marker_indent);
+                let dedents_below_list = !list_stack.is_empty()
+                    && list_stack
+                        .iter()
+                        .all(|&(_, content_indent, _)| content_indent > *marker_indent);
+                let survives_list_close = dedents_below_list
+                    && definition_stack.iter().any(|&definition_content| {
+                        list_stack
+                            .iter()
+                            .all(|&(_, content_indent, _)| definition_content <= content_indent)
+                    });
                 !(quote_paragraph_open && !line_in_quote)
-                    && (list_stack.is_empty() || survives_list_container)
+                    && (list_stack.is_empty() || survives_list_container || survives_list_close)
                     && (!definition_stack.is_empty()
                         || paragraph_term_indent
                             .is_some_and(|term_indent| *marker_indent >= term_indent))
             });
         if let Some((marker_indent, content_indent, content)) = definition_item {
+            // A definition marker that dedented below every open list item
+            // closes those nested list containers before it starts the next
+            // definition item in the outer definition list.
+            let closes_nested_list = !list_stack.is_empty()
+                && list_stack
+                    .iter()
+                    .all(|&(_, content_indent, _)| content_indent > marker_indent);
+            if closes_nested_list {
+                while let Some((_, closed_content_indent, _)) = list_stack.pop() {
+                    while definition_stack.last().is_some_and(|&definition_content| {
+                        definition_content > closed_content_indent
+                    }) {
+                        definition_stack.pop();
+                    }
+                }
+                at_block_start = true;
+                quote_paragraph_open = false;
+                quote_open_depth = 0;
+                quote_block = None;
+            }
             while definition_stack
                 .last()
                 .is_some_and(|&content_indent| content_indent > marker_indent)
@@ -16516,6 +16547,26 @@ mod tests {
     fn streamed_html_block_fence_with_info_before_nested_fences_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "<div>\n~~~text\n> > [ref]\n\ntext\n\ntext\n\ntext\n```\n```\n~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_marker_after_nested_list_before_metadata_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "|---|---|      code\n:   > ```\n      - <div>\n: \n  ---\n>   key: value\n  \n---\nAfter\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
