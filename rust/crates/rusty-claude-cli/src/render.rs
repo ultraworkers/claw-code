@@ -5759,15 +5759,40 @@ fn is_footnote_definition_at(line: &str, base_indent: usize) -> bool {
 
 /// Returns whether `line` is a footnote definition opener with no inline
 /// content, so the following indented lines start a new block. Multiple
-/// empty definitions may share one line (for example `[^2]: [^1]:`);
-/// pulldown-cmark parses each opener as an empty definition.
+/// empty definitions and container markers may share one line (for example
+/// `[^2]: [^1]:` or `[^1]:> - > [^2]:`); pulldown-cmark parses each opener
+/// as an empty definition.
 fn is_empty_footnote_definition(line: &str) -> bool {
-    let Some(content) = footnote_definition_content(line) else {
+    let Some(mut content) = footnote_definition_content(line) else {
         return false;
     };
-    let (_, content) = strip_blockquote_markers(content, usize::MAX);
-    let content = content.trim_start();
-    is_markdown_blank(content) || is_empty_footnote_definition(content)
+    loop {
+        let (_, after_quotes) = strip_blockquote_markers(content, usize::MAX);
+        content = after_quotes.trim_start();
+        if is_markdown_blank(content) {
+            return true;
+        }
+        if let Some(nested) = footnote_definition_content(content) {
+            content = nested;
+            continue;
+        }
+        // Container markers before a nested footnote opener (for example
+        // `[^1]:> - > [^2]:`) still leave the line without paragraph content.
+        let mut container_content = content;
+        let mut unwrapped = false;
+        while let Some((_, _, nested)) = list_item_content(container_content) {
+            container_content = nested;
+            unwrapped = true;
+        }
+        if !unwrapped {
+            return false;
+        }
+        let (_, nested_after_quotes) = strip_blockquote_markers(container_content, usize::MAX);
+        let Some(nested) = footnote_definition_content(nested_after_quotes.trim_start()) else {
+            return false;
+        };
+        content = nested;
+    }
 }
 
 /// Returns the innermost inline content after one or more chained footnote
@@ -16192,6 +16217,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> [^1]:\n<?xml [x]: /a\n\t```\n</pre>\n2) y\n     ```x\n\t```x\n</pre>\n  \n   \n\t```\n2) y\n\t```\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_inline_quoted_footnote_chain_before_table_and_nested_list_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > [^1]:> - > > [^1]:\n| a |\t|\n  \n   - ";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
