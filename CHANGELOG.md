@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.396] - 2027-01-02
+
+### Fixed
+
+- Streamed Markdown recognizes an inline container footnote chain in lazy continuation, matching one-shot rendering (#4332)
+- Streamed Markdown limits pending quoted metadata suppression to an open blockquote, matching one-shot rendering (#4335)
+
+### Changed
+
+- Docs: avoid duplicate user PATH entries when repeating the Windows install steps (#4334)
+
 ## [0.1.395] - 2027-01-02
 
 ### Fixed
