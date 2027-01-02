@@ -2572,6 +2572,17 @@ fn following_reference_definition_line_end(markdown: &str) -> Option<usize> {
     (consumed > 0 && consumed <= markdown.len()).then_some(consumed)
 }
 
+/// Returns whether `markdown` continues a preceding hidden link reference
+/// definition as its title line. A title on the next line keeps the hidden
+/// definition paragraph open for lazy quoted followers.
+fn continues_reference_definition_title_line(markdown: &str) -> bool {
+    let prefix = "[gjc-title-ref]: /gjc-title-ref\n";
+    let mut combined = String::with_capacity(prefix.len() + markdown.len());
+    combined.push_str(prefix);
+    combined.push_str(markdown);
+    parsed_reference_definition_line_end(&combined, 0).is_some_and(|end| end > prefix.len())
+}
+
 fn is_nested_fence_like_line(line: &str) -> bool {
     let (quote_depth, quote_rest, quote_column) =
         strip_blockquote_markers_with_column(line, usize::MAX);
@@ -2910,6 +2921,10 @@ fn find_stream_safe_boundary_from_with_fences(
                 // The unquoted line ends the lazy quoted footnote container
                 // too, so a following fence is not scoped to a stale indent.
                 footnote_open = false;
+                // The line also starts a fresh block in the outer container,
+                // so a dedented paragraph closes any open definition item
+                // instead of being treated as a lazy continuation.
+                at_block_start = true;
                 if let Some(start) = lazy_quoted_footnote_fence_start.take() {
                     lazy_quoted_footnote_fence_content_ranges.push((start, index));
                 }
@@ -5164,7 +5179,8 @@ fn find_stream_safe_boundary_from_with_fences(
             && reference_definition_line_end_at(quote_rest, quote_column).is_some();
         let line_continues_hidden_reference_definition = quote_lazy_continuation
             && (reference_definition_line_end_at(line_without_newline, 0).is_some()
-                || following_reference_definition_line_end(line).is_some());
+                || following_reference_definition_line_end(line).is_some()
+                || continues_reference_definition_title_line(line));
         if quote_depth > 0 {
             let continues_deeper_quote_paragraph =
                 quote_line_continues && quote_paragraph_open && quote_depth < quote_open_depth;
@@ -16424,6 +16440,44 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "- > > [^1]:\n<div>\n   \n     code\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_reference_definition_lazy_title_before_quoted_setext_html_and_indented_code_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "text\n    [z]: /g\n\n> \t```\n\t```x\n  > [z]: /e\n  \"Title\"\n> ===\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---          ~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_list_lazy_quoted_footnote_hidden_definition_fence_and_labeled_fence_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n: def\n    > [^1]:\n[^2]:\n```\n  > quote\ncode\n    > [^1]:\n```\n\n ``` js\n         ---After";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
