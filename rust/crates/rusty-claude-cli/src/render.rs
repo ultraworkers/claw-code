@@ -4090,7 +4090,11 @@ fn find_stream_safe_boundary_from_with_fences(
                         // footnote stays lazily inside that quoted footnote
                         // (and its enclosing list) instead of closing the
                         // list container.
-                        || is_thematic_break(line_without_newline))));
+                        || is_thematic_break(line_without_newline)
+                        // An unquoted HTML block after a quoted empty footnote
+                        // stays lazily inside that quoted footnote (and its
+                        // enclosing list) instead of closing the list container.
+                        || HtmlBlockKind::opens_on(line_without_newline, true).is_some())));
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
                     top.2 = true;
@@ -16369,6 +16373,25 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "a\n\n: def\n    > [^1]:\ncode\n  [^2]:\n```\ncode\n```\n\n``` js\n         ---\nAfter";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_lazy_quoted_footnote_html_block_before_indented_code_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > [^1]:\n<div>\n   \n     code\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
