@@ -983,6 +983,28 @@ curl -sS "https://api.supertoken.id/v1/models" \
 
 See [SUPERTOKEN](https://supertoken.id) for keys and account setup.
 
+## AI API (aiapi.network)
+
+[AI API (aiapi.network)](https://aiapi.network) is a hosted API for models from several labs, paid from prepaid credit. It serves OpenAI Chat Completions at `https://api.aiapi.network/v1`. `GET /v1/models` needs a key and lists the models that key can use; `type` separates the text models from the others:
+
+```bash
+curl -fsS --max-time 30 https://api.aiapi.network/v1/models \
+  -H "Authorization: Bearer ${AIAPI_NETWORK_API_KEY:?Set AIAPI_NETWORK_API_KEY first}" |
+  jq -r '.data[] | select(.type == "text") | [.id, .context_length, .max_output_tokens] | @tsv'
+```
+
+For a live, billable prompt, create a key on the [AI API keys page](https://aiapi.network/keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://api.aiapi.network/v1" \
+OPENAI_API_KEY="${AIAPI_NETWORK_API_KEY:?Set AIAPI_NETWORK_API_KEY first}" \
+  claw --model "local/glm-5.3-flash" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+AI API ids have no vendor prefix (`glm-5.3-flash`, `glm-5.4`, `gpt-6.1-terra`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches AI API unchanged.
+
+Claw asks for up to 64,000 output tokens by default, and AI API sets aside the most a request could cost before it starts. A request that could cost more than the balance gets a `402` with code `insufficient_credit`; one that could pass the key's monthly limit gets a `402` with code `key_limit_reached`. See the [AI API error codes](https://docs.aiapi.network/api-reference/errors).
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
