@@ -3520,6 +3520,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 && !nested_fence_blocks
                 && !lines[index + 1..].iter().any(|next| next.ends_with('\n'));
             if !in_indented_code
+                && open_fences.is_empty()
                 && (line_indent < 4 || after_empty_list_item)
                 && !nested_fence_blocks
                 && !boundaries_blocked
@@ -3814,13 +3815,14 @@ fn find_stream_safe_boundary_from_with_fences(
                 // open across the hidden definition line.
                 && reference_definition_line_end_at(line_without_newline, content_indent).is_none()
                 // A quoted line after a quoted empty footnote stays inside
-                // its enclosing container, and an unquoted fence or empty
-                // footnote stays lazily inside the quoted footnote; none
-                // close an open definition item.
+                // its enclosing container, and an unquoted fence, empty
+                // footnote, or lazy paragraph continuation stays lazily inside
+                // the quoted footnote; none close an open definition item.
                 && !(previous_line_in_lazy_quoted_footnote_chain
                     && (strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0
                         || parse_fence_opener(line_without_newline).is_some()
-                        || is_empty_footnote_definition(line_without_newline)))
+                        || is_empty_footnote_definition(line_without_newline)
+                        || !starts_non_definition_block(line_without_newline)))
             {
                 while definition_stack
                     .last()
@@ -16279,6 +16281,25 @@ mod tests {
     ) {
         let renderer = TerminalRenderer::new();
         let markdown = "> ---\n       [ref]: /u\n> x\n: def\n---\n       [ref]: /u\n--->     [^1]:\t\t- \n   \n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_unclosed_fence_after_definition_list_footnote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "a\n\n: def\n    > [^1]:\ncode\n  [^2]:\n```\ncode\n```\n\n``` js\n         ---\nAfter";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
