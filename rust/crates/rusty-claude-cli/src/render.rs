@@ -5046,11 +5046,14 @@ fn find_stream_safe_boundary_from_with_fences(
                 // for indented lazy continuation; it cannot be underlined by a
                 // quoted setext marker. Without an actual quoted paragraph, a
                 // quoted `===` line starts a new paragraph that later unquoted
-                // type-7 HTML tag lines can lazily continue.
+                // type-7 HTML tag lines can lazily continue. A dash sequence
+                // that also parses as a list marker (`> -   `) is an empty list
+                // item instead, not paragraph text.
                 || (was_after_reference_definition
                     && !quoted_paragraph_open
                     && is_setext_underline(quote_content)
-                    && !is_thematic_break(quote_content)));
+                    && !is_thematic_break(quote_content)
+                    && list_item_content(quote_content).is_none()));
         if (at_block_start
             || was_after_reference_definition
             || after_empty_definition_marker
@@ -16529,6 +16532,26 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown =
             "[^1]:---\n[ref]: /url\n---\n> [^1]:---\n[^1]:---\n---\n| a | b |\n<div>\n\n---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_empty_list_item_after_hidden_reference_definition_before_html_block_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "  [z]: /c\n  > -   \n\t1) x\n  > \tz\n</pre>\n   ```---\n ```  \n     - <div>\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();

@@ -1005,6 +1005,20 @@ AI API ids have no vendor prefix (`glm-5.3-flash`, `glm-5.4`, `gpt-6.1-terra`). 
 
 Claw asks for up to 64,000 output tokens by default, and AI API sets aside the most a request could cost before it starts. A request that could cost more than the balance gets a `402` with code `insufficient_credit`; one that could pass the key's monthly limit gets a `402` with code `key_limit_reached`. See the [AI API error codes](https://docs.aiapi.network/api-reference/errors).
 
+## Saetta AI
+
+[Saetta AI](https://saettaai.com/code.html) is a chat and coding service with an OpenAI-compatible API at `https://saettaai.com/api/v1`. An API key comes with every paid plan; the Free plan has none. Create a key on the [account page](https://saettaai.com/account?tab=keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://saettaai.com/api/v1" \
+OPENAI_API_KEY="${SAETTA_AI_API_KEY:?Set SAETTA_AI_API_KEY first}" \
+  claw --model "local/saetta-ai" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+The API has one model, `saetta-ai`. Keep `local/` in front of it: Claw removes it before sending the request.
+
+Each request counts towards the weekly usage of the plan. When that is used up, the API answers `403` with code `week_used_up`. See the [Saetta AI API docs](https://saettaai.com/ai-docs.html).
+
 ## Local skills install from disk
 
 Skills are discovered from Claw skill roots such as `.claw/skills/` in a workspace and `~/.claw/skills/` for user-level installs. Legacy `.codex/skills/` roots may also be scanned for compatibility, but new local Claw projects should prefer `.claw/skills/`.
