@@ -4367,8 +4367,13 @@ fn find_stream_safe_boundary_from_with_fences(
                     let (indent_bytes, indent) = leading_whitespace(line_without_newline, 0);
                     ((indent == container_indent
                         || (indent == 0
-                            && closes_pending_metadata_opener
-                            && metadata_quote_depth == 0))
+                            && (closes_pending_metadata_opener
+                                // An unquoted metadata delimiter lazily
+                                // continuing a quoted empty footnote stays
+                                // inside the quoted footnote container, where a
+                                // later closing delimiter can turn it into a
+                                // metadata opener.
+                                || previous_line_in_lazy_quoted_footnote_chain)))
                         && !quote_lazy_continuation
                         && (container_block_start
                             || line_closed_list_item
@@ -16570,6 +16575,24 @@ mod tests {
     fn streamed_html_block_fence_with_info_before_nested_fences_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "<div>\n~~~text\n> > [ref]\n\ntext\n\ntext\n\ntext\n```\n```\n~~~\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+    #[test]
+    fn streamed_lazy_quoted_footnote_thematic_break_before_tab_quoted_list_item_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- > > [^1]:\n---\n> \t- x\n   \n>      code\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
